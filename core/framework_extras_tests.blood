@@ -22,7 +22,7 @@ test "profile edit, group DM, sticker packs, join requests, event exceptions, in
     let jr_act = g.action_join_request(JoinRequestId { value: 99 }, .Rejected, .Some("Incomplete"))?
     assert jr_act.method is .Patch && jr_act.body.contains("REJECTED")
     let reqs = ok_resp(
-        r#"{"guild_join_requests":[{"join_request_id":"99","guild_id":"50","user_id":"34","application_status":"SUBMITTED"}]}"#
+        r#"{"guild_join_requests":[{"id":"99","guild_id":"50","user_id":"34","application_status":"SUBMITTED"}]}"#
     ).join_requests()?
     assert reqs.len() == 1 && reqs[0].id == JoinRequestId { value: 99 }
     // Scheduled event exceptions
@@ -59,9 +59,15 @@ test "profile edit, group DM, sticker packs, join requests, event exceptions, in
 priv fn on_mod_ban(move i: Interaction) -> Action { .Log("ban:${i.text("reason") ?? "none"}") }
 priv fn on_cfg_set(move i: Interaction) -> Action { .Log("cfg:${i.text("key") ?? ""}") }
 
-test "CommandGuard checks guild, permissions, roles, allowlist, and scoped cooldowns; CommandGroup routes subcommands" {
+test "CommandGuard checks guild, permissions, roles, allowlist, and scoped cooldowns; CommandGroup wires into Client" {
+    let dm_inter = Interaction.decode(std.json.Cursor.new(
+        r#"{"id":"9","application_id":"2","type":2,"channel_id":"12","token":"tok","user":{"id":"34","username":"Ada"},"data":{"id":"1","name":"admin","type":1,"options":[{"name":"ban","type":1,"options":[{"name":"reason","type":3,"value":"spam"}]}]}}"#,
+    ))?
     let inter = Interaction.decode(std.json.Cursor.new(
         r#"{"id":"10","application_id":"2","type":2,"guild_id":"50","channel_id":"12","app_permissions":"2048","token":"tok","member":{"user":{"id":"34","username":"Ada"},"roles":["700"],"permissions":"4"},"data":{"id":"1","name":"admin","type":1,"options":[{"name":"config","type":2,"options":[{"name":"set","type":1,"options":[{"name":"key","type":3,"value":"prefix"}]}]}]}}"#,
+    ))?
+    let other_inter = Interaction.decode(std.json.Cursor.new(
+        r#"{"id":"11","application_id":"2","type":2,"guild_id":"50","channel_id":"12","token":"tok","member":{"user":{"id":"34","username":"Ada"},"roles":[],"permissions":"0"},"data":{"id":"1","name":"other","type":1}}"#,
     ))?
     let client = Client.new(Intents {})
     let ctx = client.context()
@@ -69,18 +75,32 @@ test "CommandGuard checks guild, permissions, roles, allowlist, and scoped coold
         guild_only: true,
         required_permissions: sanguicord.permissions.BAN_MEMBERS,
         required_bot_permissions: sanguicord.permissions.SEND_MESSAGES,
+        allowed_users: [UserId { value: 34 }],
         allowed_roles: [RoleId { value: 700 }],
         cooldown_ms: 5_000,
         cooldown_scope: .Member,
     }
+    assert dm_inter.check_guard(guard, mut ctx, 1_000) == .Denied(.GuildOnly)
+    assert inter.check_guard(CommandGuard { allowed_users: [UserId { value: 99 }] }, mut ctx, 1_000) == .Denied(.NotAllowedUser)
+    assert inter.check_guard(CommandGuard { required_permissions: sanguicord.permissions.ADMINISTRATOR }, mut ctx, 1_000) ==
+        .Denied(.MissingUserPermissions { required: sanguicord.permissions.ADMINISTRATOR })
+    assert inter.check_guard(CommandGuard { required_bot_permissions: sanguicord.permissions.MANAGE_GUILD }, mut ctx, 1_000) ==
+        .Denied(.MissingBotPermissions { required: sanguicord.permissions.MANAGE_GUILD })
+    assert inter.check_guard(CommandGuard { allowed_roles: [RoleId { value: 999 }] }, mut ctx, 1_000) ==
+        .Denied(.MissingRequiredRole)
     assert inter.check_guard(guard, mut ctx, 10_000) == .Allowed
     let second = inter.check_guard(guard, mut ctx, 12_000)
     assert second == .Denied(.OnCooldown { retry_after_ms: 3_000 })
     let .Denied(reason) = second else { fail sanguicord.rest.DecodeError.InvalidResponse }
     assert reason.message().contains("3s")
     assert inter.check_guard(guard, mut ctx, 15_000) == .Allowed
-    let strict_role = CommandGuard { allowed_roles: [RoleId { value: 999 }] }
-    assert inter.check_guard(strict_role, mut ctx, 20_000) == .Denied(.MissingRequiredRole)
+    for scope in [CooldownScope.Global, .Guild, .Channel, .User, .Member] {
+        let tgt = CooldownTarget { scope, guild_id: .Some(GuildId { value: 50 }), channel_id: .Some(ChannelId { value: 12 }), user_id: UserId { value: 34 } }
+        assert ctx.check_cooldown("scoped", tgt, 1_000, 100) == .Ready
+        assert ctx.check_cooldown("scoped", tgt, 1_000, 200) == .Limited { retry_after_ms: 900 }
+        ctx.reset_cooldown("scoped", tgt)
+        assert ctx.check_cooldown("scoped", tgt, 1_000, 200) == .Ready
+    }
     let group = CommandGroup.new("admin", "Admin tools")
         .permissions(sanguicord.permissions.BAN_MEMBERS)
         .subcommand(SubcommandSpec {
@@ -91,9 +111,15 @@ test "CommandGuard checks guild, permissions, roles, allowlist, and scoped coold
             name: "set", description: "Update a key",
             options: [CommandOption.text("key", "Setting key").required()],
         }, on_cfg_set)
-    let cmd_json = group.command().json()?
-    assert cmd_json.contains("\"name\":\"admin\"") && cmd_json.contains("\"name\":\"config\"")
-    assert cmd_json.contains("\"name\":\"set\"")
-    let act = group.dispatch(move inter)
-    assert act is .Log("cfg:prefix")
+    let cmd_doc = std.json.Cursor.new(group.command().json()?)
+    assert cmd_doc.field("name")?.as_str()? == "admin"
+    assert cmd_doc.field("options")?.index(0)?.field("name")?.as_str()? == "ban"
+    assert cmd_doc.field("options")?.index(1)?.field("name")?.as_str()? == "config"
+    assert cmd_doc.field("options")?.index(1)?.field("options")?.index(0)?.field("name")?.as_str()? == "set"
+    client.command_group(move group)
+    let regs = client.registrations(ApplicationId { value: 2 }, .Global)?
+    assert regs.len() == 1 && regs[0].body.contains("\"name\":\"admin\"")
+    assert client.dispatch(.InteractionCreate(move dm_inter)) is .Log("ban:spam")
+    assert client.dispatch(.InteractionCreate(move inter)) is .Log("cfg:prefix")
+    assert client.dispatch(.InteractionCreate(move other_inter)) is .Ignore
 }

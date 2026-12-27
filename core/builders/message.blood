@@ -209,6 +209,13 @@ priv fn attachments_json(kept: Vec<AttachmentId>, files: Vec<Upload>) -> str fai
     sanguicord.internal.json_array(items)
 }
 
+@derive(std.Json)
+priv struct Reference {
+    message_id: str,
+    channel_id: str,
+    fail_if_not_exists: bool,
+}
+
 priv fn message_json(m: Message, reference: Option<Reference>, editing: bool, ephemeral: bool) -> str
     fails { sanguicord.rest.BuildError } {
     let obj = object()

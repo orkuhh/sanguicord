@@ -92,6 +92,7 @@ pub struct AuditEntry {
     pub target_id: Option<str>,
     pub action_type: u64,
     pub reason: Option<str>,
+    pub changes: Vec<AuditChange> = [],
 }
 
 pub struct GuildEmojis {

@@ -95,8 +95,8 @@ test "automod scheduled events stages invites and monetization builders validate
     let list_ent = app.entitlements(EntitlementQuery { sku_ids: [SkuId { value: 500 }], limit: 20 })?
     assert list_ent.path.contains("sku_ids=500")
     assert app.skus()?.path == "/api/v10/applications/77/skus"
-    assert Invite.get("blood", InviteQuery { with_counts: true, with_expiration: true })?
-        .path == "/api/v10/invites/blood?with_counts=true&with_expiration=true"
+    assert Invite.get("blood", InviteQuery { with_counts: true })?
+        .path == "/api/v10/invites/blood?with_counts=true"
     assert ch.send_soundboard_sound(SoundId { value: 9 }, .Some(g))?.body.contains("\"source_guild_id\":\"20\"")
 }
 
@@ -140,10 +140,10 @@ test "typed response decoders parse bans webhooks audit logs active threads comm
     assert active.threads.len() == 1 && active.members.len() == 1 && active.has_more
 
     let voters_resp = sanguicord.rest.Response { status: 200, body: r#"{"users":[{"id":"3","username":"ada"}]}"# }
-    assert voters_resp.poll_voters()?.users.len() == 1
+    assert voters_resp.poll_voters()?.len() == 1
 
     let prune_resp = sanguicord.rest.Response { status: 200, body: r#"{"pruned":12}"# }
-    assert prune_resp.prune_result()?.pruned == .Some(12)
+    assert prune_resp.prune_result()? == .Some(12)
 
     let sku_resp = sanguicord.rest.Response {
         status: 200, body: r#"[{"id":"500","type":5,"application_id":"77","name":"Pro","slug":"pro","flags":1}]"#,

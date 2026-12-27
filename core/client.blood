@@ -90,7 +90,6 @@ pub enum Action {
     Ignore,
     Stop,
     Log(str),
-    Reply(Reply),
     Request(sanguicord.rest.Request),
     Await { request: sanguicord.rest.Request, callback: sanguicord.rest.Callback },
     Invalid(sanguicord.rest.BuildError),
@@ -98,18 +97,8 @@ pub enum Action {
     Gateway(GatewayCommand),
 }
 
-pub struct Reply {
-    priv channel_id: ChannelId,
-    priv message_id: MessageId,
-    priv content: str,
-}
-
 pub fn MessageCreate.reply(message: MessageCreate, content: str) -> Action {
-    .Reply(Reply {
-        channel_id: message.channel_id,
-        message_id: message.id,
-        content: content.clone(),
-    })
+    Action.from_request(try Message.text(content).reply_to(message.channel_id, message.id))
 }
 
 
@@ -122,6 +111,7 @@ pub struct Client {
     priv routes: Vec<Route> = [],
     priv prefix_routes: Vec<Route> = [],
     priv commands: Vec<CommandHandler> = [],
+    priv command_groups: Vec<CommandGroup> = [],
     priv rest: Option<fn(move sanguicord.rest.Completion) -> Action> = .None,
     priv unknown: Option<fn(move UnknownEvent) -> Action> = .None,
     priv application_command_permissions_update: Option<fn(move CommandPermissions) -> Action> = .None,

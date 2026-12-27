@@ -20,7 +20,7 @@ pub struct MenuGroup {
 }
 
 @derive(Copy, Eq)
-pub enum MenuStyle { Default, Danger, Link }
+priv enum MenuStyle { Default, Danger, Link }
 
 pub struct MenuAction {
     priv style: MenuStyle,

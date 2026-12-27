@@ -67,11 +67,6 @@ pub fn sticker(d: std.json.Cursor) -> sanguicord.Sticker fails { Error, std.json
     }
 }
 
-/// Decode an emoji object from a JSON cursor.
-pub fn emoji_item(d: std.json.Cursor) -> sanguicord.Emoji fails { Error, std.json.Bad } {
-    emoji(d)?
-}
-
 /// Decode a monetization SKU object from a JSON cursor.
 pub fn sku(d: std.json.Cursor) -> sanguicord.Sku fails { Error, std.json.Bad } {
     sanguicord.Sku {
@@ -126,8 +121,9 @@ priv fn audit_changes(d: std.json.Cursor) -> Vec<sanguicord.AuditChange> fails {
 pub fn audit_log(d: std.json.Cursor, guild_id: sanguicord.GuildId) -> sanguicord.AuditLog
     fails { Error, std.json.Bad } {
     let entries = read_opt_list(d, "audit_log_entries") { item =>
-        sanguicord.AuditLogEntry {
+        sanguicord.AuditEntry {
             id: sanguicord.AuditEntryId { value: id_at(item, "id")? },
+            guild_id,
             user_id: optional_user(item, "user_id")?,
             target_id: item.opt_str("target_id")?,
             action_type: item.u64_or("action_type", 0)?,
@@ -150,16 +146,6 @@ pub fn audit_log(d: std.json.Cursor, guild_id: sanguicord.GuildId) -> sanguicord
         scheduled_event(item)?
     }? ?? []
     sanguicord.AuditLog { entries, users, webhooks, threads, auto_moderation_rules, guild_scheduled_events }
-}
-
-/// Decode a guild prune count or result payload from a JSON cursor.
-pub fn prune_result(d: std.json.Cursor) -> sanguicord.PruneResult fails { std.json.Bad } {
-    sanguicord.PruneResult { pruned: d.opt_u64("pruned")? }
-}
-
-/// Decode a poll answer voters response from a JSON cursor.
-pub fn poll_voters(d: std.json.Cursor) -> sanguicord.PollVoters fails { Error, std.json.Bad } {
-    sanguicord.PollVoters { users: read_opt_list(d, "users") { item => user(item)? }? ?? [] }
 }
 
 /// Decode a Discord voice region object from a JSON cursor.
@@ -317,13 +303,8 @@ pub fn sticker_pack(d: std.json.Cursor) -> sanguicord.StickerPack fails { Error,
 
 /// Decode a guild membership join request object from a JSON cursor.
 pub fn join_request(d: std.json.Cursor) -> sanguicord.GuildJoinRequest fails { Error, std.json.Bad } {
-    let req_id = if d.opt_field("join_request_id")? is .Some(_) {
-        id_at(d, "join_request_id")?
-    } else {
-        id_at(d, "id")?
-    }
     sanguicord.GuildJoinRequest {
-        id: sanguicord.JoinRequestId { value: req_id },
+        id: sanguicord.JoinRequestId { value: id_at(d, "id")? },
         guild_id: sanguicord.GuildId { value: id_at(d, "guild_id")? },
         user_id: sanguicord.UserId { value: id_at(d, "user_id")? },
         application_status: d.str_or("application_status", "SUBMITTED")?,

@@ -5,7 +5,6 @@ namespace sanguicord.opus
 pub enum OpusError {
     LibraryNotFound,
     MissingSymbol,
-    NotLoaded,
     InvalidConfig,
     CodecError { code: i32 },
 }

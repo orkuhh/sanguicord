@@ -451,7 +451,6 @@ pub enum DaveMlsAction {
     SendCommitWelcome(Vec<u8>),
     TransitionReady(u16),
     InvalidCommitWelcome(u16),
-    UpdateLocalSecret { epoch: u64, secret: [u8; 16] },
     DisableDave,
 }
 

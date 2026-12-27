@@ -163,12 +163,6 @@ pub fn Cache.apply_delta(mut c: Cache, delta: CacheDelta) {
     }
 }
 
-/// Update this cache for `event` and forward every implied `CacheDelta` to the active `CacheSync` layer.
-pub fn Cache.update_and_sync(mut c: Cache, event: Event) needs { CacheSync } {
-    c.update(event)
-    for delta in cache_deltas(event) { CacheSync.on_delta(delta) }
-}
-
 /// Dispatch an event on `client` while streaming all cache mutations to the provided `CacheSync` layer.
 pub fn Client.dispatch_synced(client: Client, mut ctx: Context, move event: Event) -> Action
     needs { CacheSync } {

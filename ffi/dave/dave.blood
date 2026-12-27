@@ -55,14 +55,6 @@ pub fn is_libdave_loaded() -> bool needs { LibDaveFfi } { LibDaveFfi.is_loaded()
 /// Return the highest DAVE protocol version supported by the loaded `libdave` shared library.
 pub fn max_supported_version() -> u16 needs { LibDaveFfi } { LibDaveFfi.max_version() }
 
-/// Copyable opaque session token passed into `LibDaveMlsLayer` while `LibDaveSession` remains the linear owner.
-@derive(Copy, Eq)
-pub struct LibDaveRef {
-    priv handle: u64,
-    pub group_id: u64,
-    pub self_user_id: sanguicord.UserId,
-}
-
 /// Linear owner of a native `discord/libdave` `DAVESessionHandle` driving MLS RFC 9420 group state.
 pub linear struct LibDaveSession {
     priv handle: u64,
@@ -80,18 +72,18 @@ pub fn LibDaveSession.new(auth_session_id: str, group_id: u64, self_user_id: san
     LibDaveSession { handle, group_id, self_user_id }
 }
 
-/// Obtain a borrowed reference descriptor for wiring `LibDaveMlsLayer` into `VoiceConnection.drive_mls`.
-pub fn LibDaveSession.as_ref(s: LibDaveSession) -> LibDaveRef {
-    LibDaveRef { handle: s.handle, group_id: s.group_id, self_user_id: s.self_user_id }
+priv fn init_session_raw(handle: u64, protocol_version: u16, group_id: u64,
+    self_user_id: sanguicord.UserId) needs { LibDaveFfi } fails { LibDaveError } {
+    let uid = std.bytes.of_str("${self_user_id.value}")
+    if LibDaveFfi.session_init(handle, protocol_version, group_id, uid.view_of()) != 0 {
+        fail .MlsFailed
+    }
 }
 
 /// Initialize the MLS epoch for `protocol_version` (called on Voice Op 24 `PrepareEpoch`).
 pub fn LibDaveSession.init(s: LibDaveSession, protocol_version: u16)
     needs { LibDaveFfi } fails { LibDaveError } {
-    let uid = std.bytes.of_str("${s.self_user_id.value}")
-    if LibDaveFfi.session_init(s.handle, protocol_version, s.group_id, uid.view_of()) != 0 {
-        fail .MlsFailed
-    }
+    init_session_raw(s.handle, protocol_version, s.group_id, s.self_user_id)?
 }
 
 /// Reset MLS group state inside `libdave`.
@@ -257,7 +249,7 @@ pub fn LibDaveDecryptor.destroy(move dec: LibDaveDecryptor) needs { LibDaveFfi }
 }
 
 /// `DaveMlsProvider` layer delegating Voice Gateway v8 MLS handshakes directly to `discord/libdave`.
-pub layer LibDaveMlsLayer(sess: LibDaveRef): sanguicord.voice.DaveMlsProvider needs { LibDaveFfi } {
+pub layer LibDaveMlsLayer(sess: LibDaveSession): sanguicord.voice.DaveMlsProvider needs { LibDaveFfi } {
     fn on_prepare_epoch(protocol_version: u64, epoch: u64) -> sanguicord.voice.DaveMlsAction {
         if protocol_version > 65535 { return .None }
         if protocol_version == 0 {
@@ -265,8 +257,7 @@ pub layer LibDaveMlsLayer(sess: LibDaveRef): sanguicord.voice.DaveMlsProvider ne
             return .DisableDave
         }
         if epoch != 1 { return .None }
-        let uid = std.bytes.of_str("${sess.self_user_id.value}")
-        if LibDaveFfi.session_init(sess.handle, protocol_version.to_u16(), sess.group_id, uid.view_of()) != 0 {
+        if (try init_session_raw(sess.handle, protocol_version.to_u16(), sess.group_id, sess.self_user_id)) is .Err(_) {
             return .None
         }
         let .Ok(kp) = try fetch_key_package(sess.handle) else { return .None }

@@ -11,9 +11,12 @@ test "format helpers cover timestamps mentions and markdown" {
     assert sanguicord.format.inline_code("x`y") == "``x`y``"
     assert sanguicord.format.code_block("blood", "let x = 1") == "```blood\nlet x = 1\n```"
     assert sanguicord.format.quote("hi") == "> hi"
+    assert sanguicord.format.quote("a\nb") == "> a\n> b"
     assert sanguicord.format.block_quote("a\nb") == ">>> a\nb"
     assert sanguicord.format.hyperlink("Docs", "https://sanguicord.cc") == "[Docs](https://sanguicord.cc)"
+    assert sanguicord.format.hyperlink("a]b", "https://x.test/p)q") == "[a\\]b](https://x.test/pq)"
     assert sanguicord.format.suppress_embed("https://sanguicord.cc") == "<https://sanguicord.cc>"
+    assert sanguicord.format.suppress_embed("https://x.test> <@everyone") == "<https://x.test@everyone>"
     assert sanguicord.format.escape_markdown("*bold* _it_ ~st~ `c` ||sp|| > q") ==
         "\\*bold\\* \\_it\\_ \\~st\\~ \\`c\\` \\|\\|sp\\|\\| \\> q"
     assert sanguicord.format.escape_markdown("café *bold* 🩸 _it_") ==

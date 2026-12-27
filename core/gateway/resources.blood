@@ -343,7 +343,8 @@ pub fn guild(data: std.json.Cursor) -> sanguicord.Guild fails { Error, std.json.
     g
 }
 
-priv fn emoji(data: std.json.Cursor) -> sanguicord.Emoji fails { Error, std.json.Bad } {
+/// Decode an emoji object from a JSON cursor.
+pub fn emoji(data: std.json.Cursor) -> sanguicord.Emoji fails { Error, std.json.Bad } {
     sanguicord.Emoji {
         id: optional_emoji(data, "id")?,
         name: data.opt_str("name")?,

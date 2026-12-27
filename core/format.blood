@@ -87,17 +87,34 @@ pub fn code_block(language: str, code: str) -> str {
     "$fence$lang\n$code\n$fence"
 }
 
-/// Format a single-line Discord Markdown quote.
-pub fn quote(text: str) -> str { "> $text" }
+/// Format a Discord Markdown quote, prefixing every line with `> `.
+pub fn quote(text: str) -> str {
+    let normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    "> ${normalized.replace("\n", "\n> ")}"
+}
 
 /// Format a multi-line Discord Markdown block quote.
 pub fn block_quote(text: str) -> str { ">>> $text" }
 
-/// Format a Discord Markdown hyperlink with a visible label and target URL.
-pub fn hyperlink(label: str, url: str) -> str { "[$label]($url)" }
+priv fn sanitize_url(url: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..url.len() {
+        let ch = url.byte(i)
+        if ch > 32 && ch != 127 && ch != '<' && ch != '>' && ch != '(' && ch != ')' {
+            out.push_byte(ch)
+        }
+    }
+    out.to_str() ?? ""
+}
 
-/// Wrap a URL in angle brackets so Discord suppresses its link embed preview.
-pub fn suppress_embed(url: str) -> str { "<$url>" }
+/// Format a Discord Markdown hyperlink, escaping brackets in the label and stripping control or delimiter characters from the URL.
+pub fn hyperlink(label: str, url: str) -> str {
+    let safe_label = label.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
+    "[$safe_label](${sanitize_url(url)})"
+}
+
+/// Wrap a URL in angle brackets so Discord suppresses its link embed preview, stripping delimiters and whitespace.
+pub fn suppress_embed(url: str) -> str { "<${sanitize_url(url)}>" }
 
 /// Escape Discord Markdown control characters in untrusted user text.
 pub fn escape_markdown(text: str) -> str {

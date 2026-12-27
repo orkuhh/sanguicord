@@ -192,7 +192,7 @@ int32_t sanguicord_opus_is_loaded(void) {
 uint64_t sanguicord_opus_encoder_create(int32_t sample_rate, int32_t channels, int32_t application, int32_t* err_out) {
     opus_lock();
     if (!g_enc_create) {
-        if (err_out) *err_out = -1000;
+        if (err_out) *err_out = -1;
         opus_unlock();
         return 0;
     }
@@ -245,7 +245,7 @@ int32_t sanguicord_opus_encode(uint64_t handle, const int16_t* pcm, size_t pcm_l
 uint64_t sanguicord_opus_decoder_create(int32_t sample_rate, int32_t channels, int32_t* err_out) {
     opus_lock();
     if (!g_dec_create) {
-        if (err_out) *err_out = -1000;
+        if (err_out) *err_out = -1;
         opus_unlock();
         return 0;
     }

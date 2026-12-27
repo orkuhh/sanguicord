@@ -1,16 +1,18 @@
 namespace sanguicord
 
-priv fn make_reply(content: str) -> Reply {
-    Reply {
+priv fn make_reply(content: str) -> Action {
+    MessageCreate {
+        id: MessageId { value: 18446744073709551615 },
         channel_id: ChannelId { value: 9007199254740993 },
-        message_id: MessageId { value: 18446744073709551615 },
-        content: content.clone(),
-    }
+        guild_id: .None,
+        author: User { id: UserId { value: 1 }, username: "Ada", bot: false },
+        content: "hi",
+    }.reply(content)
 }
 
 test "reply JSON escapes arbitrary content and never enables pings" {
     let content = "A quote: \". Backslash: \\. New line:\n@everyone <@123> ☕"
-    let request = make_reply(content).request()?
+    let request = make_reply(content).prepare()?.requests[0]
     assert request.path == "/api/v10/channels/9007199254740993/messages"
     let json = std.json.Cursor.new(request.body)
     assert json.field("content")?.as_str()? == content
@@ -27,13 +29,19 @@ test "reply JSON escapes arbitrary content and never enables pings" {
 test "reply size limit counts UTF-16 units without splitting Unicode" {
     let text = ""
     for _ in 0..1000 { text.push("🏓") }
-    assert (try make_reply(text).request()) is .Ok(_)
+    assert (try make_reply(text).prepare()) is .Ok(_)
     text.push("!")
-    assert (try make_reply(text).request()) is .Err(.TooLong)
-    assert (try make_reply(" \n\t").request()) is .Err(.Empty)
+    assert (try make_reply(text).prepare()) is .Err(.TooLong)
+    assert (try make_reply(" \n\t").prepare()) is .Err(.Empty)
 }
 
 test "invalid message references fail before reaching a transport" {
-    let invalid = Reply { message_id: MessageId { value: 0 }, ..make_reply("Hi") }
-    assert (try invalid.request()) is .Err(.InvalidReference)
+    let invalid = MessageCreate {
+        id: MessageId { value: 0 },
+        channel_id: ChannelId { value: 9007199254740993 },
+        guild_id: .None,
+        author: User { id: UserId { value: 1 }, username: "Ada", bot: false },
+        content: "hi",
+    }.reply("Hi")
+    assert (try invalid.prepare()) is .Err(.InvalidId)
 }

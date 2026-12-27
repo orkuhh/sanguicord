@@ -1,6 +1,6 @@
 namespace sanguicord.dave
 
-test "LibDave FFI shim loads cleanly and reports missing shared library without crashing" {
+test "LibDave FFI shim loads cleanly, reports missing library, and handles unloaded calls safely" {
     provide { LibDaveFfi } {
         let .Err(err) = try load_libdave(.Some("no_such_libdave_binary_12345.dll")) else {
             fail LibDaveError.MlsFailed
@@ -8,10 +8,34 @@ test "LibDave FFI shim loads cleanly and reports missing shared library without 
         assert err == .LibraryNotFound
         assert !is_libdave_loaded()
         assert max_supported_version() == 0
-        let dummy = LibDaveRef { handle: 0, group_id: 1, self_user_id: sanguicord.UserId { value: 2 } }
+        match move (try LibDaveSession.new("auth-1", 1, sanguicord.UserId { value: 2 })) {
+            .Ok(s) => { s.destroy(); fail LibDaveError.MlsFailed },
+            .Err(e) => assert e == .LibraryNotFound,
+        }
+        match move (try LibDaveEncryptor.new()) {
+            .Ok(e) => { e.destroy(); fail LibDaveError.MlsFailed },
+            .Err(e) => assert e == .LibraryNotFound,
+        }
+        match move (try LibDaveDecryptor.new()) {
+            .Ok(d) => { d.destroy(); fail LibDaveError.MlsFailed },
+            .Err(e) => assert e == .LibraryNotFound,
+        }
+        let dummy = LibDaveSession { handle: 0, group_id: 1, self_user_id: sanguicord.UserId { value: 2 } }
+        defer dummy.destroy()
+        assert (try dummy.init(1u16)) is .Err(.MlsFailed)
+        assert (try dummy.marshalled_key_package()) is .Err(.MlsFailed)
+        assert (try dummy.process_proposals([1u8])) is .Err(.MlsFailed)
+        assert dummy.process_commit([1u8]) == .Failed
+        assert !dummy.process_welcome([1u8])
+        assert (try dummy.add_recognized_user(sanguicord.UserId { value: 3 })) is .Err(.MlsFailed)
+        assert (try dummy.remove_recognized_user(sanguicord.UserId { value: 3 })) is .Err(.MlsFailed)
         provide { LibDaveMlsLayer(dummy) } {
             assert sanguicord.voice.DaveMlsProvider.on_prepare_epoch(0, 0) is .DisableDave
             assert sanguicord.voice.DaveMlsProvider.on_prepare_epoch(65537, 1) is .None
+            assert sanguicord.voice.DaveMlsProvider.on_prepare_epoch(1, 1) is .None
+            assert sanguicord.voice.DaveMlsProvider.on_proposals([1u8]) is .None
+            assert sanguicord.voice.DaveMlsProvider.on_commit(5, [1u8]) is .InvalidCommitWelcome(5)
+            assert sanguicord.voice.DaveMlsProvider.on_welcome(8, [1u8]) is .InvalidCommitWelcome(8)
             assert sanguicord.voice.DaveMlsProvider.on_prepare_transition(0, 0) is .DisableDave
             assert sanguicord.voice.DaveMlsProvider.on_prepare_transition(1, 7) is .TransitionReady(7)
             assert sanguicord.voice.DaveMlsProvider.on_prepare_transition(1, 0) is .None

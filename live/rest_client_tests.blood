@@ -5,19 +5,19 @@ test "public REST adapter executes typed reads and CRUD with exact methods and a
     defer client.close()
     let channel = sanguicord.ChannelId { value: 7 }
     let id = sanguicord.MessageId { value: 9 }
-    provide { http.Client.Stub(http.ClientStubConfig.empty()), std.tasks.Tasks.Deterministic } {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Live, std.tasks.Tasks.Deterministic } {
         http.ClientStubCtrl.on_get("/api/v10/users/@me", 200, r#"{"id":"4","username":"Lin","bot":true}"#)
         http.ClientStubCtrl.on_post("/api/v10/channels/7/messages", 200, "{}")
         http.ClientStubCtrl.on_patch("/api/v10/channels/7/messages/9", 200, "{}")
         http.ClientStubCtrl.on_put("/api/v10/channels/7/messages/pins/9", 204, "")
         http.ClientStubCtrl.on_delete("/api/v10/channels/7/messages/9", 204, "")
-        let me = client.execute_with(sanguicord.rest.routes.get_my_user()?)?
+        let me = client.execute_paced_with(sanguicord.rest.routes.get_my_user()?)?
         assert me.user()?.username == "Lin"
-        let _ = client.execute_with(sanguicord.Message.text("new").send_to(channel)?)?
-        let _ = client.execute_with(sanguicord.Message.text("edited").edit(channel, id)?)?
-        let _ = client.execute_with(sanguicord.rest.routes.create_pin(channel, id)?)?
+        let _ = client.execute_paced_with(sanguicord.Message.text("new").send_to(channel)?)?
+        let _ = client.execute_paced_with(sanguicord.Message.text("edited").edit(channel, id)?)?
+        let _ = client.execute_paced_with(sanguicord.rest.routes.create_pin(channel, id)?)?
         let del = sanguicord.rest.routes.delete_message(channel, id)?.with_reason("cleanup 🪴")?
-        let _ = client.execute_with(del)?
+        let _ = client.execute_paced_with(del)?
         let requests = http.ClientStubCtrl.requests()
         assert requests.len() == 5
         assert requests[0].method is .Get && requests[0].body.is_empty()
@@ -37,15 +37,15 @@ test "public REST adapter executes typed reads and CRUD with exact methods and a
 test "interaction callback and webhook requests omit bot credentials including on rejection" {
     let client = RestClient.new(Token { raw: "dummy.bot" })
     defer client.close()
-    provide { http.Client.Stub(http.ClientStubConfig.empty()), std.tasks.Tasks.Deterministic } {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Live, std.tasks.Tasks.Deterministic } {
         http.ClientStubCtrl.on_post("/api/v10/interactions/44/test.callback/callback", 204, "")
         http.ClientStubCtrl.on_delete("/api/v10/webhooks/78/test.webhook", 403, r#"{"code":50013,"message":"test.webhook dummy.bot"}"#)
         let id = sanguicord.InteractionId { value: 44 }
         let callback = sanguicord.rest.routes.create_interaction_response(id, "test.callback")?
-        let _ = client.execute_with(callback.with_body(r#"{"type":6}"#)?)?
+        let _ = client.execute_paced_with(callback.with_body(r#"{"type":6}"#)?)?
         let webhook = sanguicord.WebhookId { value: 78 }
         let request = sanguicord.rest.routes.delete_webhook_by_token(webhook, "test.webhook")?
-        let .Err(error) = try client.execute_with(request) else { fail Error.InvalidDiscovery }
+        let .Err(error) = try client.execute_paced_with(request) else { fail Error.InvalidDiscovery }
         assert error is .Rest(.Rejected { status: 403, .. })
         assert !"$error".contains("test.webhook") && !"$error".contains("dummy.bot")
         let requests = http.ClientStubCtrl.requests()
@@ -60,11 +60,11 @@ test "interaction callback and webhook requests omit bot credentials including o
 test "native REST adapter uses actual multipart bytes and the generated boundary" {
     let client = RestClient.new(Token { raw: "dummy.bot" })
     defer client.close()
-    provide { http.Client.Stub(http.ClientStubConfig.empty()), std.tasks.Tasks.Deterministic } {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Live, std.tasks.Tasks.Deterministic } {
         http.ClientStubCtrl.on_post("/api/v10/channels/7/messages", 200, "{}")
         let upload = sanguicord.Upload.new("file.txt", std.bytes.of_str("body-data"))
         let req = sanguicord.Message.new().upload(move upload).send_to(sanguicord.ChannelId { value: 7 })?
-        let _ = client.execute_with(req)?
+        let _ = client.execute_paced_with(req)?
         let requests = http.ClientStubCtrl.requests()
         let .Some(kind) = requests[0].headers.get("Content-Type") else { fail Error.InvalidHeader }
         assert kind.starts_with("multipart/form-data; boundary=")

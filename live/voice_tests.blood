@@ -107,9 +107,8 @@ priv fn run_voice_loopback_mode(mode_name: str, expected_mode: sanguicord.voice.
     std.sys.Net.bind(udp_server, std.sys.SocketAddr.localhost(0))?
     std.sys.Net.set_nonblocking(udp_server, true)?
     let udp_port = std.sys.Net.local_port(udp_server)?
-    let url = "wss://127.0.0.1:$ws_port/?v=8"
     let server_ev = sanguicord.VoiceServer.new(
-        sanguicord.GuildId { value: 12 }, .Some("127.0.0.1"), .Some("voice.loopback.secret"),
+        sanguicord.GuildId { value: 12 }, .Some("127.0.0.1:$ws_port"), .Some("voice.loopback.secret"),
     )
     let creds = sanguicord.voice.VoiceCredentials.from_server(
         sanguicord.UserId { value: 34 }, "voice_sess_1", server_ev,
@@ -124,7 +123,7 @@ priv fn run_voice_loopback_mode(mode_name: str, expected_mode: sanguicord.voice.
     scope {
         let srv = fork { try voice_fixture(listener, udp_server, udp_port, mode_copy, root, validity) }
         let client_res = try {
-            let conn = VoiceConnection.connect_with(creds, cfg, .Some(url))?
+            let conn = VoiceConnection.connect_with(creds, cfg)?
             defer conn.close()
             assert conn.ssrc() == 4242
             assert conn.mode() == expected_mode

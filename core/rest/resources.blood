@@ -4,15 +4,13 @@ namespace sanguicord
 @derive(Copy, Eq)
 pub struct InviteQuery {
     pub with_counts: bool = false,
-    pub with_expiration: bool = false,
 }
 
-/// Resolve an invite code with optional member counts and expiration timestamp.
+/// Resolve an invite code with optional approximate member and presence counts.
 pub fn Invite.get(code: str, query: InviteQuery)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
     sanguicord.rest.routes.invite_resolve(code)?
         .query("with_counts", "${query.with_counts}")?
-        .query("with_expiration", "${query.with_expiration}")?
 }
 
 /// Revoke and delete an invite by its invite code.

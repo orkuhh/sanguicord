@@ -21,15 +21,6 @@ pub fn RestClient.close(move client: RestClient) {
     token.clear()
 }
 
-/// Uses a caller-provided HTTP service, for tests and alternative adapters.
-pub fn RestClient.execute_with(client: RestClient, request: sanguicord.rest.Request)
-    -> sanguicord.rest.Response needs { http.Client, std.tasks.Tasks } fails { Error } {
-    if !request.requires_auth() { return perform("", API_ORIGIN, request)? }
-    let auth = "Bot ${client.token.raw}"
-    defer std.text.zeroize(mut auth)
-    perform(auth, API_ORIGIN, request)?
-}
-
 /// Execute a request through a caller-provided HTTP service while tracking per-bucket and global rate limits.
 pub fn RestClient.execute_paced_with(client: RestClient, request: sanguicord.rest.Request)
     -> sanguicord.rest.Response needs { http.Client, std.sys.Clock, std.tasks.Tasks } fails { Error } {

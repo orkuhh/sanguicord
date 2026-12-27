@@ -164,13 +164,13 @@ pub fn Response.invites(response: Response) -> Vec<sanguicord.Invite>
 
 pub fn Response.emoji(response: Response) -> sanguicord.Emoji fails { DecodeError } {
     let data = document(response)?
-    sanguicord.gateway.emoji_item(data) ?? fail .InvalidResponse
+    sanguicord.gateway.emoji(data) ?? fail .InvalidResponse
 }
 
 pub fn Response.emojis(response: Response) -> Vec<sanguicord.Emoji>
     fails { DecodeError } {
     decode_list(document(response)?) { item =>
-        let parsed: Option<sanguicord.Emoji> = try sanguicord.gateway.emoji_item(item)
+        let parsed: Option<sanguicord.Emoji> = try sanguicord.gateway.emoji(item)
         parsed
     }?
 }
@@ -286,12 +286,6 @@ pub fn Response.subscriptions(response: Response) -> Vec<sanguicord.Subscription
     }?
 }
 
-/// Decode a single monetization SKU from this HTTP response.
-pub fn Response.sku(response: Response) -> sanguicord.Sku fails { DecodeError } {
-    let data = document(response)?
-    sanguicord.gateway.sku(data) ?? fail .InvalidResponse
-}
-
 pub fn Response.skus(response: Response) -> Vec<sanguicord.Sku>
     fails { DecodeError } {
     decode_list(document(response)?) { item =>
@@ -319,15 +313,20 @@ pub fn Response.registered_commands(response: Response) -> Vec<sanguicord.Regist
 }
 
 /// Decode a guild prune count or execution result from this HTTP response.
-pub fn Response.prune_result(response: Response) -> sanguicord.PruneResult fails { DecodeError } {
+pub fn Response.prune_result(response: Response) -> Option<u64> fails { DecodeError } {
     let data = document(response)?
-    sanguicord.gateway.prune_result(data) ?? fail .InvalidResponse
+    data.opt_u64("pruned") ?? fail .InvalidResponse
 }
 
-/// Decode a poll answer voters response from this HTTP response.
-pub fn Response.poll_voters(response: Response) -> sanguicord.PollVoters fails { DecodeError } {
-    let data = document(response)?
-    sanguicord.gateway.poll_voters(data) ?? fail .InvalidResponse
+/// Decode poll answer voters from this HTTP response.
+pub fn Response.poll_voters(response: Response) -> Vec<sanguicord.User> fails { DecodeError } {
+    let root = document(response)?
+    let list = root.opt_field("users") ?? fail .InvalidResponse
+    let .Some(items) = list else { return [] }
+    decode_list(items) { item =>
+        let parsed: Option<sanguicord.User> = try sanguicord.gateway.user(item)
+        parsed
+    }?
 }
 
 pub fn Response.voice_regions(response: Response) -> Vec<sanguicord.VoiceRegion>
@@ -370,7 +369,7 @@ pub fn Response.guild_templates(response: Response) -> Vec<sanguicord.GuildTempl
 /// Decode application emojis returned as `{ "items": [...] }` by `GET /applications/{id}/emojis`.
 pub fn Response.application_emojis(response: Response) -> Vec<sanguicord.Emoji> fails { DecodeError } {
     decode_list(wrapped_or_array(response, "items")?) { item =>
-        let parsed: Option<sanguicord.Emoji> = try sanguicord.gateway.emoji_item(item)
+        let parsed: Option<sanguicord.Emoji> = try sanguicord.gateway.emoji(item)
         parsed
     }?
 }

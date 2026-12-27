@@ -80,19 +80,9 @@ pub struct AuditChange {
     pub old_value: Option<str>,
 }
 
-/// An audit log entry fetched via REST, including individual property changes.
-pub struct AuditLogEntry {
-    pub id: AuditEntryId,
-    pub user_id: Option<UserId>,
-    pub target_id: Option<str>,
-    pub action_type: u64,
-    pub reason: Option<str>,
-    pub changes: Vec<AuditChange>,
-}
-
 /// A page of guild audit log entries and their referenced Discord objects.
 pub struct AuditLog {
-    pub entries: Vec<AuditLogEntry>,
+    pub entries: Vec<AuditEntry>,
     pub users: Vec<User>,
     pub webhooks: Vec<Webhook>,
     pub threads: Vec<Channel>,
@@ -115,17 +105,6 @@ pub struct Sku {
     pub name: str,
     pub slug: str,
     pub flags: u64,
-}
-
-/// The number of members pruned or estimated for a guild prune operation.
-@derive(Copy, Eq)
-pub struct PruneResult {
-    pub pruned: Option<u64>,
-}
-
-/// The list of users who voted for a given poll answer.
-pub struct PollVoters {
-    pub users: Vec<User>,
 }
 
 /// A Discord voice region descriptor returned by `/voice/regions` or guild regions.

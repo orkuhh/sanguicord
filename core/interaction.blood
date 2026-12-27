@@ -109,11 +109,23 @@ pub fn Client.command(mut client: Client, move definition: Command, handler: fn(
     client.commands.push(CommandHandler { definition, handler })
 }
 
+/// Register a declarative `CommandGroup` directly on this client so `registrations` and routing handle it natively.
+pub fn Client.command_group(mut client: Client, move group: CommandGroup) {
+    for index in 0..client.command_groups.len() {
+        if client.command_groups[index].name == group.name {
+            client.command_groups[index] = group
+            return
+        }
+    }
+    client.command_groups.push(group)
+}
+
 /// One non-destructive upsert per binding. Calling this never performs I/O.
 pub fn Client.registrations(client: Client, app: ApplicationId, target: CommandScope)
     -> Vec<sanguicord.rest.Request> fails { sanguicord.rest.BuildError } {
     let requests: Vec<sanguicord.rest.Request> = []
     for command in client.commands { requests.push(command.definition.register(app, target)?) }
+    for group in client.command_groups { requests.push(group.command().register(app, target)?) }
     requests
 }
 
@@ -195,6 +207,13 @@ priv fn route_interaction(client: Client, move interaction: Interaction) -> Acti
             if binding.definition.name == interaction.name && binding.definition.kind == interaction.command_type {
                 let call = binding.handler
                 return call(move interaction)
+            }
+        }
+        if interaction.command_type == 1 {
+            for group in client.command_groups {
+                if group.name == interaction.name {
+                    return group.dispatch(move interaction)
+                }
             }
         }
     }

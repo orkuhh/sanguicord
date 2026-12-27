@@ -92,9 +92,8 @@ test "AudioPlayer streams Ogg-Opus track with silence burst and VoiceConnection 
         std.sys.Net.bind(udp_server, std.sys.SocketAddr.localhost(0))?
         std.sys.Net.set_nonblocking(udp_server, true)?
         let udp_port = std.sys.Net.local_port(udp_server)?
-        let url = "wss://127.0.0.1:$ws_port/?v=8"
         let server_ev = sanguicord.VoiceServer.new(
-            sanguicord.GuildId { value: 99 }, .Some("127.0.0.1"), .Some("resume.secret"),
+            sanguicord.GuildId { value: 99 }, .Some("127.0.0.1:$ws_port"), .Some("resume.secret"),
         )
         let creds = sanguicord.voice.VoiceCredentials.from_server(
             sanguicord.UserId { value: 77 }, "sess_resume", server_ev,
@@ -113,7 +112,7 @@ test "AudioPlayer streams Ogg-Opus track with silence burst and VoiceConnection 
         scope {
             let srv = fork { try resume_and_player_fixture(listener, udp_server, udp_port, root, validity) }
             let client_res = try {
-                let conn = VoiceConnection.connect_with(creds, cfg, .Some(url.clone()))?
+                let conn = VoiceConnection.connect_with(creds, cfg)?
                 let player = AudioPlayer.new(AudioPlayerConfig { frame_interval_ms: 0, poll_interval_frames: 0 })
                 player.enqueue(move track)
                 let play_res = try {
@@ -127,7 +126,7 @@ test "AudioPlayer streams Ogg-Opus track with silence burst and VoiceConnection 
                 }
                 assert player.frames_sent() == 2 && player.state() == .Idle
                 assert conn.seq_ack() == .Some(12)
-                let resumed = conn.resume_with(creds, cfg, .Some(url))?
+                let resumed = conn.resume_with(creds, cfg)?
                 defer resumed.close()
                 assert resumed.ssrc() == 5555 && resumed.seq_ack() == .Some(12)
             }

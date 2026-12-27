@@ -37,6 +37,10 @@ pub fn build_admin_group() -> sanguicord.CommandGroup {
             description: "Check bot status",
         }, on_ping_sub)
 }
+
+pub fn attach_admin(mut bot: sanguicord.Client) {
+    bot.command_group(build_admin_group())
+}
 ```
 
 Run `blood run sanguicord.examples.collectors_demo.main` or inspect [collectors_demo.blood](../examples/collectors_demo.blood) to see collectors, cooldowns and cache snapshots working offline.

@@ -23,8 +23,7 @@ test "only a human's exact ping produces a referenced Pong" {
     assert client.dispatch(incoming(false, "not a command")) is .Ignore
     assert client.dispatch(incoming(false, "")) is .Ignore
     assert client.dispatch(incoming(false, "!ping ")) is .Ignore
-    let .Reply(reply) = client.dispatch(incoming(false, "!ping")) else { fail std.Malformed { at: 0 } }
-    let request = reply.request()?
+    let .Request(request) = client.dispatch(incoming(false, "!ping")) else { fail std.Malformed { at: 0 } }
     assert request.path == "/api/v10/channels/42/messages"
     let data = std.json.Cursor.new(request.body)
     assert data.field("content")?.as_str()? == "Pong!"

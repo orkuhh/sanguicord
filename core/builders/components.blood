@@ -1,7 +1,7 @@
 namespace sanguicord
 
 @derive(Copy, Eq)
-pub enum ButtonStyle { Primary, Secondary, Success, Danger, Link, Premium }
+priv enum ButtonStyle { Primary, Secondary, Success, Danger, Link, Premium }
 
 pub struct Button {
     priv style: ButtonStyle,

@@ -141,8 +141,6 @@ These descriptions complement the compiler signatures and the documentation in t
 - `Poll.multiple` — Let a user choose more than one poll answer.
 - `Poll.new` — Start a poll with a question. Add at least two answers before sending.
 - `PollVote` — A vote added to or removed from an answer on a particular message.
-- `Reply` — A text reply that carries the source message and channel IDs. Use MessageCreate.reply to build one inside a handler.
-- `Reply.request` — Check the reply reference and text before constructing the outgoing message request.
 - `Upload.description` — Set descriptive text for the attached file.
 - `Upload.new` — Create an outgoing file from bytes the application already owns. The core library does no filesystem I/O.
 - `Upload.validate` — Check the outgoing file metadata before preparing a request.
@@ -158,7 +156,6 @@ These descriptions complement the compiler signatures and the documentation in t
 - `Button.primary` — Make a prominent action button. Register its custom ID with Client.on_button.
 - `Button.secondary` — Create a neutral button with a custom ID for a secondary action.
 - `Button.success` — Create a confirmation button with a custom ID.
-- `ButtonStyle` — Select the visual style of a button. A Link opens a URL. Other styles deliver a component interaction.
 - `Layout` — A Components V2 message layout. The builder counts nested components toward the 40-component limit and checks custom IDs for uniqueness.
 - `Layout.actions` — Place buttons and overflow menus in a Components V2 action row.
 - `Layout.buttons` — Add an action row of buttons to the layout.
@@ -179,7 +176,6 @@ These descriptions complement the compiler signatures and the documentation in t
 - `MenuAction.link` — Create an overflow item that navigates directly to a URL.
 - `MenuAction.new` — Add a neutral custom-ID action for Client.on_menu_action.
 - `MenuGroup` — A labeled set of overflow menu actions. Combined groups in one menu can contain up to eight items.
-- `MenuStyle` — The default, danger, and link presentation options for overflow menu items.
 - `RowItem` — A button or overflow control inside a Components V2 action row.
 - `SelectKind` — Choose predefined string options or let Discord populate users, roles, channels, or mentionable entities.
 - `SelectMenu` — A single selection control occupying its own row. Bind its custom ID with Client.on_select.
@@ -336,7 +332,6 @@ These descriptions complement the compiler signatures and the documentation in t
 - `rest.RateLimits` — Track Discord rate-limit buckets and global delays across requests.
 - `rest.RateLimits.new` — Create a fresh set of route and global rate-limit observations for a transport.
 - `rest.RateLimits.wait_ms` — Find how long the selected route should wait at the supplied monotonic time. Zero means the local scheduler has no outstanding delay.
-- `rest.ReplyError` — The text reply was empty, too long, or referenced an invalid message.
 - `rest.Request` — Prepare an HTTP request without opening a network connection. Pass it to a live REST client when ready to send.
 - `rest.Request.action` — Move this request into a handler action so the transport can execute it.
 - `rest.Request.audit_reason` — Read the encoded value for the audit-log reason header, if present.

@@ -26,15 +26,6 @@ priv fn collect(mut out: Prepared, mut bindings: Vec<Binding>, move action: Acti
         .Ignore => (),
         .Stop => { out.stop = true },
         .Log(line) => out.logs.push(move line),
-        .Reply(reply) => {
-            let request = reply.request() catch {
-                sanguicord.rest.ReplyError.InvalidReference => fail .InvalidId,
-                sanguicord.rest.ReplyError.Empty => fail .Empty,
-                sanguicord.rest.ReplyError.TooLong => fail .TooLong,
-            }
-            validate_request(request)?
-            out.requests.push(move request)
-        },
         .Request(request) => {
             validate_request(request)?
             out.requests.push(move request)

@@ -8,9 +8,6 @@ pub struct VoiceConnectConfig {
     pub ws_config: http.WsDialConfig = http.WsDialConfig {},
 }
 
-/// Return default Voice Gateway v8 connection settings (DAVE v1 advertised, 15s handshake timeout).
-pub fn VoiceConnectConfig.default() -> VoiceConnectConfig { VoiceConnectConfig {} }
-
 /// Live Discord Voice v8 connection owning the WSS signaling socket, UDP RTP socket, and AEAD/DAVE keys.
 pub linear struct VoiceConnection {
     priv ws: http.WsConn,
@@ -149,13 +146,12 @@ priv fn wait_session_description(mut ws: http.WsConn, mut session: sanguicord.vo
     }
 }
 
-/// Connect to a Discord Voice Gateway v8 endpoint using a caller-provided host lookup layer and optional URL override.
-pub fn VoiceConnection.connect_with(creds: sanguicord.voice.VoiceCredentials, config: VoiceConnectConfig,
-    ws_url_override: Option<str>) -> VoiceConnection
+/// Connect to a Discord Voice Gateway v8 endpoint using a caller-provided host lookup layer.
+pub fn VoiceConnection.connect_with(creds: sanguicord.voice.VoiceCredentials, config: VoiceConnectConfig)
+    -> VoiceConnection
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
         http.HostLookup } fails { Error } {
-    let url = if ws_url_override is .Some(u) { u.clone() }
-        else { creds.gateway_url() catch { e => fail .Voice(e) } }
+    let url = creds.gateway_url() catch { e => fail .Voice(e) }
     let deadline = http.read_deadline(std.sys.Clock.now(), config.handshake_timeout_ms)
     let ws = connect(url, config.ws_config)?
     let session = sanguicord.voice.VoiceSession.new()
@@ -223,7 +219,7 @@ pub fn VoiceConnection.connect(creds: sanguicord.voice.VoiceCredentials, config:
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
         std.sys.Dns } fails { Error } {
     provide { http.DnsLookup } {
-        VoiceConnection.connect_with(creds, config, .None)?
+        VoiceConnection.connect_with(creds, config)?
     }
 }
 
@@ -471,11 +467,6 @@ pub fn VoiceConnection.drive_mls(mut conn: VoiceConnection, step: sanguicord.voi
         .SendCommitWelcome(cw) => conn.send_mls_commit_welcome(cw.view_of())?,
         .TransitionReady(tid) => conn.send_dave_transition_ready(tid)?,
         .InvalidCommitWelcome(tid) => conn.send_dave_invalid_commit(tid)?,
-        .UpdateLocalSecret { epoch, secret } => {
-            conn.dave.protocol_version = conn.session.dave_version()
-            conn.dave.set_local_secret(epoch, secret)
-            conn.dave_active = true
-        },
         .DisableDave => conn.clear_dave(),
     }
     if executed_transition && conn.session.dave_version() == 0 && conn.dave_active {
@@ -509,7 +500,7 @@ priv fn wait_voice_resumed(mut ws: http.WsConn, mut session: sanguicord.voice.Vo
 
 /// Resume this Voice Gateway v8 WebSocket session with Opcode 7 (`Resume`) while preserving UDP and RTP keys.
 pub fn VoiceConnection.resume_with(move conn: VoiceConnection, creds: sanguicord.voice.VoiceCredentials,
-    config: VoiceConnectConfig, ws_url_override: Option<str>) -> VoiceConnection
+    config: VoiceConnectConfig) -> VoiceConnection
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
         http.HostLookup } fails { Error } {
     let VoiceConnection {
@@ -519,8 +510,7 @@ pub fn VoiceConnection.resume_with(move conn: VoiceConnection, creds: sanguicord
     old_ws.abort()
     let deadline = http.read_deadline(std.sys.Clock.now(), config.handshake_timeout_ms)
     let ws_res = try {
-        let url = if ws_url_override is .Some(u) { u.clone() }
-            else { creds.gateway_url() catch { e => fail Error.Voice(e) } }
+        let url = creds.gateway_url() catch { e => fail Error.Voice(e) }
         let w = connect(url, config.ws_config)?
         let resumed = try wait_voice_resumed(mut w, mut session, creds, deadline, mut pending_steps)
         if resumed is .Err(err) {
@@ -553,7 +543,7 @@ pub fn VoiceConnection.resume(move conn: VoiceConnection, creds: sanguicord.voic
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
         std.sys.Dns } fails { Error } {
     provide { http.DnsLookup } {
-        conn.resume_with(creds, config, .None)?
+        conn.resume_with(creds, config)?
     }
 }
 
