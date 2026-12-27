@@ -41,7 +41,7 @@ From the workspace root, run `blood pkg lock`, `blood check` and `blood build my
 
 ## Consume a Git revision
 
-In a separate project, pin both packages to the **same commit** of [Sanguicord](https://github.com/orkuhh/sanguicord). The example below uses [`0987c41`](https://github.com/orkuhh/sanguicord/commit/0987c41039e2740a11f11043ea822a8ffa0f9961) with Blood 0.0.25. To update, replace both revisions with the full 40-character ID of the new commit. The `path` fields select the two members of the source workspace.
+In a separate project, pin both packages to the **same commit** of [Sanguicord](https://github.com/orkuhh/sanguicord). The example below uses [`534fe63`](https://github.com/orkuhh/sanguicord/commit/534fe63820b67e1ff8457f424a0935b4bf78f23a) with Blood 0.0.25. To update, replace both revisions with the full 40-character ID of the new commit. The `path` fields select the two members of the source workspace.
 
 ```blood
 Package {
@@ -51,12 +51,12 @@ Package {
     deps: [
         Dep {
             name: "sanguicord"
-            source: .Git { url: "https://github.com/orkuhh/sanguicord.git", rev: "0987c41039e2740a11f11043ea822a8ffa0f9961", path: "core" }
+            source: .Git { url: "https://github.com/orkuhh/sanguicord.git", rev: "534fe63820b67e1ff8457f424a0935b4bf78f23a", path: "core" }
             caps: []
         }
         Dep {
             name: "sanguicord.live"
-            source: .Git { url: "https://github.com/orkuhh/sanguicord.git", rev: "0987c41039e2740a11f11043ea822a8ffa0f9961", path: "live" }
+            source: .Git { url: "https://github.com/orkuhh/sanguicord.git", rev: "534fe63820b67e1ff8457f424a0935b4bf78f23a", path: "live" }
             caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
         }
     ]
