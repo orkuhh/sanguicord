@@ -1,0 +1,108 @@
+namespace sanguicord.rest
+
+/// Discord's bucket ID excludes the major parameter. Keep it separate so a
+/// depleted channel, guild, or webhook cannot stall another one unnecessarily.
+pub struct RouteKey { priv route: str, priv major: str }
+
+priv fn decimal(text: str) -> bool {
+    if text.is_empty() { return false }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c < '0' || c > '9' { return false }
+    }
+    true
+}
+
+pub fn Request.rate_key(r: Request) -> RouteKey {
+    let path = r.path.split("?")
+    let parts = path[0].split("/")
+    let route = r.method.name()
+    let major = ""
+    let previous = ""
+    for part in parts {
+        if part.is_empty() { continue }
+        route.push("/")
+        if decimal(part) {
+            if major.is_empty() && (previous == "channels" || previous == "guilds" || previous == "webhooks") {
+                major = "$previous/$part"
+            }
+            route.push(":id")
+        } else if previous == "reactions" || previous == "invites" || previous == "templates" {
+            route.push(":value")
+        } else { route.push(part) }
+        previous = part.clone()
+    }
+    RouteKey { route, major }
+}
+
+pub struct RateLimits {
+    priv aliases: Map<str, str>,
+    priv resets: Map<str, u64>,
+    priv global_until: u64,
+}
+
+pub fn RateLimits.new() -> RateLimits {
+    RateLimits { aliases: Map.new(), resets: Map.new(), global_until: 0 }
+}
+
+priv fn bucket_name(limits: RateLimits, key: RouteKey) -> str {
+    if limits.aliases.get_view(key.route) is .Some(bucket) {
+        return "bucket/$bucket/${key.major}"
+    }
+    "route/${key.route}/${key.major}"
+}
+
+pub fn RateLimits.wait_ms(limits: RateLimits, key: RouteKey, now: u64) -> u64 {
+    let reset = limits.resets.get(bucket_name(limits, key)) ?? 0
+    let until = std.num.max(reset, limits.global_until)
+    if until <= now { return 0 }
+    until - now
+}
+
+priv fn global_limit(r: Response) -> bool {
+    if r.global_limit { return true }
+    if r.status != 429 { return false }
+    let body = std.json.Cursor.new(r.body)
+    body.bool_or("global", false) ?? false
+}
+
+priv fn prune(mut limits: RateLimits, now: u64) {
+    if limits.resets.len() < 256 { return }
+    let expired: Vec<str> = []
+    limits.resets.for_each { key, reset =>
+        if reset <= now { expired.push(key.clone()) }
+    }
+    for key in expired { let _ = limits.resets.remove(key) }
+}
+
+/// Observe a response at a monotonic millisecond timestamp. Even rejections
+/// consume a slot in the overall request budget.
+pub fn RateLimits.observe(mut limits: RateLimits, key: RouteKey, r: Response, retries: u64, now: u64)
+    -> Outcome fails { Error } {
+    let gap = std.u64.saturating_add(now, GAP_MS)
+    limits.global_until = std.num.max(limits.global_until, gap)
+    if r.bucket is .Some(id) {
+        if !id.is_empty() && id.len() <= 256 && (limits.aliases.len() < 1024 || limits.aliases.contains(key.route)) {
+            limits.aliases.insert(key.route.clone(), id.clone())
+        }
+    }
+    let result = r.outcome(retries)?
+    let delay = match result {
+        .Sent { wait_ms } => wait_ms,
+        .Retry { after_ms } => after_ms,
+    }
+    let until = std.u64.saturating_add(now, delay)
+    if global_limit(r) {
+        limits.global_until = std.num.max(limits.global_until, until)
+    } else if delay > GAP_MS {
+        prune(mut limits, now)
+        let name = bucket_name(limits, key)
+        let previous = limits.resets.get(name) ?? 0
+        if limits.resets.len() >= 4096 && previous == 0 {
+            limits.global_until = std.num.max(limits.global_until, until)
+        } else {
+            limits.resets.insert(move name, std.num.max(previous, until))
+        }
+    }
+    result
+}

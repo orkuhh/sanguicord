@@ -1,0 +1,84 @@
+namespace sanguicord.examples.board.live
+
+/// Run only after deliberately registering the commands in a test guild.
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let bot = sanguicord.examples.board.client()
+        let token = sanguicord.live.Token.from_env() catch {
+            _ => {
+                std.sys.Stdio.eprintln("Set DISCORD_TOKEN to a raw test bot token before running the board.")
+                return 2
+            },
+        }
+        sanguicord.live.login(bot, move token) catch {
+            e => {
+                std.sys.Stdio.eprintln("Sanguicord board stopped ($e).")
+                return 1
+            },
+        }
+        0
+    }
+}
+
+namespace sanguicord.examples.board.register
+
+@derive(Copy, Eq, Show)
+pub enum ConfigError { MissingApplication, MissingGuild, InvalidId }
+
+priv fn registration_requests(application: Option<str>, guild_id: Option<str>) -> Vec<sanguicord.rest.Request>
+    fails { ConfigError, sanguicord.rest.BuildError } {
+    let .Some(app) = application else { fail .MissingApplication }
+    let .Some(server) = guild_id else { fail .MissingGuild }
+    let app_id = sanguicord.ApplicationId { value: sanguicord.gateway.snowflake(app) ?? fail ConfigError.InvalidId }
+    let guild = sanguicord.GuildId { value: sanguicord.gateway.snowflake(server) ?? fail ConfigError.InvalidId }
+    let bot = sanguicord.examples.board.client()
+    bot.registrations(app_id, .Guild(guild))?
+}
+
+/// Explicitly upsert only the two example commands in the selected guild.
+/// This is separate from both startup and the offline replay.
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let app = std.sys.Env.var("DISCORD_APPLICATION_ID")
+        let guild = std.sys.Env.var("DISCORD_GUILD_ID")
+        let requests = registration_requests(app, guild) catch {
+            ConfigError.MissingApplication | ConfigError.MissingGuild | ConfigError.InvalidId => {
+                std.sys.Stdio.eprintln("Set DISCORD_APPLICATION_ID and DISCORD_GUILD_ID to valid decimal IDs.")
+                return 2
+            },
+            e => {
+                std.sys.Stdio.eprintln("Could not build the board commands ($e).")
+                return 1
+            },
+        }
+        let rest = sanguicord.live.RestClient.from_env() catch {
+            _ => {
+                std.sys.Stdio.eprintln("Set DISCORD_TOKEN to a raw test bot token before registering the board.")
+                return 2
+            },
+        }
+        defer rest.close()
+        for req in requests {
+            let _ = rest.execute(req) catch {
+                e => {
+                    std.sys.Stdio.eprintln("Guild registration stopped ($e). Earlier updates may have succeeded.")
+                    return 1
+                },
+            }
+        }
+        std.sys.Stdio.eprintln("Updated ${requests.len()} commands in the selected guild.")
+        0
+    }
+}
+
+test "registration requires explicit decimal IDs and builds only guild-scoped command upserts" {
+    let missing: Option<Vec<sanguicord.rest.Request>> = try registration_requests(.None, .None)
+    assert missing is .None
+    let invalid: Option<Vec<sanguicord.rest.Request>> = try registration_requests(.Some("10"), .Some("wrong"))
+    assert invalid is .None
+    let requests = registration_requests(.Some("10"), .Some("99"))?
+    assert requests.len() == 2
+    for req in requests {
+        assert req.method is .Post && req.path == "/api/v10/applications/10/guilds/99/commands"
+    }
+}

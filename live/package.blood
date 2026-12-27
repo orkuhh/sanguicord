@@ -1,0 +1,14 @@
+Package {
+    name: "sanguicord.live"
+    version: "0.1.0"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "sanguicord", caps: [] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        // Keep HTTP's transitive grants local to this package. The protocol
+        // library can then declare caps: [] even inside this workspace.
+        Dep { name: "schedule", source: .Blood, caps: [.Clock] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "tls.io", source: .Blood, caps: [.Fs, .Net] }
+    ]
+}

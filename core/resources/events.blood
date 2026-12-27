@@ -1,0 +1,196 @@
+namespace sanguicord
+
+@derive(Copy, Eq, Hash)
+pub struct StageId { pub value: u64 }
+
+@derive(Copy, Eq)
+pub struct CommandPermission { pub id: u64, pub kind: u64, pub permission: bool }
+
+pub struct Sticker { pub id: StickerId, pub name: str, pub description: Option<str> }
+
+pub struct CommandPermissions {
+    pub id: CommandId,
+    pub application_id: ApplicationId,
+    pub guild_id: GuildId,
+    pub permissions: Vec<CommandPermission>,
+}
+
+pub struct AutoRule {
+    pub id: RuleId,
+    pub guild_id: GuildId,
+    pub name: str,
+    pub creator_id: Option<UserId>,
+    pub event_type: u64,
+    pub trigger_type: u64,
+    pub enabled: bool,
+}
+
+pub struct AutoAction {
+    pub guild_id: GuildId,
+    pub rule_id: RuleId,
+    pub user_id: UserId,
+    pub channel_id: Option<ChannelId>,
+    pub message_id: Option<MessageId>,
+    pub alert_system_message_id: Option<MessageId>,
+    pub rule_trigger_type: u64,
+    pub action_type: u64,
+    pub matched_keyword: Option<str>,
+    pub content: Option<str>,
+}
+
+pub struct ChannelInfo {
+    pub guild_id: GuildId,
+    pub channels: Vec<VoiceChannelStatus>,
+}
+
+pub struct VoiceChannelStatus {
+    pub id: ChannelId,
+    pub guild_id: GuildId,
+    pub status: Option<str>,
+    pub voice_start_time: Option<u64>,
+}
+
+pub struct ThreadSync {
+    pub guild_id: GuildId,
+    pub channel_ids: Option<Vec<ChannelId>>,
+    pub threads: Vec<Channel>,
+    pub members: Vec<ThreadMember>,
+}
+
+pub struct ThreadMember {
+    pub guild_id: GuildId,
+    pub id: Option<ChannelId>,
+    pub user_id: Option<UserId>,
+    pub join_timestamp: Option<str>,
+    pub flags: u64,
+}
+
+pub struct ThreadMembers {
+    pub guild_id: GuildId,
+    pub id: ChannelId,
+    pub member_count: u64,
+    pub added_members: Vec<ThreadMember>,
+    pub removed_member_ids: Vec<UserId>,
+}
+
+pub struct Entitlement {
+    pub id: EntitlementId,
+    pub sku_id: SkuId,
+    pub application_id: ApplicationId,
+    pub guild_id: Option<GuildId>,
+    pub user_id: Option<UserId>,
+    pub kind: u64,
+    pub deleted: bool,
+    pub consumed: bool,
+    pub ends_at: Option<str>,
+}
+
+pub struct AuditEntry {
+    pub id: AuditEntryId,
+    pub guild_id: GuildId,
+    pub user_id: Option<UserId>,
+    pub target_id: Option<str>,
+    pub action_type: u64,
+    pub reason: Option<str>,
+}
+
+pub struct GuildEmojis {
+    pub guild_id: GuildId,
+    pub emojis: Vec<Emoji>,
+}
+
+pub struct GuildStickers {
+    pub guild_id: GuildId,
+    pub stickers: Vec<Sticker>,
+}
+
+@derive(Copy, Eq)
+pub struct GuildIntegrations {
+    pub guild_id: GuildId,
+}
+
+pub struct ScheduledEvent {
+    pub id: ScheduledEventId,
+    pub guild_id: GuildId,
+    pub channel_id: Option<ChannelId>,
+    pub name: str,
+    pub description: Option<str>,
+    pub scheduled_start_time: Option<str>,
+    pub scheduled_end_time: Option<str>,
+    pub status: u64,
+    pub entity_type: u64,
+    pub creator_id: Option<UserId>,
+}
+
+@derive(Copy, Eq)
+pub struct ScheduledEventUser {
+    pub guild_id: GuildId,
+    pub guild_scheduled_event_id: ScheduledEventId,
+    pub user_id: UserId,
+}
+
+pub struct Sound {
+    pub guild_id: Option<GuildId>,
+    pub sound_id: SoundId,
+    pub name: str,
+    pub volume: f64,
+    pub available: bool,
+}
+
+@derive(Copy, Eq)
+pub struct SoundDelete {
+    pub guild_id: GuildId,
+    pub sound_id: SoundId,
+}
+
+pub struct Sounds {
+    pub guild_id: GuildId,
+    pub soundboard_sounds: Vec<Sound>,
+}
+
+pub struct Integration {
+    pub id: IntegrationId,
+    pub guild_id: GuildId,
+    pub name: Option<str>,
+    pub kind: Option<str>,
+    pub application_id: Option<ApplicationId>,
+    pub enabled: bool,
+}
+
+pub struct VoiceEffect {
+    pub guild_id: GuildId,
+    pub channel_id: ChannelId,
+    pub user_id: UserId,
+    pub emoji: Option<Emoji>,
+    pub animation_id: Option<u64>,
+    pub sound_volume: Option<f64>,
+}
+
+pub struct VoiceServer {
+    pub guild_id: GuildId,
+    pub endpoint: Option<str>,
+}
+
+pub struct Stage {
+    pub id: StageId,
+    pub guild_id: GuildId,
+    pub channel_id: ChannelId,
+    pub topic: str,
+    pub privacy_level: u64,
+    pub guild_scheduled_event_id: Option<ScheduledEventId>,
+}
+
+pub struct Subscription {
+    pub id: SubscriptionId,
+    pub user_id: UserId,
+    pub sku_ids: Vec<SkuId>,
+    pub status: u64,
+    pub current_period_end: Option<str>,
+}
+
+pub struct RateLimited {
+    pub opcode: u64,
+    pub retry_after: f64,
+    pub guild_id: Option<GuildId>,
+    pub nonce: Option<str>,
+}

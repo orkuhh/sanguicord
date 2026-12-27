@@ -1,0 +1,54 @@
+namespace sanguicord.rest
+
+// Callback functions and interaction credentials stay on the Gateway owner.
+// Only the request itself and a local callback ID travel to the worker.
+priv enum Continuation {
+    Then(fn(move Result<Response, Error>) -> sanguicord.Action),
+    Acknowledge {
+        work: Request,
+        reply: sanguicord.DeferredReply,
+        handler: fn(move sanguicord.DeferredReply, move Result<Response, Error>) -> sanguicord.Action,
+    },
+    Deferred {
+        reply: sanguicord.DeferredReply,
+        handler: fn(move sanguicord.DeferredReply, move Result<Response, Error>) -> sanguicord.Action,
+    },
+}
+
+pub struct Callback { priv step: Continuation }
+
+/// A custom transport should return a Completion to dispatch for these requests.
+pub fn Request.wants_result(req: Request) -> bool {
+    !req.tag.is_empty() || req.callback_id != 0
+}
+
+/// Run a non-capturing callback for either a success or a Discord rejection.
+pub fn Request.then(move req: Request, handler: fn(move Result<Response, Error>) -> sanguicord.Action)
+    -> sanguicord.Action {
+    if req.wants_result() { return .Invalid(.Duplicate) }
+    .Await { request: move req, callback: Callback { step: .Then(handler) } }
+}
+
+/// Send work only after Discord accepts the initial acknowledgement.
+pub fn Request.defer_work(move ack: Request, move work: Request, move reply: sanguicord.DeferredReply,
+    handler: fn(move sanguicord.DeferredReply, move Result<Response, Error>) -> sanguicord.Action)
+    -> sanguicord.Action {
+    if ack.wants_result() || work.wants_result() { return .Invalid(.Duplicate) }
+    let callback = Callback { step: .Acknowledge { work, reply, handler } }
+    .Await { request: move ack, callback }
+}
+
+pub fn Callback.dispatch(move callback: Callback, move result: Result<Response, Error>)
+    -> sanguicord.Action {
+    match move callback.step {
+        .Then(handler) => handler(move result),
+        .Acknowledge { work, reply, handler } => {
+            if result is .Err(error) {
+                return .Log("Interaction acknowledgement failed ($error). Skipped the dependent request.")
+            }
+            let next = Callback { step: .Deferred { reply, handler } }
+            .Await { request: move work, callback: move next }
+        },
+        .Deferred { reply, handler } => handler(move reply, move result),
+    }
+}

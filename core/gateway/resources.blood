@@ -1,0 +1,289 @@
+namespace sanguicord.gateway
+
+// REST responses and Gateway dispatches use the same projections. All IDs
+// are parsed as exact, non-zero decimals, never through floating point.
+pub fn id_at(data: std.json.Cursor, field: str) -> u64 fails { Error, std.json.Bad } {
+    snowflake(data.field(field)?.as_str()?)?
+}
+
+pub fn optional_guild(data: std.json.Cursor, field: str) -> Option<sanguicord.GuildId>
+    fails { Error, std.json.Bad } {
+    let .Some(value) = data.opt_str(field)? else { return .None }
+    .Some(sanguicord.GuildId { value: snowflake(value)? })
+}
+
+pub fn optional_channel(data: std.json.Cursor, field: str) -> Option<sanguicord.ChannelId>
+    fails { Error, std.json.Bad } {
+    let .Some(value) = data.opt_str(field)? else { return .None }
+    .Some(sanguicord.ChannelId { value: snowflake(value)? })
+}
+
+pub fn optional_role(data: std.json.Cursor, field: str) -> Option<sanguicord.RoleId>
+    fails { Error, std.json.Bad } {
+    let .Some(value) = data.opt_str(field)? else { return .None }
+    .Some(sanguicord.RoleId { value: snowflake(value)? })
+}
+
+pub fn optional_user(data: std.json.Cursor, field: str) -> Option<sanguicord.UserId>
+    fails { Error, std.json.Bad } {
+    let .Some(value) = data.opt_str(field)? else { return .None }
+    .Some(sanguicord.UserId { value: snowflake(value)? })
+}
+
+pub fn optional_webhook(data: std.json.Cursor, field: str) -> Option<sanguicord.WebhookId>
+    fails { Error, std.json.Bad } {
+    let .Some(value) = data.opt_str(field)? else { return .None }
+    .Some(sanguicord.WebhookId { value: snowflake(value)? })
+}
+
+pub fn optional_message(data: std.json.Cursor, field: str) -> Option<sanguicord.MessageId>
+    fails { Error, std.json.Bad } {
+    let .Some(value) = data.opt_str(field)? else { return .None }
+    .Some(sanguicord.MessageId { value: snowflake(value)? })
+}
+
+pub fn optional_command(data: std.json.Cursor, field: str) -> Option<sanguicord.CommandId>
+    fails { Error, std.json.Bad } {
+    let .Some(value) = data.opt_str(field)? else { return .None }
+    .Some(sanguicord.CommandId { value: snowflake(value)? })
+}
+
+pub fn optional_application(data: std.json.Cursor, field: str) -> Option<sanguicord.ApplicationId>
+    fails { Error, std.json.Bad } {
+    let .Some(value) = data.opt_str(field)? else { return .None }
+    .Some(sanguicord.ApplicationId { value: snowflake(value)? })
+}
+
+pub fn optional_emoji(data: std.json.Cursor, field: str) -> Option<sanguicord.EmojiId>
+    fails { Error, std.json.Bad } {
+    let .Some(value) = data.opt_str(field)? else { return .None }
+    .Some(sanguicord.EmojiId { value: snowflake(value)? })
+}
+
+pub fn user(data: std.json.Cursor) -> sanguicord.User fails { Error, std.json.Bad } {
+    sanguicord.User {
+        id: sanguicord.UserId { value: id_at(data, "id")? },
+        username: data.field("username")?.as_str()?,
+        bot: data.bool_or("bot", false)?,
+        global_name: data.opt_str("global_name")?,
+        avatar: data.opt_str("avatar")?,
+    }
+}
+
+priv fn optional_user_data(data: std.json.Cursor, key: str) -> Option<sanguicord.User>
+    fails { Error, std.json.Bad } {
+    let .Some(value) = data.opt_field(key)? else { return .None }
+    .Some(user(value)?)
+}
+
+priv fn mentions(list: std.json.Cursor) -> Vec<sanguicord.User> fails { Error, std.json.Bad } {
+    let items = list
+    let result: Vec<sanguicord.User> = []
+    while items.next_elem()? is .Some(item) { result.push(user(item)?) }
+    result
+}
+
+pub fn attachment(item: std.json.Cursor) -> sanguicord.Attachment fails { Error, std.json.Bad } {
+    sanguicord.Attachment {
+        id: sanguicord.AttachmentId { value: id_at(item, "id")? },
+        filename: item.field("filename")?.as_str()?,
+        size: item.field("size")?.as_u64()?,
+        url: item.field("url")?.as_str()?,
+        content_type: item.opt_str("content_type")?,
+    }
+}
+
+priv fn attachments(list: std.json.Cursor) -> Vec<sanguicord.Attachment>
+    fails { Error, std.json.Bad } {
+    let items = list
+    let result: Vec<sanguicord.Attachment> = []
+    while items.next_elem()? is .Some(item) {
+        result.push(attachment(item)?)
+    }
+    result
+}
+
+priv fn role_ids(data: std.json.Cursor) -> Vec<sanguicord.RoleId> fails { Error, std.json.Bad } {
+    let ids: Vec<sanguicord.RoleId> = []
+    if data.opt_field("roles")? is .Some(list) {
+        let items = list
+        while items.next_elem()? is .Some(item) {
+            ids.push(sanguicord.RoleId { value: snowflake(item.as_str()?)? })
+        }
+    }
+    ids
+}
+
+pub fn message(data: std.json.Cursor) -> sanguicord.MessageCreate fails { Error, std.json.Bad } {
+    let m = sanguicord.MessageCreate {
+        id: sanguicord.MessageId { value: id_at(data, "id")? },
+        channel_id: sanguicord.ChannelId { value: id_at(data, "channel_id")? },
+        guild_id: optional_guild(data, "guild_id")?,
+        author: user(data.field("author")?)?,
+        content: data.field("content")?.as_str()?,
+        kind: data.u64_or("type", 0)?,
+        pinned: data.bool_or("pinned", false)?,
+        webhook_id: optional_webhook(data, "webhook_id")?,
+    }
+    if data.opt_field("message_reference")? is .Some(r) { m.reference = optional_message(r, "message_id")? }
+    if data.opt_field("mentions")? is .Some(items) { m.mentions = mentions(items)? }
+    if data.opt_field("attachments")? is .Some(items) { m.attachments = attachments(items)? }
+    if data.opt_field("member")? is .Some(member) { m.member_roles = role_ids(member)? }
+    m
+}
+
+priv fn edit(data: std.json.Cursor) -> sanguicord.MessageUpdate fails { Error, std.json.Bad } {
+    sanguicord.MessageUpdate {
+        id: sanguicord.MessageId { value: id_at(data, "id")? },
+        channel_id: sanguicord.ChannelId { value: id_at(data, "channel_id")? },
+        guild_id: optional_guild(data, "guild_id")?,
+        author: optional_user_data(data, "author")?,
+        content: data.opt_str("content")?,
+        pinned: data.opt_bool("pinned")?,
+        mentions: if data.opt_field("mentions")? is .Some(items) {
+            .Some(mentions(items)?)
+        } else { .None },
+        attachments: if data.opt_field("attachments")? is .Some(items) {
+            .Some(attachments(items)?)
+        } else { .None },
+    }
+}
+
+priv fn overwrites(data: std.json.Cursor) -> Vec<sanguicord.Overwrite> fails { Error, std.json.Bad } {
+    let rules: Vec<sanguicord.Overwrite> = []
+    let .Some(list) = data.opt_field("permission_overwrites")? else { return rules }
+    while list.next_elem()? is .Some(row) {
+        let id = id_at(row, "id")?
+        let target: sanguicord.OverwriteTarget = match row.field("type")?.as_u64()? {
+            0 => .Role(sanguicord.RoleId { value: id }),
+            1 => .Member(sanguicord.UserId { value: id }),
+            _ => fail .InvalidPayload,
+        }
+        let allow = std.num.parse_u64(row.str_or("allow", "0")?) ?? fail .InvalidPayload
+        let deny = std.num.parse_u64(row.str_or("deny", "0")?) ?? fail .InvalidPayload
+        rules.push(sanguicord.Overwrite { target, allow, deny })
+    }
+    rules
+}
+
+pub fn channel(data: std.json.Cursor, guild: Option<sanguicord.GuildId>) -> sanguicord.Channel
+    fails { Error, std.json.Bad } {
+    sanguicord.Channel {
+        id: sanguicord.ChannelId { value: id_at(data, "id")? },
+        guild_id: if guild is .Some(_) { guild } else { optional_guild(data, "guild_id")? },
+        name: data.opt_str("name")?,
+        kind: data.u64_or("type", 0)?,
+        parent_id: optional_channel(data, "parent_id")?,
+        topic: data.opt_str("topic")?,
+        nsfw: data.bool_or("nsfw", false)?,
+        overwrites: overwrites(data)?,
+        position: data.i64_or("position", 0)?,
+    }
+}
+
+pub fn role(data: std.json.Cursor, guild_id: sanguicord.GuildId) -> sanguicord.Role
+    fails { Error, std.json.Bad } {
+    sanguicord.Role {
+        id: sanguicord.RoleId { value: id_at(data, "id")? },
+        guild_id,
+        name: data.field("name")?.as_str()?,
+        permissions: std.num.parse_u64(data.str_or("permissions", "0")?) ?? fail .InvalidPayload,
+        color: data.u64_or("color", 0)?,
+        position: data.i64_or("position", 0)?,
+        managed: data.bool_or("managed", false)?,
+    }
+}
+
+pub fn member(data: std.json.Cursor, guild_id: sanguicord.GuildId) -> sanguicord.Member
+    fails { Error, std.json.Bad } {
+    member_for(data, guild_id, user(data.field("user")?)?)?
+}
+
+/// A resolved interaction member references a user stored in a separate map.
+pub fn member_for(data: std.json.Cursor, guild_id: sanguicord.GuildId, move account: sanguicord.User)
+    -> sanguicord.Member fails { Error, std.json.Bad } {
+    sanguicord.Member {
+        guild_id,
+        user: move account,
+        nick: data.opt_str("nick")?,
+        roles: role_ids(data)?,
+        joined_at: data.opt_str("joined_at")?,
+        communication_disabled_until: data.opt_str("communication_disabled_until")?,
+    }
+}
+
+priv fn members(data: std.json.Cursor, guild: sanguicord.GuildId) -> Vec<sanguicord.Member>
+    fails { Error, std.json.Bad } {
+    let result: Vec<sanguicord.Member> = []
+    if data.opt_field("members")? is .Some(list) {
+        let items = list
+        while items.next_elem()? is .Some(item) { result.push(member(item, guild)?) }
+    }
+    result
+}
+
+priv fn guild_presences(data: std.json.Cursor, id: sanguicord.GuildId)
+    -> Vec<sanguicord.Presence> fails { Error, std.json.Bad } {
+    let list: Vec<sanguicord.Presence> = []
+    let .Some(items) = data.opt_field("presences")? else { return list }
+    while items.next_elem()? is .Some(item) {
+        let p = presence(item)?
+        if p.guild_id is .Some(other) && other != id { fail .InvalidPayload }
+        p.guild_id = .Some(id)
+        list.push(move p)
+    }
+    list
+}
+
+pub fn guild(data: std.json.Cursor) -> sanguicord.Guild fails { Error, std.json.Bad } {
+    let id = sanguicord.GuildId { value: id_at(data, "id")? }
+    let g = sanguicord.Guild {
+        id,
+        name: data.str_or("name", "")?,
+        owner_id: optional_user(data, "owner_id")?,
+        unavailable: data.bool_or("unavailable", false)?,
+        member_count: data.opt_u64("member_count")?,
+        members: members(data, id)?,
+        presences: guild_presences(data, id)?,
+    }
+    if data.opt_field("voice_states")? is .Some(list) {
+        let items = list
+        while items.next_elem()? is .Some(item) {
+            let v = voice(item)?
+            if v.guild_id is .Some(other) && other != id { fail .InvalidPayload }
+            v.guild_id = .Some(id)
+            g.voice_states.push(v)
+        }
+    }
+    for key in ["channels", "threads"] {
+        if data.opt_field(key)? is .Some(list) {
+            let items = list
+            while items.next_elem()? is .Some(item) { g.channels.push(channel(item, .Some(id))?) }
+        }
+    }
+    if data.opt_field("roles")? is .Some(list) {
+        let items = list
+        while items.next_elem()? is .Some(item) { g.roles.push(role(item, id)?) }
+    }
+    g
+}
+
+priv fn emoji(data: std.json.Cursor) -> sanguicord.Emoji fails { Error, std.json.Bad } {
+    sanguicord.Emoji {
+        id: optional_emoji(data, "id")?,
+        name: data.opt_str("name")?,
+        animated: data.bool_or("animated", false)?,
+    }
+}
+
+priv fn ready(data: std.json.Cursor) -> sanguicord.Ready fails { Error, std.json.Bad } {
+    let r = sanguicord.Ready { user: user(data.field("user")?)? }
+    if data.opt_field("application")? is .Some(app) { r.application_id = optional_application(app, "id")? }
+    if data.opt_field("guilds")? is .Some(list) {
+        let items = list
+        while items.next_elem()? is .Some(item) {
+            r.guild_ids.push(sanguicord.GuildId { value: id_at(item, "id")? })
+        }
+    }
+    r
+}

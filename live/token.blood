@@ -1,0 +1,45 @@
+namespace sanguicord.live
+
+@derive(Copy, Eq, Show)
+pub enum TokenError {
+    MissingToken,
+    InvalidToken,
+}
+
+/// Deliberately has no Show implementation. Never include a token in a URL,
+/// diagnostic, recorded request, or handler argument.
+pub linear struct Token {
+    priv raw: str,
+}
+
+priv fn valid_token(raw: str) -> bool {
+    if raw.is_empty() || raw.len() > 1024 { return false }
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' ||
+            b >= '0' && b <= '9' || b == '.' || b == '-' || b == '_') {
+            return false
+        }
+    }
+    true
+}
+
+pub fn Token.from_env() -> Token needs { std.sys.Env } fails { TokenError } {
+    let .Some(raw) = std.sys.Env.var("DISCORD_TOKEN") else { fail .MissingToken }
+    Token.take(move raw)?
+}
+
+/// Take ownership of a credential from a secret provider. A rejected
+/// value is cleared too. The caller must not keep additional copies.
+pub fn Token.take(move raw: str) -> Token fails { TokenError } {
+    if !valid_token(raw) {
+        std.text.zeroize(mut raw)
+        fail .InvalidToken
+    }
+    Token { raw }
+}
+
+pub fn Token.clear(move token: Token) {
+    let Token { raw } = move token
+    std.text.zeroize(mut raw)
+}

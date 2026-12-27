@@ -1,0 +1,136 @@
+namespace sanguicord
+
+priv fn fixture_session() -> sanguicord.gateway.Session fails { sanguicord.gateway.Error } {
+    let session = sanguicord.gateway.Session.new(0, 100)
+    let _ = session.receive(r#"{"op":10,"d":{"heartbeat_interval":30000}}"#, 0)?
+    let _ = session.receive(r#"{"op":0,"t":"READY","s":1,"d":{"user":{"id":"1","username":"Test"}}}"#, 1)?
+    session
+}
+
+priv fn fixture(mut session: sanguicord.gateway.Session, name: str, data: str) -> Event
+    fails { sanguicord.gateway.Error } {
+    let seq = (session.sequence() ?? 0) + 1
+    let frame = "{\"op\":0,\"t\":\"$name\",\"s\":$seq,\"d\":$data}"
+    let .Dispatch(event) = session.receive(frame, seq)? else { fail .UnexpectedPacket }
+    move event
+}
+
+test "all documented intent bits round trip, skipping reserved bits" {
+    let all = Intents.from_bits(std.u64.MAX)
+    assert all.bits() == 53608447
+    assert all.privileged()
+    assert !Intents.from_bits(513).privileged()
+    for bit in 0..26 {
+        let mask: u64 = 1 << bit
+        assert Intents.from_bits(mask).bits() == (mask & 53608447)
+    }
+}
+
+test "bounded cache merges partial edits and enforces FIFO and bulk deletions" {
+    let c = Cache.new(messages: 2, users: 1)
+    let s = fixture_session()?
+    let body = r#"{"id":"11","channel_id":"7","guild_id":"8","author":{"id":"2","username":"Ada"},"content":"hi","member":{"roles":["10"]},"attachments":[{"id":"3","filename":"x","url":"https://cdn.example/x","size":42}]}"#
+    c.update(fixture(mut s, "MESSAGE_CREATE", body)?)
+    c.update(fixture(mut s, "MESSAGE_CREATE", body.replace("11", "12"))?)
+    c.update(fixture(mut s, "MESSAGE_UPDATE", r#"{"id":"11","channel_id":"7","pinned":true}"#)?)
+    let .Some(m) = c.message(MessageId { value: 11 }) else { fail std.Malformed { at: 1 } }
+    assert m.content == "hi" && m.pinned
+    assert m.attachments[0].size == 42 && m.member_roles[0].value == 10
+    c.update(fixture(mut s, "MESSAGE_CREATE", body.replace("11", "13"))?)
+    assert c.message_count() == 2 && c.user_count() == 1
+    assert c.message(MessageId { value: 11 }) is .None
+    c.update(fixture(mut s, "MESSAGE_DELETE_BULK", r#"{"ids":["12","13"],"channel_id":"7"}"#)?)
+    assert c.message_count() == 0
+}
+
+test "a guild outage preserves resources until a real removal" {
+    let c = Cache.new(guilds: 1, channels: 2, roles: 3, members: 2, voices: 2)
+    let s = fixture_session()?
+    let body = r#"{"id":"7","name":"Bagels","owner_id":"1","roles":[{"id":"8","name":"Chef","permissions":"512"}],"members":[{"user":{"id":"1","username":"Ada"},"nick":"A","roles":["8"]}],"channels":[{"id":"4","name":"general","type":0}],"threads":[{"id":"9","name":"help","type":11}]}"#
+    c.update(fixture(mut s, "GUILD_CREATE", body)?)
+    let gid = GuildId { value: 7 }
+    let uid = UserId { value: 1 }
+    assert c.guild_count() == 1 && c.channel_count() == 2 && c.role_count() == 1
+    assert c.member_count() == 1 && c.user_count() == 0
+    let .Some(member) = c.member(gid, uid) else { fail std.Malformed { at: 1 } }
+    assert member.display_name() == "A"
+    c.update(fixture(mut s, "VOICE_STATE_UPDATE", r#"{"guild_id":"7","channel_id":"4","user_id":"1"}"#)?)
+    assert c.voice_count() == 1
+    c.update(fixture(mut s, "GUILD_DELETE", r#"{"id":"7","unavailable":true}"#)?)
+    assert c.guild_count() == 1 && c.member_count() == 1
+    c.update(fixture(mut s, "GUILD_DELETE", r#"{"id":"7"}"#)?)
+    assert c.guild_count() == 0 && c.channel_count() == 0 && c.role_count() == 0
+    assert c.member_count() == 0 && c.voice_count() == 0
+}
+
+test "plugins see post-event resources and preserve action order before the typed handler" {
+    let client = Client.new(guild_messages: true)
+    client.cache = CacheConfig { messages: 1 }
+    client.listen { cache, event =>
+        if event is .MessageCreate(m) {
+            if cache.message(m.id) is .Some(stored) { return .Log(stored.content.clone()) }
+        }
+        .Ignore
+    }
+    client.listen { _, _ => .Log("next") }
+    client.on_message_create { move msg => .Batch([msg.reply("ok"), .Log("last")]) }
+    let s = fixture_session()?
+    let event = fixture(mut s, "MESSAGE_CREATE", r#"{"id":"2","channel_id":"3","content":"first","author":{"id":"1","username":"Ada"}}"#)?
+    let output = client.dispatch(move event).prepare()?
+    assert output.logs == ["first", "next", "last"]
+    assert output.requests.len() == 1
+    assert output.requests[0].path == "/api/v10/channels/3/messages"
+}
+
+test "channel and role scoped caches can be used without a client" {
+    let c = Cache.new(channels: 1, roles: 1)
+    let s = fixture_session()?
+    c.update(fixture(mut s, "GUILD_ROLE_CREATE", r#"{"guild_id":"1","role":{"id":"2","name":"admin","permissions":"8"}}"#)?)
+    c.update(fixture(mut s, "THREAD_CREATE", r#"{"guild_id":"1","id":"3","type":12}"#)?)
+    let .Some(ch) = c.channel(ChannelId { value: 3 }) else { fail std.Malformed { at: 0 } }
+    assert ch.is_thread()
+    c.update(fixture(mut s, "THREAD_DELETE", r#"{"id":"3","guild_id":"1","type":12}"#)?)
+    c.update(fixture(mut s, "GUILD_ROLE_DELETE", r#"{"guild_id":"1","role_id":"2"}"#)?)
+    assert c.channel_count() == 0 && c.role_count() == 0
+}
+
+test "initial guild and member chunk snapshots populate bounded voice and presence stores" {
+    let cache = Cache.new(guilds: 2, members: 3, voices: 2, presences: 2)
+    let session = fixture_session()?
+    let initial = r#"{"id":"7","member_count":1,"voice_states":[{"user_id":"2","channel_id":"4","self_deaf":true}],"presences":[{"user":{"id":"2"},"status":"online","activities":[{"name":"Chess"}]}],"members":[{"user":{"id":"2","username":"Lin"}}]}"#
+    let gid = GuildId { value: 7 }
+    let uid = UserId { value: 2 }
+    cache.update(fixture(mut session, "GUILD_CREATE", initial)?)
+    let .Some(summary) = cache.guild(gid) else { fail std.Malformed { at: 1 } }
+    assert summary.presences.is_empty() && summary.voice_states.is_empty() && summary.member_count == .Some(1)
+    let .Some(p) = cache.presence(gid, uid) else { fail std.Malformed { at: 2 } }
+    let .Some(v) = cache.voice_state(gid, uid) else { fail std.Malformed { at: 3 } }
+    assert p.activities == ["Chess"] && p.status == "online" && v.self_deaf
+    cache.update(fixture(mut session, "GUILD_MEMBER_ADD", r#"{"guild_id":"7","user":{"id":"3","username":"Nat"}}"#)?)
+    let .Some(after_add) = cache.guild(gid) else { fail std.Malformed { at: 4 } }
+    assert after_add.member_count == .Some(2)
+    let chunk = fixture(mut session, "GUILD_MEMBERS_CHUNK", r#"{"guild_id":"7","chunk_index":0,"chunk_count":1,"nonce":"q1","members":[],"presences":[{"user":{"id":"3"},"status":"idle"}]}"#)?
+    if chunk is .GuildMembersChunk(data) { assert data.nonce == .Some("q1") }
+    cache.update(chunk)
+    assert cache.presence_count() == 2
+    cache.update(fixture(mut session, "GUILD_MEMBER_REMOVE", r#"{"guild_id":"7","user":{"id":"2","username":"Lin"}}"#)?)
+    assert cache.voice_count() == 0 && cache.presence_count() == 1
+    let .Some(after_remove) = cache.guild(gid) else { fail std.Malformed { at: 5 } }
+    assert after_remove.member_count == .Some(1)
+    cache.update(fixture(mut session, "GUILD_DELETE", r#"{"id":"7"}"#)?)
+    assert cache.presence_count() == 0
+}
+
+test "presence updates are separated by guild, evicted in order, and cleared on ready" {
+    let cache = Cache.new(presences: 2)
+    let session = fixture_session()?
+    let uid = UserId { value: 1 }
+    for id in 1..4 {
+        let wire = r#"{"guild_id":"ID","user":{"id":"1"},"status":"idle"}"#.replace("ID", "$id")
+        cache.update(fixture(mut session, "PRESENCE_UPDATE", wire)?)
+    }
+    assert cache.presence_count() == 2 && cache.presence(GuildId { value: 1 }, uid) is .None
+    assert cache.presence(GuildId { value: 3 }, uid) is .Some(_)
+    cache.update(ready_event())
+    assert cache.presence_count() == 0
+}

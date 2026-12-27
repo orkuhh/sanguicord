@@ -1,0 +1,136 @@
+namespace sanguicord
+
+@derive(Copy, Eq)
+pub enum History { Latest, Before(MessageId), After(MessageId), Around(MessageId) }
+
+pub fn ChannelId.history(channel: ChannelId, limit: u64, cursor: History)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if limit == 0 || limit > 100 { fail .InvalidLimit }
+    let req = sanguicord.rest.routes.list_messages(channel)?.query("limit", "$limit")?
+    match cursor {
+        .Latest => req,
+        .Before(id) => req.query("before", sanguicord.rest.path_id(id.value)?)?,
+        .After(id) => req.query("after", sanguicord.rest.path_id(id.value)?)?,
+        .Around(id) => req.query("around", sanguicord.rest.path_id(id.value)?)?,
+    }
+}
+
+pub fn ChannelId.bulk_delete(channel: ChannelId, messages: Vec<MessageId>)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if messages.len() < 2 || messages.len() > 100 { fail .InvalidLimit }
+    let ids: Vec<str> = []
+    let seen = Set.new<MessageId>()
+    for id in messages {
+        if !seen.insert(id) { fail .Duplicate }
+        ids.push(sanguicord.rest.path_id(id.value)?)
+    }
+    let obj = object()
+    obj.put("messages", ids)
+    sanguicord.rest.routes.bulk_delete_messages(channel)?.with_body(obj.finish())?
+}
+
+pub fn ChannelId.typing(channel: ChannelId) -> Action {
+    Action.from_request(try sanguicord.rest.routes.trigger_typing_indicator(channel))
+}
+
+pub fn ChannelId.invite(channel: ChannelId, max_age_seconds: u64, max_uses: u64)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if max_age_seconds > 604800 || max_uses > 100 { fail .InvalidLimit }
+    let obj = object()
+    obj.put("max_age", max_age_seconds)
+    obj.put("max_uses", max_uses)
+    sanguicord.rest.routes.create_channel_invite(channel)?.with_body(obj.finish())?
+}
+
+@derive(Copy, Eq)
+pub enum ThreadKind { Public, Private, Announcement }
+
+pub fn ChannelId.thread(channel: ChannelId, name: str, kind: ThreadKind)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if !fits(name, 100) { fail .InvalidPayload }
+    let obj = object()
+    obj.put("name", name)
+    let id: u64 = match kind { .Public => 11, .Private => 12, .Announcement => 10 }
+    obj.put("type", id)
+    sanguicord.rest.routes.create_thread(channel)?.with_body(obj.finish())?
+}
+
+pub fn ChannelId.forum_post(channel: ChannelId, name: str, move message: Message)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if !fits(name, 100) { fail .InvalidPayload }
+    let obj = object()
+    obj.put("name", name)
+    obj.node("message", message.json()?)
+    let req = sanguicord.rest.routes.create_thread(channel)?.with_body(obj.finish())?
+    req.with_uploads(move message.files)
+}
+
+pub fn MessageCreate.thread(m: MessageCreate, name: str) -> Action {
+    if !fits(name, 100) { return .Invalid(.InvalidPayload) }
+    let obj = object()
+    obj.put("name", name)
+    let request = sanguicord.rest.routes.create_thread_from_message(m.channel_id, m.id) catch {
+        e => return .Invalid(e),
+    }
+    Action.from_request(try request.with_body(obj.finish()))
+}
+
+pub fn MessageCreate.delete(m: MessageCreate) -> Action {
+    Action.from_request(try sanguicord.rest.routes.delete_message(m.channel_id, m.id))
+}
+
+pub fn MessageCreate.pin(m: MessageCreate) -> Action {
+    Action.from_request(try sanguicord.rest.routes.create_pin(m.channel_id, m.id))
+}
+
+pub fn MessageCreate.unpin(m: MessageCreate) -> Action {
+    Action.from_request(try sanguicord.rest.routes.delete_pin(m.channel_id, m.id))
+}
+
+pub fn MessageCreate.crosspost(m: MessageCreate) -> Action {
+    Action.from_request(try sanguicord.rest.routes.crosspost_message(m.channel_id, m.id))
+}
+
+pub fn MessageCreate.clear_reactions(m: MessageCreate) -> Action {
+    Action.from_request(try sanguicord.rest.routes.delete_all_message_reactions(m.channel_id, m.id))
+}
+
+pub fn MessageCreate.end_poll(m: MessageCreate) -> Action {
+    Action.from_request(try sanguicord.rest.routes.poll_expire(m.channel_id, m.id))
+}
+
+pub fn Emoji.reaction(emoji: Emoji) -> str fails { sanguicord.rest.BuildError } {
+    let .Some(name) = emoji.name else { fail .InvalidEmoji }
+    if !fits(name, 64) { fail .InvalidEmoji }
+    if emoji.id is .Some(id) {
+        check_id(id.value)?
+        return "$name:${id.value}"
+    }
+    name.clone()
+}
+
+pub fn MessageCreate.react(m: MessageCreate, emoji: str) -> Action {
+    if !fits(emoji, 96) { return .Invalid(.InvalidEmoji) }
+    Action.from_request(try sanguicord.rest.routes.add_my_message_reaction(m.channel_id, m.id, emoji))
+}
+
+pub fn MessageCreate.unreact(m: MessageCreate, emoji: str) -> Action {
+    if !fits(emoji, 96) { return .Invalid(.InvalidEmoji) }
+    Action.from_request(try sanguicord.rest.routes.delete_my_message_reaction(m.channel_id, m.id, emoji))
+}
+
+pub fn UserId.open_dm(user: UserId) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    let obj = object()
+    obj.put("recipient_id", sanguicord.rest.path_id(user.value)?)
+    sanguicord.rest.routes.create_dm()?.with_body(obj.finish())?
+}
+
+pub fn WebhookId.execute(webhook: WebhookId, token: str, move message: Message, wait: bool)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    let req = sanguicord.rest.routes.execute_webhook(webhook, token)?.query("wait", "$wait")?
+    if message.layout is .Some(_) || !message.rows.is_empty() {
+        req = req.query("with_components", "true")?
+    }
+    let body = req.with_body(message.json()?)?
+    body.with_uploads(move message.files)
+}

@@ -1,0 +1,123 @@
+namespace sanguicord
+
+priv fn interaction_data(kind: u64, data: str) -> str {
+    let envelope = r#"{"id":"19","application_id":"123","token":"fake.opaque","guild_id":"4","channel_id":"5","member":{"user":{"id":"7","username":"Lin"},"permissions":"1024"},"type":"KIND","data":"INPUT"}"#
+    envelope.replace("\"KIND\"", "$kind").replace("\"INPUT\"", data)
+}
+
+priv fn interaction(kind: u64, data: str) -> Interaction fails { sanguicord.gateway.Error, std.json.Bad } {
+    let wire = interaction_data(kind, data)
+    Interaction.decode(std.json.Cursor.new(wire))?
+}
+
+test "nested slash command registration is scoped and validates option order" {
+    let app = ApplicationId { value: 10 }
+    let guild = GuildId { value: 20 }
+    let cmd = Command.slash("store", "Search inventory").permissions(1024)
+        .option(CommandOption.group("fruit", "Fruit")
+            .option(CommandOption.subcommand("order", "Order")
+                .option(CommandOption.text("name", "Name").required().length(1, 50).autocomplete())
+                .option(CommandOption.integer("count", "Amount").range(1, 10).choice(Choice.integer("Two", 2)))))
+    let req = cmd.register(app, .Guild(guild))?
+    assert req.method is .Post && req.requires_auth()
+    assert req.path == "/api/v10/applications/10/guilds/20/commands"
+    let doc = std.json.Cursor.new(req.body)
+    assert doc.field("default_member_permissions")?.as_str()? == "1024"
+    let group = doc.field("options")?.index(0)?
+    assert group.field("type")?.as_u64()? == 2
+    let opts = group.field("options")?.index(0)?.field("options")?
+    assert opts.index(0)?.field("required")?.as_bool()?
+    assert opts.index(1)?.field("choices")?.index(0)?.field("value")?.as_i64()? == 2
+    let bulk = app.replace_commands(.Global, [move cmd, Command.user("View user"), Command.message("Pin")])?
+    assert bulk.method is .Put && bulk.path == "/api/v10/applications/10/commands"
+    assert std.json.Cursor.new(bulk.body).index(2)?.field("type")?.as_u64()? == 3
+    let bad = Command.slash("x", "Test").option(CommandOption.user("one", "One"))
+        .option(CommandOption.role("two", "Two").required())
+    assert (try bad.json()) is .Err(.InvalidCommand)
+    let dup = Command.slash("x", "Test").option(CommandOption.user("a", "One"))
+        .option(CommandOption.role("a", "Two"))
+    assert (try dup.json()) is .Err(.Duplicate)
+    let conflict = Command.slash("x", "Test").option(CommandOption.text("x", "X").autocomplete()
+        .choice(Choice.text("Y", "y")))
+    assert (try conflict.json()) is .Err(.InvalidCommand)
+    assert (try Command.slash("BAD NAME", "Test").json()) is .Err(.InvalidCommand)
+    assert (try Command.user("X").option(CommandOption.boolean("ok", "OK")).json()) is .Err(.InvalidCommand)
+}
+
+test "typed slash dispatch routes by name and keeps credentials out of previews" {
+    let client = Client.new(.{})
+    client.on_interaction_create { move _ => .Log("fallback") }
+    client.on_command("math") { move i =>
+        if i.subcommands != ["sum"] || i.permissions != 1024 || i.user.username != "Lin" {
+            return .Ignore
+        }
+        let a = i.integer("a") ?? 0
+        let b = i.integer("b") ?? 0
+        i.ephemeral("Answer ${a + b}")
+    }
+    let data = r#"{"type":1,"id":"111","name":"math","options":[{"type":1,"name":"sum","options":[{"type":4,"name":"a","value":-5},{"type":4,"name":"b","value":9}]}]}"#
+    let session = fixture_session()?
+    let event = fixture(mut session, "INTERACTION_CREATE", interaction_data(2, data))?
+    let batch = client.dispatch(move event).prepare()?
+    assert batch.logs.is_empty() && batch.requests.len() == 1
+    let req = batch.requests[0]
+    assert !req.requires_auth()
+    assert req.path == "/api/v10/interactions/19/{token}/callback"
+    assert req.wire_path()? == "/api/v10/interactions/19/fake.opaque/callback"
+    assert !req.body.contains("fake.opaque")
+    let root = std.json.Cursor.new(req.body)
+    assert root.field("type")?.as_u64()? == 4
+    assert root.field("data")?.field("flags")?.as_u64()? == 64
+    assert root.field("data")?.field("content")?.as_str()? == "Answer 4"
+    let other = interaction(2, data.replace("math", "other"))?
+    assert client.dispatch(.InteractionCreate(move other)) is .Log(_)
+}
+
+test "buttons can update a message or open modern labels and modal submits expose inputs" {
+    let button = interaction(3, r#"{"component_type":2,"custom_id":"open"}"#)?
+    assert button.kind is .Button
+    let modal = Modal.new("contact", "Contact me")
+        .input(TextInput.short("who", "Name").length(1, 50))
+        .input(TextInput.paragraph("note", "Note").optional())
+    let open = button.show_modal(modal).prepare()?
+    let body = std.json.Cursor.new(open.requests[0].body)
+    assert body.field("type")?.as_u64()? == 9
+    let field = body.field("data")?.field("components")?.index(0)?
+    assert field.field("type")?.as_u64()? == 18
+    assert field.field("component")?.field("custom_id")?.as_str()? == "who"
+    let update = button.update(Message.text("Done").clear_components()).prepare()?
+    assert update.requests[0].body.contains("\"type\":7")
+    let submit = interaction(5, r#"{"custom_id":"contact","components":[{"type":18,"component":{"type":4,"custom_id":"who","value":"Ada"}},{"type":1,"components":[{"custom_id":"note","value":"Hello"}]}]}"#)?
+    assert submit.text("who") == .Some("Ada") && submit.text("note") == .Some("Hello")
+    assert submit.show_modal(modal) is .Invalid(.InvalidInteraction)
+    let select = interaction(3, r#"{"component_type":3,"custom_id":"pick","values":["a","b"]}"#)?
+    assert select.kind is .Select && select.values == ["a", "b"]
+}
+
+test "autocomplete respects partial numeric input and rejects message responses" {
+    let i = interaction(4, r#"{"name":"search","options":[{"name":"score","type":4,"value":"-","focused":true}]}"#)?
+    let .Some(arg) = i.focused() else { fail std.Malformed { at: 1 } }
+    assert arg.name == "score" && i.text("score") == .Some("-")
+    assert i.reply("no") is .Invalid(.InvalidInteraction)
+    let out = i.suggest([Choice.integer("Minus one", -1)]).prepare()?
+    assert out.requests[0].body.contains("\"type\":8")
+    assert out.requests[0].body.contains("\"value\":-1")
+}
+
+test "defer, edit and followup use the correct methods and preserve order" {
+    let i = interaction(2, r#"{"name":"status"}"#)?
+    let batch = Action.Batch([
+        i.defer_reply(.Ephemeral), i.edit_original(Message.text("ok")),
+        i.follow_up(Message.text("extra"), .Public), i.delete_original(),
+    ]).prepare()?
+    assert batch.requests.len() == 4
+    assert batch.requests[0].body == r#"{"type":5,"data":{"flags":64}}"#
+    assert batch.requests[1].method is .Patch
+    assert batch.requests[1].path == "/api/v10/webhooks/123/{token}/messages/@original"
+    assert batch.requests[2].method is .Post
+    assert batch.requests[3].method is .Delete
+    for request in batch.requests { assert !request.requires_auth() }
+    let unsafe = interaction_data(2, r#"{"name":"test"}"#).replace("fake.opaque", "../x")
+    let rejected: Option<Interaction> = try Interaction.decode(std.json.Cursor.new(unsafe))
+    assert rejected is .None
+}

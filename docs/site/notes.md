@@ -1,0 +1,451 @@
+# Sanguicord API notes
+
+These descriptions complement the compiler signatures and the documentation in the Blood source. The [site generator](explain.mjs) verifies each name and supplies descriptions for repeated families such as event handlers, routes, and cache lookups.
+
+## Client and dispatch
+
+- `Action` — The effect a handler returns. Use Ignore to do nothing, Batch to combine actions, or Stop to request a clean shutdown.
+- `Action.from_request` — Convert a request builder result to an action. A construction error becomes Invalid and is reported when the action is prepared.
+- `Action.prepare` — Turn the result of a handler into outgoing requests and local effects for inspection or execution.
+- `Client` — Configure Gateway intents, caching and handlers in one place. Dispatch a decoded event locally or pass the client to the live transport.
+- `Client.command` — Pair an application command definition with its handler. Registration with Discord is a separate operation.
+- `Client.context` — Allocate a fresh cache and state store from this client’s configuration. Retain the context for as long as a sequence of events should share state.
+- `Client.dispatch` — Run the handlers for a single event. To keep cached data and application state between events, use dispatch_in with a shared context.
+- `Client.dispatch_in` — Process an event with an existing context so the cache and your application state survive the next dispatch.
+- `Client.listen` — Register an observer that borrows the cache and event. Observers run in the order they were registered.
+- `Client.new` — Create a client with the chosen intents. You can pass the flags as named arguments. Privileged intents also require a setting in the Discord Developer Portal.
+- `Client.on_autocomplete` — Register suggestions for a command name. Read the focused option and return choices with Interaction.suggest.
+- `Client.on_button` — Route an incoming button interaction by its custom ID.
+- `Client.on_command` — Register a handler by command name without storing a command definition. Use Client.command when the client should also build registrations.
+- `Client.on_event` — Register an observer that runs after the cache update and before the typed handler. It can read the event and change the context.
+- `Client.on_menu_action` — Handle a non-link overflow menu item by its custom ID.
+- `Client.on_modal` — Handle a submitted modal by its custom ID. Use the individual field IDs when reading values.
+- `Client.on_select` — Handle a select menu by its custom ID. The incoming interaction carries the selected values.
+- `Context` — Keep the cache and bot-owned state together during dispatch. Reuse a context across offline events to retain both.
+- `Context.cancel_pending` — Discard pending REST continuations. A custom transport should do this when it abandons outstanding requests.
+- `Context.pending` — Count the REST continuations still awaiting a result in this context.
+- `Event` — A decoded Gateway dispatch or a local REST completion. Match a variant in a general event handler to inspect its payload.
+- `Intents.bits` — Pack the enabled intent flags into the integer bitmask used in Identify.
+- `Intents.from_bits` — Unpack recognized bits from an integer mask. Unknown flags have no corresponding field.
+- `Intents.privileged` — Check whether any of the guild_members, guild_presences, or message_content flags is enabled.
+- `Prepared` — The validated result of one dispatch. A driver can send its HTTP requests and Gateway commands, emit logs, and honor the stop flag.
+- `Ready` — The initial Gateway dispatch after the client identifies. The user field describes the connected bot.
+- `Resumed` — A resumed Gateway session. Previously delivered state can continue across this event.
+- `UnknownEvent` — A raw dispatch received after opting in to unknown events. Treat its JSON data as private and avoid logging the body.
+
+## Gateway and presence
+
+- `Activity` — A presence activity combining a kind with the text shown to users.
+- `ActivityKind` — The activity prefix for a presence, such as Playing or Watching.
+- `Availability` — The visibility setting reported to the Gateway for the connected bot.
+- `gateway.after_close` — Choose whether to identify, resume, or stop after receiving a WebSocket close code.
+- `gateway.after_error` — Select a recovery action for an error reported by the Gateway state machine.
+- `gateway.Error` — A protocol failure, from malformed data to missed heartbeat acknowledgements. Consult the recovery policy before opening another connection.
+- `gateway.id_at` — Read and validate the numeric Discord ID stored under the named JSON field.
+- `gateway.member` — Decode a guild member using the enclosing guild ID.
+- `gateway.Recovery` — Whether to stop, reconnect with a fresh Identify, or attempt to resume the existing session.
+- `gateway.Session` — Track the Gateway handshake, heartbeat state, sequence and reconnect decisions independently of a WebSocket.
+- `gateway.Session.is_ready` — Check whether this connection has reached the ready phase.
+- `gateway.Session.latency_ms` — Read the latest measured heartbeat round-trip time in milliseconds, if an acknowledgement has supplied one.
+- `gateway.Session.receive` — Feed one incoming JSON frame and its monotonic receive time into the session. Act on the resulting protocol step before reading the next frame.
+- `gateway.Session.reserve_command` — Check the session phase and charge the outgoing command against the Gateway send budget. A presence update also consumes its own quota.
+- `gateway.Session.sequence` — Read the last known dispatch sequence for this session. No sequence exists before the first dispatch.
+- `gateway.Session.ticket` — Borrow the available resume information. Keep it private to the protocol driver.
+- `gateway.snowflake` — Parse a decimal Discord snowflake as a u64 and reject invalid identifiers.
+- `GatewayCommand` — Describe a presence update, a voice state change, or a request for guild members. Return it in a Gateway action.
+- `GatewayCommand.json` — Validate and serialize a Gateway command for a JSON WebSocket frame.
+- `GatewayConfig` — Configure one shard, the initial presence, retry policy and request queue. Set these options on the client before starting the transport.
+- `RateLimited` — Gateway feedback for a rate-limited opcode. HTTP rate limits use the separate REST policy.
+- `Shard.contains` — Check whether a guild is assigned to this shard using its snowflake and the configured shard count.
+- `Status` — The bot’s desired availability and activity. Set the initial status on the client’s Gateway configuration.
+- `Status.json` — Serialize the presence data used by the Gateway.
+- `Status.playing` — Create a presence with a Playing activity using the supplied name.
+
+## Cache and state
+
+- `Cache` — Look up resources retained from previously received events.
+- `Cache.clear` — Drop the stored Discord resources while retaining their configured limits.
+- `Cache.new` — Create empty stores with independent capacity limits. A zero capacity disables the corresponding store.
+- `Cache.update` — Apply the changes represented by an event. Normal client dispatch already does this before invoking handlers.
+- `CacheConfig` — Set limits on the resources held in the local cache.
+- `MemberKey` — A guild and user ID pair. The same user can have a different member record in every guild.
+- `State` — Keep bot-owned application data across dispatches in the same context.
+- `State.clear` — Remove all application-owned values and counters.
+- `State.get` — Decode a stored value as T. Missing keys return None, while a value of the wrong shape can fail decoding.
+- `State.increment` — Increment the separate counter for a key and return its new value. The first call returns 1 and arithmetic saturates at the maximum u64.
+- `State.new` — Create empty application-owned storage for values and counters.
+- `State.remove` — Remove the value and counter associated with this key.
+- `State.set` — Store a JSON-serializable value under a string key. Read it back using the same type.
+
+## Messages and media
+
+- `Attachment` — Metadata for an incoming file, including its filename, size, URL, and optional content type.
+- `Embed` — Build a rich message with a title, description, color and fields. Attach it to a Message before sending.
+- `Embed.author` — Set the author name displayed above the title, up to 256 UTF-16 units.
+- `Embed.author_icon` — Add an author icon. An author name is required when the embed is encoded.
+- `Embed.author_url` — Link the author name to a web page. Supply the author name as well.
+- `Embed.color` — Choose the accent color as a packed RGB integer between 0 and 0xffffff.
+- `Embed.description` — Set the main text, up to 4,096 UTF-16 units. Embed text also counts toward the combined 6,000-unit budget.
+- `Embed.field` — Add a name and value pair. Set inline to let Discord place fields side by side. Each embed accepts at most 25 fields.
+- `Embed.footer` — Set the footer text. The builder allows up to 2,048 UTF-16 units.
+- `Embed.footer_icon` — Add an icon alongside footer text. Validation requires a footer.
+- `Embed.image` — Set the main image using a web URL or a matching attachment://filename reference.
+- `Embed.json` — Validate and serialize this embed independently of its enclosing message.
+- `Embed.new` — Start a chain of embed fields. Attach the finished value to a message with Message.embed.
+- `Embed.thumbnail` — Set a thumbnail URL. Use an attachment:// reference for an uploaded image.
+- `Embed.timestamp` — Set the timestamp string displayed with the footer. Supply an ISO 8601 timestamp.
+- `Embed.title` — Set the heading. The builder allows up to 256 UTF-16 units.
+- `Embed.url` — Make the title link to a web URL.
+- `Message` — Build a message for a channel, reply or interaction response. Attach embeds, components and files before preparing a request.
+- `Message.buttons` — Append a legacy action row of up to five buttons. For a Components V2 message, add the row to its Layout instead.
+- `Message.clear_components` — Remove the interactive controls from a legacy message when editing or updating it.
+- `Message.clear_embeds` — Include an explicit empty embed list so an edit removes earlier embeds.
+- `Message.content` — Set or replace message text. Supply an empty string on an edit to clear existing text. The builder checks a 2,000 UTF-16 unit limit.
+- `Message.edit` — Build an edit request. Omitted message fields are preserved. Uploading new files replaces the attachment list.
+- `Message.embed` — Append an embed, up to ten per message. The builder validates the combined text budget when encoding.
+- `Message.json` — Validate the message and return its JSON representation. File bytes travel separately in multipart requests.
+- `Message.layout` — Create a Components V2 message. Put text and controls inside the layout. Enabling this mode on an existing message is irreversible.
+- `Message.mention_author` — Opt in to notifying the author of the message being replied to.
+- `Message.mention_role` — Allow an explicit role mention in the text to notify that role, subject to Discord permissions.
+- `Message.mention_user` — Allow a specific user mention already in the content to notify that user. Insert the actual text with UserId.mention.
+- `Message.new` — Start an empty outgoing message. Add text, an embed, a control, a poll, or an upload before sending.
+- `Message.poll` — Attach a poll to a new, public message. Edits and ephemeral responses reject polls.
+- `Message.reply_to` — Build a channel message request that refers to an existing message by ID.
+- `Message.select` — Add a select menu to its own legacy action row.
+- `Message.send_to` — Build a channel message request for a custom driver or standalone REST client.
+- `Message.silent` — Suppress notifications when creating a message.
+- `Message.suppress_embeds` — Set the flag that suppresses automatic link previews.
+- `Message.text` — Create a plain text message. Automatic mention parsing is disabled by default.
+- `Message.upload` — Transfer the bytes of a file into the message. Give each upload a distinct filename. A message accepts up to ten files.
+- `MessageCreate` — A new incoming message. Check the author and content before returning a reply.
+- `MessageCreate.clear_reactions` — Request removal of every reaction on the message.
+- `MessageCreate.crosspost` — Publish this announcement to following channels.
+- `MessageCreate.delete` — Request removal of the incoming message from its channel.
+- `MessageCreate.edit` — Build an edit action for this message. The bot must own the content it edits.
+- `MessageCreate.end_poll` — Close the attached poll early and stop further voting.
+- `MessageCreate.is_bot` — Check whether the author is a bot. Skip bot messages in prefix commands to avoid feedback loops.
+- `MessageCreate.is_dm` — Test whether the incoming message has no guild ID.
+- `MessageCreate.pin` — Request that Discord pin the message to its channel.
+- `MessageCreate.react` — Add a reaction as the bot. Pass the emoji text before URL encoding.
+- `MessageCreate.reply` — Create a reply action that references the original message in its channel.
+- `MessageCreate.reply_message` — Reply with a complete message, including optional embeds, controls, or uploads. The reply references the incoming message.
+- `MessageCreate.thread` — Start a named thread from this message.
+- `MessageCreate.unpin` — Remove this message from the channel’s pins.
+- `MessageCreate.unreact` — Remove the bot’s own reaction for this emoji.
+- `MessageDelete` — The IDs retained in a message deletion event. The original content may already be absent from the cache.
+- `MessageDeleteBulk` — The IDs of messages removed together from a single channel.
+- `Poll` — A question with two to ten answers. Attach the poll to a new public message.
+- `Poll.answer` — Append one answer in display order. Each answer accepts up to 55 UTF-16 units.
+- `Poll.duration` — Set the voting window in hours, from 1 to 768 inclusive.
+- `Poll.json` — Validate the question, answers, and duration, then encode the poll.
+- `Poll.multiple` — Let a user choose more than one poll answer.
+- `Poll.new` — Start a poll with a question. Add at least two answers before sending.
+- `PollVote` — A vote added to or removed from an answer on a particular message.
+- `Reply` — A text reply that carries the source message and channel IDs. Use MessageCreate.reply to build one inside a handler.
+- `Reply.request` — Check the reply reference and text before constructing the outgoing message request.
+- `Upload.description` — Set descriptive text for the attached file.
+- `Upload.new` — Create an outgoing file from bytes the application already owns. The core library does no filesystem I/O.
+- `Upload.validate` — Check the outgoing file metadata before preparing a request.
+
+## Layouts and components
+
+- `Accessory` — A thumbnail or button placed alongside a section’s text.
+- `Button` — Build a clickable control for a message. Interactive buttons send a custom ID. Link buttons open a URL.
+- `Button.danger` — Use a destructive-action style for this custom ID. The handler decides what happens when it is clicked.
+- `Button.disabled` — Show the button in a disabled state so it cannot be activated.
+- `Button.emoji` — Add an emoji by name to the button label.
+- `Button.link` — Open a web URL in the user’s client. A link button sends no interaction to the bot.
+- `Button.primary` — Make a prominent action button. Register its custom ID with Client.on_button.
+- `Button.secondary` — Create a neutral button with a custom ID for a secondary action.
+- `Button.success` — Create a confirmation button with a custom ID.
+- `ButtonStyle` — Select the visual style of a button. A Link opens a URL. Other styles deliver a component interaction.
+- `Layout` — A Components V2 message layout. The builder counts nested components toward the 40-component limit and checks custom IDs for uniqueness.
+- `Layout.actions` — Place buttons and overflow menus in a Components V2 action row.
+- `Layout.buttons` — Add an action row of buttons to the layout.
+- `Layout.collapsible` — Add a top-level group of one to ten independently expandable panels.
+- `Layout.container` — Group components into a container. Containers cannot be nested inside another container.
+- `Layout.file` — Display a file from the message’s uploads using its filename.
+- `Layout.gallery` — Show a collection of media items as a gallery.
+- `Layout.json` — Validate the component tree and encode the resulting array of components.
+- `Layout.new` — Start a layout for Message.layout. Use the layout’s own text and action rows.
+- `Layout.section` — Group text with a button or thumbnail accessory.
+- `Layout.select` — Append a row containing one select menu.
+- `Layout.separator` — Insert vertical spacing and optionally draw a dividing line.
+- `Layout.text` — Append a text display to the current layout.
+- `MenuAction` — An overflow menu entry. Interactive entries route by ID. Link entries navigate to a URL.
+- `MenuAction.danger` — Create an overflow action with destructive styling and a custom ID.
+- `MenuAction.description` — Add explanatory text under the item label.
+- `MenuAction.disabled` — Keep the action visible but unavailable for selection.
+- `MenuAction.link` — Create an overflow item that navigates directly to a URL.
+- `MenuAction.new` — Add a neutral custom-ID action for Client.on_menu_action.
+- `MenuGroup` — A labeled set of overflow menu actions. Combined groups in one menu can contain up to eight items.
+- `MenuStyle` — The default, danger, and link presentation options for overflow menu items.
+- `RowItem` — A button or overflow control inside a Components V2 action row.
+- `SelectKind` — Choose predefined string options or let Discord populate users, roles, channels, or mentionable entities.
+- `SelectMenu` — A single selection control occupying its own row. Bind its custom ID with Client.on_select.
+- `SelectMenu.choice` — Add a labeled value, optional display description, and initial selection state.
+- `SelectMenu.disabled` — Disable the control without removing the row.
+- `SelectMenu.entities` — Let Discord supply choices of a selected entity kind. String choices use SelectMenu.new.
+- `SelectMenu.new` — Create a string selector with a custom ID. Add choices with option or choice.
+- `SelectMenu.option` — Append a basic label and submitted value to a string menu.
+- `SelectMenu.placeholder` — Set a prompt to display before any option is selected.
+- `SelectMenu.range` — Set the minimum and maximum number of items a user can select.
+- `SelectOption` — A displayed label and the corresponding submitted value, with optional description and initial selection state.
+- `SelectOption.new` — Build a label/value pair to use in a choice list.
+- `Spacing` — Choose the space around a layout separator.
+
+## Applications and commands
+
+- `ApplicationId.commands` — Build a request to list the application’s commands in the selected scope.
+- `ApplicationId.delete_command` — Build a request that deletes one command by ID in the selected scope.
+- `ApplicationId.replace_commands` — Build a bulk overwrite request. Executing it deletes commands omitted from the supplied list in this scope. Use individual registrations to preserve other commands.
+- `ApplicationId.upload_attachment` — Build a multipart application attachment upload from the supplied file.
+- `Argument` — The name and typed value of a command or form field. During autocomplete, focused identifies the field being edited.
+- `Choice` — A named text, integer, or number value for a command option or autocomplete response.
+- `Choice.integer` — Pair a visible label with an integer option value.
+- `Choice.number` — Pair a visible label with a floating-point option value.
+- `Choice.text` — Pair a label with the string sent back to the handler.
+- `Command` — Describe an application command and its options. Attach a handler to the client and register the definition with Discord.
+- `Command.json` — Validate and serialize a command definition for inspection or registration.
+- `Command.message` — Define a message context command. Read the selected message with Interaction.target_message.
+- `Command.nsfw` — Mark the command as age-restricted in the registration payload.
+- `Command.option` — Append an option to a slash command. Place required options before optional ones.
+- `Command.permissions` — Set the default member permission mask for the command. Use the permission calculator to combine named flags.
+- `Command.slash` — Define a chat input command by its name and description. Omit the leading slash from the name.
+- `Command.user` — Define a user context command. Resolve the selected user or guild member from the interaction.
+- `CommandOption` — Describe an input, subcommand, or group for a slash command. Chain modifiers before adding it with Command.option.
+- `CommandOption.attachment` — Request an uploaded attachment. Read its metadata with Interaction.attachment_option.
+- `CommandOption.autocomplete` — Request dynamic suggestions from the bot. Register Client.on_autocomplete for the command and omit fixed choices.
+- `CommandOption.boolean` — Define a true or false option. Read it with Interaction.boolean.
+- `CommandOption.channel` — Let the user pick a channel. Resolve it with Interaction.channel_option.
+- `CommandOption.choice` — Add a fixed choice whose value type matches the option. Use a Choice with the visible label and submitted value.
+- `CommandOption.group` — Group related subcommands under one name. Add children with CommandOption.option.
+- `CommandOption.integer` — Define a whole-number option. Read it with Interaction.integer.
+- `CommandOption.length` — Set lower and upper string length limits for a text argument.
+- `CommandOption.mentionable` — Allow a user or role as input. Inspect the resolved entities to determine the selected kind.
+- `CommandOption.number` — Define a floating-point option. Read it with Interaction.number.
+- `CommandOption.option` — Add a child to a subcommand or a subcommand to a group.
+- `CommandOption.range` — Limit a numeric argument to the supplied inclusive bounds.
+- `CommandOption.required` — Require this argument when a user invokes the command.
+- `CommandOption.role` — Let the user select a guild role. Resolve it with Interaction.role_option.
+- `CommandOption.subcommand` — Describe a subcommand. Its path is available on Interaction.subcommands when invoked.
+- `CommandOption.text` — Define a string option. Read it with Interaction.text.
+- `CommandOption.user` — Let the caller choose another user. The interaction can also include a guild member record for that user.
+- `CommandPermission` — One permission override for a command, with the target ID, target type, and allow or deny value.
+- `CommandPermissions` — Permission overrides for an application command in one guild.
+- `CommandScope` — Choose global registration or restrict the command definition to one guild. Routing incoming interactions is a separate step.
+- `OptionValue` — Typed values submitted to a command. User, role, channel, and attachment arguments carry identifiers.
+
+## Interactions and forms
+
+- `DeferredReply.channel_id` — Read the source channel ID when it was supplied by Discord.
+- `DeferredReply.delete` — Remove the deferred response without sending a replacement.
+- `DeferredReply.edit` — Replace the original deferred response with a built message.
+- `DeferredReply.follow_up` — Send an additional message using the acknowledged interaction.
+- `DeferredReply.guild_id` — Read the originating guild ID if this interaction happened in a guild.
+- `DeferredReply.id` — Read the ID of the interaction that was acknowledged.
+- `DeferredReply.text` — Complete the deferred response by editing its text.
+- `DeferredReply.user_id` — Read the ID of the user who started the interaction.
+- `Interaction` — An incoming application command, component action, or form submission. The command name or custom ID is the routing key. Command options are flattened while the subcommand path is preserved.
+- `Interaction.boolean` — Read a boolean option or checkbox value by name. Handle an absent value separately from false.
+- `Interaction.decode` — Decode an interaction payload for offline use. The interaction credential stays in private storage.
+- `Interaction.defer_reply` — Acknowledge now and edit the original response later. Choose the visibility at acknowledgement time.
+- `Interaction.defer_update` — Acknowledge a component interaction while leaving the source message unchanged for now.
+- `Interaction.delete_follow_up` — Request deletion of one follow-up by its message ID.
+- `Interaction.delete_original` — Request deletion of the original interaction response.
+- `Interaction.edit_follow_up` — Edit an existing follow-up message by its message ID.
+- `Interaction.edit_original` — Edit the original response after an acknowledgement, including a deferred reply.
+- `Interaction.ephemeral` — Reply to this interaction with a message visible only to the caller.
+- `Interaction.focused` — Borrow the argument currently being edited in an autocomplete interaction.
+- `Interaction.follow_up` — Send an additional message after acknowledging the interaction. Choose the visibility for this follow-up.
+- `Interaction.integer` — Read an integer argument by name. A missing argument or a different type returns None.
+- `Interaction.number` — Read a Number argument as f64. Use integer for an Integer argument.
+- `Interaction.option` — Borrow the first argument with this name. Match its OptionValue variant before using it.
+- `Interaction.original` — Build a request to fetch the original response. Its path contains a redacted credential placeholder.
+- `Interaction.reply` — Acknowledge this interaction with a public text response.
+- `Interaction.respond` — Send the initial response with a complete Message and explicit visibility. Use follow_up after an acknowledgement.
+- `Interaction.show_modal` — Use the initial callback to display a form. Handle its submission with Client.on_modal.
+- `Interaction.suggest` — Return a set of choices for autocomplete. Use the argument identified by focused to decide which suggestions to offer.
+- `Interaction.target_member` — Look up the selected user’s guild member record if Discord included it.
+- `Interaction.target_message` — Resolve the message selected in a message context command without issuing an HTTP request.
+- `Interaction.target_user` — Resolve the selected user of a user context command from the interaction payload.
+- `Interaction.text` — Return a string argument or text input by name. Missing values and other types return None.
+- `Interaction.update` — Replace the message attached to the component interaction.
+- `InteractionKind` — The dispatch category used to choose a command, autocomplete, component, or form handler.
+- `Modal` — A form displayed by an interaction callback. Route submissions using the modal ID and read each input by its own ID.
+- `Modal.checkbox` — Add a single boolean input and choose its initial checked state.
+- `Modal.checkboxes` — Add a group of checkboxes with minimum and maximum selections. Read the selected values with input_values.
+- `Modal.color_picker` — Add a color input with an optional initial RGB value.
+- `Modal.file_upload` — Accept a bounded number of uploads. Resolve each submitted attachment ID against the interaction’s file metadata.
+- `Modal.input` — Add a short or paragraph TextInput to the form.
+- `Modal.json` — Validate the form and serialize its components to JSON.
+- `Modal.new` — Start a form with a custom ID and a visible title.
+- `Modal.radio` — Allow one choice from a labeled set of options.
+- `Modal.select` — Put a select menu on the form under the specified label.
+- `Modal.text` — Add explanatory text to a form. Use input for a field that accepts an answer.
+- `TextInput` — A short or multiline text field for a modal. Retrieve the submitted value by custom ID.
+- `TextInput.length` — Set minimum and maximum lengths for the submitted text.
+- `TextInput.optional` — Allow submission without a value for this input.
+- `TextInput.paragraph` — Create a multiline text field for a longer answer.
+- `TextInput.placeholder` — Show a hint when the field is empty.
+- `TextInput.short` — Create a single-line text field.
+- `TextInput.value` — Prepopulate the field with editable text.
+- `Visibility` — Choose a public response or an ephemeral message visible only to the caller.
+
+## REST and native transport
+
+- `live.login` — Start a Gateway client using the native transport and a bot credential. Use a dedicated test bot for this experimental transport.
+- `live.RestClient.add_reaction` — Add a reaction as the current bot using a Unicode emoji or a custom emoji identifier.
+- `live.RestClient.channel` — Fetch a channel by ID and decode its projected fields.
+- `live.RestClient.channels` — Fetch the channels for a guild. Active threads have their own route.
+- `live.RestClient.close` — Consume the client and clear its owned token. Use defer at the application boundary.
+- `live.RestClient.delete_message` — Delete a message by channel and message ID. This sends the request immediately.
+- `live.RestClient.edit` — Edit a message by channel and message ID, then decode the updated message.
+- `live.RestClient.execute` — Send a prepared request to the Discord API, apply the retry policy, and return a response for decoding. A live call can modify Discord state.
+- `live.RestClient.from_env` — Read DISCORD_TOKEN and return an owning client for REST calls without a Gateway connection.
+- `live.RestClient.guild` — Fetch one guild from the REST API, including its role data.
+- `live.RestClient.history` — Fetch a page of channel messages using a limit and a History cursor.
+- `live.RestClient.me` — Fetch the current bot user. This makes an authenticated HTTP request.
+- `live.RestClient.member` — Fetch a user’s membership in one guild.
+- `live.RestClient.members` — Fetch a bounded page of guild members. Pass an after cursor for the next page.
+- `live.RestClient.message` — Fetch a single message from its channel and decode a MessageCreate value.
+- `live.RestClient.new` — Transfer a token to a standalone REST client. Arrange to close the client once when the application is finished.
+- `live.RestClient.open_dm` — Open or retrieve a direct message channel for the specified user.
+- `live.RestClient.register` — Register one command for an application in the chosen scope. This changes the commands available in Discord.
+- `live.RestClient.reply` — Send a message with a reference to the original message in the specified channel.
+- `live.RestClient.roles` — Fetch the roles belonging to a guild.
+- `live.RestClient.send` — Send a built message to a channel and decode the created message.
+- `live.RestClient.user` — Fetch a Discord user by ID independently of guild membership.
+- `live.Token` — Keep the Discord credential at the boundary of the live application. Read it from the environment and keep it out of source, logs and URLs. The type deliberately has no Show implementation.
+- `live.Token.clear` — Consume the token and release its stored value.
+- `live.Token.from_env` — Read and validate DISCORD_TOKEN from the environment. Supply the raw bot credential without an authorization prefix.
+- `live.TokenError` — Distinguish a missing environment credential from a malformed value without printing the secret.
+- `rest.BuildError` — A request or payload failed validation before sending. Match the variant to find the invalid ID, field or component.
+- `rest.Callback` — A stored REST continuation. For a custom transport, keep the same context from preparation through completion.
+- `rest.Callback.dispatch` — Consume the pending callback and its HTTP result to compute the next action.
+- `rest.Completion` — A tracked request’s result and correlation metadata. Dispatch it back to the same context that prepared the request.
+- `rest.DecodeError` — The response body was empty or could not be decoded as the requested type.
+- `rest.encode_segment` — Percent-encode a UTF-8 string for use as one URL segment. Pass unescaped input.
+- `rest.Error` — The REST policy rejected a response, could not obtain a valid retry delay, or reached the retry limit.
+- `rest.FileForm` — Choose the multipart field layout used by application attachments, guild stickers, and invite target uploads.
+- `rest.Method` — An HTTP verb supported by the request builder and the native client.
+- `rest.Method.name` — Return the uppercase HTTP verb for a request or a diagnostic.
+- `rest.Multipart` — A buffered form with its boundary-bearing content type and complete encoded bytes.
+- `rest.Outcome` — The result of the retry decision for an HTTP response. A retry carries a delay that the driver must respect.
+- `rest.path_id` — Format a nonzero numeric Discord ID for a URL path segment.
+- `rest.RateLimits` — Track Discord rate-limit buckets and global delays across requests.
+- `rest.RateLimits.new` — Create a fresh set of route and global rate-limit observations for a transport.
+- `rest.RateLimits.wait_ms` — Find how long the selected route should wait at the supplied monotonic time. Zero means the local scheduler has no outstanding delay.
+- `rest.ReplyError` — The text reply was empty, too long, or referenced an invalid message.
+- `rest.Request` — Prepare an HTTP request without opening a network connection. Pass it to a live REST client when ready to send.
+- `rest.Request.action` — Move this request into a handler action so the transport can execute it.
+- `rest.Request.audit_reason` — Read the encoded value for the audit-log reason header, if present.
+- `rest.Request.authenticated_by` — Associate a credential privately with an interaction or webhook route containing the token placeholder. Use the redacted path when inspecting a request.
+- `rest.Request.complete` — Combine the executed request’s tracking data with its result to form a local completion event.
+- `rest.Request.endpoint` — Build a v10 request from a method and a relative route beginning with a single slash. Add a body and query parameters as needed.
+- `rest.Request.has_files` — Check whether a transport should encode the request as multipart.
+- `rest.Request.multipart` — Encode the request body and files as a complete multipart form, including its content type.
+- `rest.Request.rate_key` — Derive the route and major resource information used to schedule work in a rate-limit bucket.
+- `rest.Request.requires_auth` — Check whether the driver should send bot authorization. A path credential takes the place of the bot header.
+- `rest.Request.with_file` — Attach a single upload using the selected non-message form field.
+- `rest.Request.with_json` — Serialize a typed Blood value using std.Json and replace the request body.
+- `rest.Request.with_reason` — Attach a percent-encoded audit-log reason to a bot-authorized request. The encoded value must fit in 512 bytes.
+- `rest.Request.with_uploads` — Attach files to a message request. Use multipart when writing the request to a custom HTTP transport.
+- `rest.Response.json` — Decode a nonempty response into an application-defined type implementing std.Json. Empty and invalid responses produce distinct errors.
+- `rest.segment` — Reject an empty segment, a single dot, or a double dot before percent encoding the value.
+
+## JSON internals
+
+- `internal.json_array` — Join pre-encoded values into a JSON array for an internal payload encoder.
+- `internal.Object` — Low-level JSON object construction for Sanguicord’s encoders. Prefer the public payload builders in application code.
+- `internal.Object.array` — Add a named array to the low-level object encoder.
+- `internal.Object.finish` — Finish the object and return the encoded JSON string.
+- `internal.Object.new` — Start an empty JSON object for a low-level encoder.
+- `internal.Object.node` — Insert a pre-encoded JSON value under the given field name.
+- `internal.Object.put` — Encode a typed value under the given field name.
+
+## Discord resources and permissions
+
+- `AuditEntry` — A guild audit-log entry including the affected target and available reason.
+- `AutoAction` — An automatic moderation action and the affected user, channel and message identifiers supplied with it.
+- `AutoRule` — A guild’s automatic moderation rule, including its trigger type and enabled state.
+- `Channel` — Channel data projected from a Gateway event or REST response. A direct message has no guild ID.
+- `Channel.is_thread` — Check the channel type for a public, private, or announcement thread.
+- `ChannelId.bulk_delete` — Build a deletion request for 2 to 100 messages in the same channel. Discord also enforces message age and permission restrictions.
+- `ChannelId.forum_post` — Start a forum post with a thread name and initial message.
+- `ChannelId.history` — Request 1 to 100 messages from the channel. Choose the most recent page or a position relative to a message ID.
+- `ChannelId.invite` — Request a channel invite with an age limit in seconds and a usage limit. The builder accepts up to 604,800 seconds and 100 uses.
+- `ChannelId.mention` — Format the channel ID as a clickable Discord channel reference.
+- `ChannelId.overwrite` — Set a channel-specific allow and deny mask for one role or member.
+- `ChannelId.send` — Create an action that posts plain text in this channel without referencing a previous message.
+- `ChannelId.send_message` — Return a channel send action with a built message, including any associated uploads.
+- `ChannelId.thread` — Build a request to start a named thread without attaching it to a message.
+- `ChannelId.typing` — Return an action that triggers the channel’s typing indicator.
+- `ChannelInfo` — A guild and the channel records in a channel information dispatch.
+- `ChannelKind` — The type of guild channel to request when creating a channel.
+- `created_at_ms` — Extract the creation time encoded in a Discord snowflake, in milliseconds since the Unix epoch.
+- `Emoji` — A Unicode emoji or a custom emoji with its ID and animation flag.
+- `Emoji.reaction` — Format the emoji for a reaction request, including the custom ID when available.
+- `Entitlement` — An application entitlement for a user or guild, with deletion and consumption flags.
+- `Guild` — A server snapshot. Guild-level permission calculations need the complete role collection. A cached summary can lack this data.
+- `GuildDelete` — A guild became unavailable or the bot lost access. Inspect the unavailable flag before treating it as permanent removal.
+- `GuildEmojis` — A guild’s updated collection of custom emoji.
+- `GuildId.ban` — Build a ban request. The history removal window is expressed in seconds, up to 604,800. Use zero to keep existing messages.
+- `GuildId.create_channel` — Create a channel request with a name, channel kind and optional parent category ID.
+- `GuildId.create_role` — Build a guild role request with a name and a permission bitmask.
+- `GuildId.create_sticker` — Build a multipart sticker upload from a file, name, tags and description.
+- `GuildId.kick` — Build a request to remove a member without banning the account.
+- `GuildId.members` — Request a page of 1 to 1,000 guild members, optionally starting after a user ID.
+- `GuildId.move_member` — Request a voice channel move. Pass None to disconnect the member from voice.
+- `GuildId.nickname` — Build a request to change a guild nickname. Pass None to clear the nickname.
+- `GuildId.search_members` — Search members by a nonempty string and request up to 1,000 matches.
+- `GuildId.unban` — Build a request to lift a user’s ban. The user must still rejoin the guild.
+- `GuildIntegrations` — An indication that the guild’s integrations changed. Fetch details separately when needed.
+- `GuildStickers` — The sticker collection delivered after an update to a guild.
+- `GuildUser` — A guild ID and the user affected by a membership or ban event.
+- `History` — Choose the latest messages or fetch a page before, after, or around a specific message.
+- `Integration` — A guild integration and its application association, when available.
+- `Invite` — An invite code and the available destination and inviter metadata.
+- `Invite.target_users` — Build a file upload to update the targeted users of an invite.
+- `Member` — A user’s membership in a specific guild, including the nickname, roles, and timeout information.
+- `Member.add_role` — Return an action that assigns a role to this member.
+- `Member.ban` — Return a ban action. Specify how many seconds of recent message history to remove, or zero to retain it.
+- `Member.display_name` — Prefer the guild nickname, then the global display name, then the username.
+- `Member.kick` — Return an action that removes this member from the guild.
+- `Member.remove_role` — Return an action that removes a role from this member.
+- `Member.timeout` — Set a UTC expiry timestamp for this member’s timeout. Pass None to remove the timeout.
+- `MembersChunk` — A page of guild members delivered by the Gateway. Use the nonce and position fields to associate chunks with a member request.
+- `Overwrite` — Allow and deny masks for a single role or member at channel level.
+- `OverwriteTarget` — Choose a role or an individual member for a channel permission overwrite.
+- `PermissionError` — Permission resolution could not proceed with the provided guild and role snapshot.
+- `permissions.has` — Check whether a permission mask grants all the required flags. The administrator bit grants every permission.
+- `Pins` — A notification that the channel’s pinned messages changed.
+- `Presence` — A user’s presence status and activities in a guild. Receiving these updates requires the guild_presences intent.
+- `Reaction` — The user, message, channel, and emoji associated with an added or removed reaction.
+- `ReactionsCleared` — A removal affecting all reactions or one particular emoji on a message.
+- `Role` — A guild role carrying its permission mask, position, color, and managed status.
+- `RoleDelete` — The guild and role identifiers supplied after a role is deleted.
+- `RoleId.mention` — Format a role mention for message content. Use Message.mention_role to opt in to notifications.
+- `ScheduledEvent` — A guild event with schedule, status and optional channel data.
+- `ScheduledEventUser` — A user subscribed to or unsubscribed from a scheduled event.
+- `Sound` — A soundboard sound’s identifier, name, volume, and availability.
+- `SoundDelete` — The guild and sound identifiers from a soundboard deletion.
+- `Sounds` — Soundboard entries supplied together in one dispatch.
+- `Stage` — A stage instance and its topic, privacy setting, and associated channel.
+- `Sticker` — The selected fields of a Discord sticker, including its identifier and name.
+- `Subscription` — A subscription, its user, associated SKUs and current period end.
+- `ThreadKind` — Select a public, private, or announcement thread.
+- `ThreadMember` — Thread membership with the available user ID, join time, and flags.
+- `ThreadMembers` — The changed members and reported member count for one thread.
+- `ThreadSync` — A snapshot of active threads and thread membership for the affected channels.
+- `Typing` — A user started typing in a channel. The timestamp is part of the incoming event.
+- `User` — A Discord account. A user’s global display name and its guild-specific nickname can differ.
+- `User.display_name` — Use the account’s global display name when present. Fall back to the username.
+- `UserId.mention` — Format a user mention for message content. Allow notification separately with Message.mention_user.
+- `UserId.open_dm` — Build the request to open or retrieve a direct message channel for this account.
+- `VoiceChannelStatus` — The projected channel status or voice start time for a voice channel update.
+- `VoiceEffect` — Metadata about an effect sent by a user in a voice channel.
+- `VoiceServer` — The guild and voice endpoint provided by a voice server update.
+- `VoiceState` — A guild user’s voice channel and mute or deafen state. The channel can be absent after disconnection.
+- `WebhookId.execute` — Build a webhook execution request. Keep the webhook credential private and avoid logging the outgoing wire URL.
+- `WebhooksUpdate` — A channel’s webhooks changed. This notification contains IDs, so request details separately if needed.

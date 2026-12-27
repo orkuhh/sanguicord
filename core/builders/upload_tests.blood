@@ -1,0 +1,32 @@
+namespace sanguicord
+
+test "single-file forms use the endpoint's field name and never a message file array" {
+    let guild = GuildId { value: 9 }
+    let file = Upload.new("hello.png", [1, 2, 3])
+    let sticker = guild.create_sticker("hello", "wave", "A wave", move file)?
+    let form = sticker.multipart()?
+    let body = std.text.from_utf8_slice(form.bytes)?
+    assert body.contains("name=\"name\"\r\n\r\nhello")
+    assert body.contains("name=\"tags\"\r\n\r\nwave")
+    assert body.contains("name=\"file\"; filename=\"hello.png\"")
+    assert !body.contains("payload_json")
+    let target = Invite.target_users("abc", Upload.new("ids.csv", std.bytes.of_str("12345")))?
+    let csv = target.multipart()?
+    assert std.text.from_utf8_slice(csv.bytes)?.contains("name=\"target_users_file\"")
+    let app = ApplicationId { value: 3 }
+    let attachment = app.upload_attachment(Upload.new("doc.txt", [65, 66]))?
+    assert attachment.path.ends_with("/applications/3/attachment")
+    assert (try attachment.multipart()) is .Ok(_)
+}
+
+test "interaction attachment metadata is nested in callback data" {
+    let i = interaction(2, r#"{"type":1,"name":"upload"}"#)?
+    let file = Upload.new("report.txt", std.bytes.of_str("hello"))
+    let msg = Message.new().upload(move file)
+    let request = i.respond(move msg, .Ephemeral).prepare()?
+    let root = std.json.Cursor.new(request.requests[0].body)
+    assert root.get_field("attachments")? is .None
+    let meta = root.field("data")?.field("attachments")?.index(0)?
+    assert meta.field("filename")?.as_str()? == "report.txt"
+    assert request.requests[0].has_files() && !request.requests[0].requires_auth()
+}

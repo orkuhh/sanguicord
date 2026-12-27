@@ -1,0 +1,78 @@
+namespace sanguicord
+
+pub struct Prepared {
+    pub requests: Vec<sanguicord.rest.Request>,
+    pub logs: Vec<str>,
+    pub gateway: Vec<GatewayCommand>,
+    pub stop: bool = false,
+}
+
+pub fn Action.from_request(move result: Result<sanguicord.rest.Request, sanguicord.rest.BuildError>) -> Action {
+    match move result {
+        .Ok(request) => .Request(move request),
+        .Err(error) => .Invalid(error),
+    }
+}
+
+priv struct Binding { index: u64, callback: sanguicord.rest.Callback }
+
+priv fn collect(mut out: Prepared, mut bindings: Vec<Binding>, move action: Action) fails { sanguicord.rest.BuildError } {
+    match move action {
+        .Ignore => (),
+        .Stop => { out.stop = true },
+        .Log(line) => out.logs.push(move line),
+        .Reply(reply) => {
+            let request = reply.request() catch {
+                sanguicord.rest.ReplyError.InvalidReference => fail .InvalidId,
+                sanguicord.rest.ReplyError.Empty => fail .Empty,
+                sanguicord.rest.ReplyError.TooLong => fail .TooLong,
+            }
+            out.requests.push(move request)
+        },
+        .Request(request) => out.requests.push(move request),
+        .Await { request, callback } => {
+            bindings.push(Binding { index: out.requests.len(), callback })
+            out.requests.push(move request)
+        },
+        .Invalid(error) => fail error,
+        .Gateway(command) => {
+            let _ = command.json()?
+            out.gateway.push(move command)
+        },
+        .Batch(actions) => {
+            for item in move actions { collect(mut out, mut bindings, move item)? }
+        },
+    }
+}
+
+priv fn validate_stop(out: Prepared) fails { sanguicord.rest.BuildError } {
+    // Network work alongside shutdown could be cancelled before it is sent.
+    if out.stop && (!out.requests.is_empty() || !out.gateway.is_empty()) { fail .InvalidPayload }
+}
+
+/// Flatten nested batches in declaration order. Validate the entire batch
+/// before handing anything to a transport.
+pub fn Action.prepare(move action: Action) -> Prepared fails { sanguicord.rest.BuildError } {
+    let out = Prepared { requests: [], logs: [], gateway: [] }
+    let bindings: Vec<Binding> = []
+    collect(mut out, mut bindings, move action)?
+    validate_stop(out)?
+    if !bindings.is_empty() { fail .ContextRequired }
+    out
+}
+
+/// Bind callbacks only after validating the whole batch. Work crossing the
+/// HTTP channel carries a numeric correlation ID, never application functions.
+pub fn Action.prepare_in(move action: Action, mut ctx: Context) -> Prepared fails { sanguicord.rest.BuildError } {
+    let out = Prepared { requests: [], logs: [], gateway: [] }
+    let bindings: Vec<Binding> = []
+    collect(mut out, mut bindings, move action)?
+    validate_stop(out)?
+    if std.u64.MAX - ctx.next_id < bindings.len() { fail .InvalidLimit }
+    for binding in move bindings {
+        ctx.next_id += 1
+        out.requests[binding.index].callback_id = ctx.next_id
+        ctx.callbacks.insert(ctx.next_id, move binding.callback)
+    }
+    out
+}

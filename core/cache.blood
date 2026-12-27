@@ -1,0 +1,268 @@
+namespace sanguicord
+
+/// Each limit is a maximum object count across all guilds. Zero disables a store.
+/// Guild summaries exclude their child collections, which have separate limits.
+@derive(Copy, Eq)
+pub struct CacheConfig {
+    pub messages: u64 = 0,
+    pub channels: u64 = 0,
+    pub guilds: u64 = 0,
+    pub members: u64 = 0,
+    pub roles: u64 = 0,
+    pub users: u64 = 0,
+    pub voices: u64 = 0,
+    pub presences: u64 = 0,
+}
+
+@derive(Copy, Eq, Hash)
+pub struct MemberKey { pub guild_id: GuildId, pub user_id: UserId }
+
+pub struct Cache {
+    priv limits: CacheConfig,
+    priv messages: std.OrderedMap<MessageId, MessageCreate>,
+    priv channels: std.OrderedMap<ChannelId, Channel>,
+    priv guilds: std.OrderedMap<GuildId, Guild>,
+    priv members: std.OrderedMap<MemberKey, Member>,
+    priv roles: std.OrderedMap<RoleId, Role>,
+    priv users: std.OrderedMap<UserId, User>,
+    priv voices: std.OrderedMap<MemberKey, VoiceState>,
+    priv presences: std.OrderedMap<MemberKey, Presence>,
+}
+
+pub fn Cache.new(limits: CacheConfig) -> Cache {
+    Cache {
+        limits,
+        messages: std.OrderedMap.new(),
+        channels: std.OrderedMap.new(),
+        guilds: std.OrderedMap.new(),
+        members: std.OrderedMap.new(),
+        roles: std.OrderedMap.new(),
+        users: std.OrderedMap.new(),
+        voices: std.OrderedMap.new(),
+        presences: std.OrderedMap.new(),
+    }
+}
+
+pub fn Cache.clear(mut cache: Cache) {
+    cache.messages.clear()
+    cache.channels.clear()
+    cache.guilds.clear()
+    cache.members.clear()
+    cache.roles.clear()
+    cache.users.clear()
+    cache.voices.clear()
+    cache.presences.clear()
+}
+
+pub fn Cache.message(cache: Cache, id: MessageId) -> Option<view MessageCreate> {
+    cache.messages.get_view(id)
+}
+
+pub fn Cache.message_count(cache: Cache) -> u64 { cache.messages.len() }
+
+pub fn Cache.channel(cache: Cache, id: ChannelId) -> Option<view Channel> {
+    cache.channels.get_view(id)
+}
+
+pub fn Cache.channel_count(cache: Cache) -> u64 { cache.channels.len() }
+
+pub fn Cache.guild(cache: Cache, id: GuildId) -> Option<view Guild> {
+    cache.guilds.get_view(id)
+}
+
+pub fn Cache.guild_count(cache: Cache) -> u64 { cache.guilds.len() }
+
+pub fn Cache.member(cache: Cache, guild_id: GuildId, user_id: UserId) -> Option<view Member> {
+    cache.members.get_view(MemberKey { guild_id, user_id })
+}
+
+pub fn Cache.member_count(cache: Cache) -> u64 { cache.members.len() }
+
+pub fn Cache.role(cache: Cache, id: RoleId) -> Option<view Role> {
+    cache.roles.get_view(id)
+}
+
+pub fn Cache.role_count(cache: Cache) -> u64 { cache.roles.len() }
+
+pub fn Cache.user(cache: Cache, id: UserId) -> Option<view User> {
+    cache.users.get_view(id)
+}
+
+pub fn Cache.user_count(cache: Cache) -> u64 { cache.users.len() }
+
+pub fn Cache.voice_state(cache: Cache, guild_id: GuildId, user_id: UserId) -> Option<view VoiceState> {
+    cache.voices.get_view(MemberKey { guild_id, user_id })
+}
+
+pub fn Cache.voice_count(cache: Cache) -> u64 { cache.voices.len() }
+
+pub fn Cache.presence(cache: Cache, guild_id: GuildId, user_id: UserId) -> Option<view Presence> {
+    cache.presences.get_view(MemberKey { guild_id, user_id })
+}
+
+pub fn Cache.presence_count(cache: Cache) -> u64 { cache.presences.len() }
+
+// Keep insertion order across edits and removals. Borrow the value so a
+// disabled cache never allocates a copy of the object.
+priv fn remember<K: std.Copy + std.Eq + std.Hash, V: std.Clone>(
+    mut entries: std.OrderedMap<K, V>, limit: u64, key: K, value: V) {
+    if limit == 0 { return }
+    if entries.len() >= limit && !entries.contains(key) {
+        let oldest: K = entries.key_at(0) ?? return
+        let _ = entries.remove(oldest)
+    }
+    entries.insert(key.clone(), value.clone())
+}
+
+priv fn forget_if<K: std.Copy + std.Eq + std.Hash, V>(
+    mut entries: std.OrderedMap<K, V>, matches: V -> bool) {
+    let drop: Vec<K> = []
+    entries.for_each { key, item =>
+        if matches(item) { drop.push(key.clone()) }
+    }
+    for key in drop { let _ = entries.remove(key) }
+}
+
+priv fn remember_user(mut c: Cache, u: User) {
+    remember(mut c.users, c.limits.users, u.id, u)
+}
+
+priv fn remember_member(mut c: Cache, m: Member) {
+    remember_user(mut c, m.user)
+    let key = MemberKey { guild_id: m.guild_id, user_id: m.user.id }
+    remember(mut c.members, c.limits.members, key, m)
+}
+
+priv fn remember_presence(mut c: Cache, p: Presence) {
+    if c.limits.presences == 0 { return }
+    let .Some(guild_id) = p.guild_id else { return }
+    let key = MemberKey { guild_id, user_id: p.user_id }
+    remember(mut c.presences, c.limits.presences, key, p)
+}
+
+priv fn remember_voice(mut c: Cache, v: VoiceState) {
+    if c.limits.voices == 0 { return }
+    let .Some(guild_id) = v.guild_id else { return }
+    let key = MemberKey { guild_id, user_id: v.user_id }
+    if v.channel_id is .Some(_) { remember(mut c.voices, c.limits.voices, key, v) }
+    else { let _ = c.voices.remove(key) }
+}
+
+priv fn update_member_count(mut c: Cache, guild: GuildId, joined: bool) {
+    let .Some(summary) = c.guilds.get_cloned(guild) else { return }
+    let .Some(n) = summary.member_count else { return }
+    if joined { summary.member_count = .Some(std.u64.saturating_add(n, 1)) }
+    else if n > 0 { summary.member_count = .Some(n - 1) }
+    c.guilds.insert(guild, move summary)
+}
+
+priv fn remember_guild(mut c: Cache, g: Guild) {
+    if c.limits.guilds > 0 {
+        let previous_count = if c.guilds.get_view(g.id) is .Some(old) {
+            old.member_count
+        } else { Option<u64>.None }
+        let summary = Guild {
+            id: g.id, name: g.name.clone(), owner_id: g.owner_id, unavailable: g.unavailable,
+            member_count: if g.member_count is .None { previous_count } else { g.member_count },
+        }
+        remember(mut c.guilds, c.limits.guilds, g.id, summary)
+    }
+    for channel in g.channels { remember(mut c.channels, c.limits.channels, channel.id, channel) }
+    for role in g.roles { remember(mut c.roles, c.limits.roles, role.id, role) }
+    for member in g.members { remember_member(mut c, member) }
+    for p in g.presences { remember_presence(mut c, p) }
+    for v in g.voice_states { remember_voice(mut c, v) }
+}
+
+priv fn forget_guild(mut c: Cache, guild: GuildId) {
+    let _ = c.guilds.remove(guild)
+    forget_if(mut c.channels) { ch => ch.guild_id == .Some(guild) }
+    forget_if(mut c.messages) { msg => msg.guild_id == .Some(guild) }
+    forget_if(mut c.roles) { role => role.guild_id == guild }
+    forget_if(mut c.members) { member => member.guild_id == guild }
+    forget_if(mut c.voices) { voice => voice.guild_id == .Some(guild) }
+    forget_if(mut c.presences) { p => p.guild_id == .Some(guild) }
+}
+
+priv fn patch_message(mut c: Cache, patch: MessageUpdate) {
+    if patch.author is .Some(user) { remember_user(mut c, user) }
+    let .Some(m) = c.messages.get_cloned(patch.id) else { return }
+    if m.channel_id != patch.channel_id { return }
+    if patch.content is .Some(v) { m.content = v.clone() }
+    if patch.pinned is .Some(v) { m.pinned = v }
+    if patch.author is .Some(v) { m.author = v.clone() }
+    if patch.attachments is .Some(v) { m.attachments = v.clone() }
+    if patch.mentions is .Some(v) { m.mentions = v.clone() }
+    c.messages.insert(m.id, move m)
+}
+
+pub fn Cache.update(mut c: Cache, event: Event) {
+    match event {
+        .Ready(r) => {
+            c.clear()
+            remember_user(mut c, r.user)
+        },
+        .MessageCreate(m) => {
+            remember_user(mut c, m.author)
+            remember(mut c.messages, c.limits.messages, m.id, m)
+        },
+        .MessageUpdate(patch) => patch_message(mut c, patch),
+        .MessageDelete(m) => { let _ = c.messages.remove(m.id) },
+        .MessageDeleteBulk(bulk) => {
+            for id in bulk.ids { let _ = c.messages.remove(id) }
+        },
+        .ChannelCreate(ch) | .ChannelUpdate(ch) | .ThreadCreate(ch) | .ThreadUpdate(ch) => {
+            remember(mut c.channels, c.limits.channels, ch.id, ch)
+        },
+        .ThreadListSync(sync) => {
+            forget_if(mut c.channels) { ch =>
+                if ch.guild_id != .Some(sync.guild_id) || !ch.is_thread() { return false }
+                if sync.channel_ids is .Some(parents) {
+                    if ch.parent_id is .Some(parent) { return parents.contains(parent) }
+                    return false
+                }
+                true
+            }
+            for thread in sync.threads { remember(mut c.channels, c.limits.channels, thread.id, thread) }
+        },
+        .ChannelDelete(ch) | .ThreadDelete(ch) => {
+            let _ = c.channels.remove(ch.id)
+            forget_if(mut c.messages) { m => m.channel_id == ch.id }
+            forget_if(mut c.voices) { v => v.channel_id == .Some(ch.id) }
+        },
+        .GuildCreate(g) | .GuildUpdate(g) => remember_guild(mut c, g),
+        .GuildDelete(g) => {
+            if g.unavailable {
+                if c.guilds.get_cloned(g.id) is .Some(previous) {
+                    let old = previous.clone()
+                    old.unavailable = true
+                    c.guilds.insert(g.id, move old)
+                }
+            } else { forget_guild(mut c, g.id) }
+        },
+        .GuildMemberAdd(m) => {
+            if c.member(m.guild_id, m.user.id) is .None { update_member_count(mut c, m.guild_id, true) }
+            remember_member(mut c, m)
+        },
+        .GuildMemberUpdate(m) => remember_member(mut c, m),
+        .GuildMembersChunk(chunk) => {
+            for m in chunk.members { remember_member(mut c, m) }
+            for p in chunk.presences { remember_presence(mut c, p) }
+        },
+        .GuildMemberRemove(m) => {
+            let key = MemberKey { guild_id: m.guild_id, user_id: m.user.id }
+            update_member_count(mut c, m.guild_id, false)
+            let _ = c.members.remove(key)
+            let _ = c.voices.remove(key)
+            let _ = c.presences.remove(key)
+        },
+        .GuildRoleCreate(role) | .GuildRoleUpdate(role) => {
+            remember(mut c.roles, c.limits.roles, role.id, role)
+        },
+        .GuildRoleDelete(del) => { let _ = c.roles.remove(del.role_id) },
+        .UserUpdate(user) => remember_user(mut c, user),
+        .VoiceStateUpdate(v) => remember_voice(mut c, v),
+        .PresenceUpdate(p) => remember_presence(mut c, p),
+        _ => (),
+    }
+}

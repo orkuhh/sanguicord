@@ -1,0 +1,48 @@
+namespace sanguicord.examples.offline
+
+/// Recorded-style inputs, using only invented IDs and names.
+pub fn replay() -> str fails { sanguicord.gateway.Error, sanguicord.rest.BuildError } {
+    let client = sanguicord.examples.ping_client()
+    let gateway = sanguicord.gateway.Session.new(0, 500)
+    let frames: Vec<str> = [
+        r#"{"op":10,"d":{"heartbeat_interval":40000}}"#,
+        r#"{"op":0,"s":1,"t":"READY","d":{"user":{"id":"1","username":"Sanguicord","bot":true}}}"#,
+        r#"{"op":0,"s":2,"t":"MESSAGE_CREATE","d":{"id":"11","channel_id":"42","author":{"id":"1","username":"Sanguicord","bot":true},"content":"!ping"}}"#,
+        r#"{"op":0,"s":3,"t":"MESSAGE_CREATE","d":{"id":"12","channel_id":"42","author":{"id":"2","username":"Ada"},"content":"hello"}}"#,
+        r#"{"op":0,"s":4,"t":"MESSAGE_CREATE","d":{"id":"13","channel_id":"42","author":{"id":"2","username":"Ada"},"content":"!ping"}}"#,
+        r#"{"op":1,"d":null}"#,
+        r#"{"op":11,"d":null}"#,
+    ]
+    let output = ""
+    for i in 0..frames.len() {
+        let step = gateway.receive(frames[i], i)?
+        match move step {
+            .Resume => output.push("Offline RESUME\n"),
+            .Identify => output.push("Offline IDENTIFY intents=${client.intents.bits()}\n"),
+            .Heartbeat(payload) => output.push("HEARTBEAT $payload\n"),
+            .None => (),
+            .Dispatch(event) => {
+                let batch = client.dispatch(move event).prepare()?
+                for line in batch.logs { output.push("$line\n") }
+                for post in batch.requests {
+                    output.push("${post.method.name()} ${post.path}\n${post.body}\n")
+                }
+            },
+        }
+    }
+    output
+}
+
+pub fn main() needs { std.sys.Stdio }
+    fails { std.sys.IoError, sanguicord.gateway.Error, sanguicord.rest.BuildError } {
+    std.sys.Stdio.write_out(replay()?)?
+}
+
+test "offline session emits one reply and heartbeats the last sequence" {
+    let output = replay()?
+    assert output.contains("Ready as Sanguicord")
+    assert output.split("POST ").len() == 2
+    assert output.contains(r#""message_id":"13""#)
+    assert output.contains(r#""content":"Pong!""#)
+    assert output.contains(r#"HEARTBEAT {"op":1,"d":4}"#)
+}

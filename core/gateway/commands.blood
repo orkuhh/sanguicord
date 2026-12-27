@@ -1,0 +1,101 @@
+namespace sanguicord
+
+/// One client drives one shard. Coordinating multiple processes and Discord's
+/// Identify concurrency buckets is the responsibility of the process owner.
+@derive(Copy, Eq)
+pub struct Shard { pub index: u64, pub count: u64 }
+
+pub fn Shard.contains(shard: Shard, guild: GuildId) -> bool {
+    shard.count > 0 && ((guild.value >> 22) % shard.count) == shard.index
+}
+
+pub struct GatewayConfig {
+    pub max_reconnects: u64 = 5,
+    pub shard: Option<Shard> = .None,
+    pub presence: Option<Status> = .None,
+    pub queue_capacity: u64 = 64,
+    pub stop_on_http_error: bool = false,
+    pub include_unknown: bool = false,
+}
+
+@derive(Copy, Eq)
+pub enum Availability { Online, Idle, DoNotDisturb, Invisible }
+
+@derive(Copy, Eq)
+pub enum ActivityKind { Playing, Listening, Watching, Competing }
+
+pub struct Activity { pub kind: ActivityKind, pub name: str }
+
+pub struct Status {
+    pub availability: Availability = .Online,
+    pub activity: Option<Activity> = .None,
+    pub since: Option<u64> = .None,
+    pub afk: bool = false,
+}
+
+pub fn Status.playing(name: str) -> Status {
+    Status { activity: .Some(Activity { kind: .Playing, name: name.clone() }) }
+}
+
+pub fn Status.json(status: Status) -> str fails { sanguicord.rest.BuildError } {
+    let code = match status.availability {
+        .Online => "online", .Idle => "idle", .DoNotDisturb => "dnd", .Invisible => "invisible",
+    }
+    let obj = object()
+    obj.put("since", status.since)
+    obj.put("status", code)
+    obj.put("afk", status.afk)
+    let activities: Vec<str> = []
+    if status.activity is .Some(activity) {
+        if !fits(activity.name, 128) { fail .InvalidPayload }
+        let kind: u64 = match activity.kind {
+            .Playing => 0, .Listening => 2, .Watching => 3, .Competing => 5,
+        }
+        let item = object()
+        item.put("type", kind)
+        item.put("name", activity.name)
+        activities.push(item.finish())
+    }
+    obj.array("activities", activities)
+    obj.finish()
+}
+
+pub enum GatewayCommand {
+    Presence(Status),
+    Voice { guild: GuildId, channel: Option<ChannelId>, muted: bool, deafened: bool },
+    Members { guild: GuildId, query: str, limit: u64, nonce: str },
+}
+
+pub fn GatewayCommand.json(command: GatewayCommand) -> str fails { sanguicord.rest.BuildError } {
+    let frame = object()
+    match command {
+        .Presence(status) => {
+            frame.put("op", 3u64)
+            frame.node("d", status.json()?)
+        },
+        .Voice { guild, channel, muted, deafened } => {
+            let data = object()
+            data.put("guild_id", sanguicord.rest.path_id(guild.value)?)
+            if channel is .Some(id) {
+                data.put("channel_id", sanguicord.rest.path_id(id.value)?)
+            } else { data.node("channel_id", "null") }
+            data.put("self_mute", muted)
+            data.put("self_deaf", deafened)
+            frame.put("op", 4u64)
+            frame.node("d", data.finish())
+        },
+        .Members { guild, query, limit, nonce } => {
+            if limit > 100 || nonce.len() > 32 || (query.is_empty() != (limit == 0)) { fail .InvalidLimit }
+            let data = object()
+            data.put("guild_id", sanguicord.rest.path_id(guild.value)?)
+            data.put("query", query)
+            data.put("limit", limit)
+            if !nonce.is_empty() { data.put("nonce", nonce) }
+            frame.put("op", 8u64)
+            frame.node("d", data.finish())
+        },
+    }
+    let json = frame.finish()
+    if json.len() > 4096 { fail .TooLong }
+    json
+}

@@ -1,0 +1,62 @@
+namespace sanguicord.gateway
+
+/// Private to the protocol driver, never placed on application events. Do
+/// not log tickets. Resume also needs the latest sequence and the bot token.
+pub struct Ticket { pub session_id: str, pub url: str }
+
+priv fn read_ticket(data: std.json.Cursor) -> Option<Ticket> fails { std.json.Bad } {
+    let .Some(session_id) = data.opt_str("session_id")? else { return .None }
+    let .Some(url) = data.opt_str("resume_gateway_url")? else { return .None }
+    if session_id.is_empty() || session_id.len() > 512 || url.len() > 256 { return .None }
+    .Some(Ticket { session_id, url })
+}
+
+pub fn Session.ticket(s: Session) -> Option<view Ticket> {
+    if s.ticket is .Some(ticket) { return .Some(ticket) }
+    .None
+}
+
+pub fn Session.is_ready(s: Session) -> bool { s.phase is .Ready }
+
+pub fn Session.latency_ms(s: Session) -> Option<u64> { s.latency }
+
+/// Prepare for another socket. A resume keeps the sequence across replay.
+/// A new Identify must accept a new sequence even when it starts from one.
+pub fn Session.reconnect(mut s: Session, now_ms: u64, jitter: u64, resume: bool) {
+    if !resume || s.sequence is .None { s.ticket = .None }
+    if s.ticket is .None { s.sequence = .None }
+    s.phase = .WaitingForHello
+    s.jitter = jitter % 1000
+    s.next_ms = std.u64.saturating_add(now_ms, 15_000)
+    s.pending_since = .None
+    s.interval_ms = 0
+    s.latency = .None
+    s.sent = std.VecDeque.new()
+}
+
+@derive(Copy, Eq, Show)
+pub enum Recovery { Stop, Identify, Resume }
+
+pub fn after_close(code: u16) -> Recovery {
+    match code {
+        1000 | 1001 | 4004 | 4010 | 4011 | 4012 | 4013 | 4014 => .Stop,
+        4007 | 4009 => .Identify,
+        _ => .Resume,
+    }
+}
+
+pub fn after_error(error: Error) -> Recovery {
+    match error {
+        .ReconnectRequested | .ResumeRequested | .MissedAck | .HelloTimeout => .Resume,
+        .InvalidSession => .Identify,
+        _ => .Stop,
+    }
+}
+
+/// Saturating exponential backoff with per-attempt jitter. A fresh Identify
+/// is always at least five seconds apart, even without a previous ticket.
+pub fn retry_delay_ms(attempt: u64, jitter: u64, resume: bool) -> u64 {
+    let initial: u64 = if resume { 500 } else { 5000 }
+    let base = std.num.min(30_000, initial << std.num.min(attempt, 6))
+    base + jitter % 1000
+}

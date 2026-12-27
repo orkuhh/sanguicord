@@ -1,0 +1,829 @@
+namespace sanguicord
+
+/// Handlers consume one event. Use listen for additional, borrowed observers.
+pub struct UnknownEvent { pub name: str, pub data: str }
+
+pub enum Event {
+    Unknown(UnknownEvent),
+    Rest(sanguicord.rest.Completion),
+    ApplicationCommandPermissionsUpdate(CommandPermissions),
+    AutoModerationRuleCreate(AutoRule),
+    AutoModerationRuleUpdate(AutoRule),
+    AutoModerationRuleDelete(AutoRule),
+    AutoModerationActionExecution(AutoAction),
+    ChannelInfo(ChannelInfo),
+    VoiceChannelStatusUpdate(VoiceChannelStatus),
+    VoiceChannelStartTimeUpdate(VoiceChannelStatus),
+    ThreadListSync(ThreadSync),
+    ThreadMemberUpdate(ThreadMember),
+    ThreadMembersUpdate(ThreadMembers),
+    EntitlementCreate(Entitlement),
+    EntitlementUpdate(Entitlement),
+    EntitlementDelete(Entitlement),
+    GuildAuditLogEntryCreate(AuditEntry),
+    GuildEmojisUpdate(GuildEmojis),
+    GuildStickersUpdate(GuildStickers),
+    GuildIntegrationsUpdate(GuildIntegrations),
+    GuildScheduledEventCreate(ScheduledEvent),
+    GuildScheduledEventUpdate(ScheduledEvent),
+    GuildScheduledEventDelete(ScheduledEvent),
+    GuildScheduledEventUserAdd(ScheduledEventUser),
+    GuildScheduledEventUserRemove(ScheduledEventUser),
+    GuildSoundboardSoundCreate(Sound),
+    GuildSoundboardSoundUpdate(Sound),
+    GuildSoundboardSoundDelete(SoundDelete),
+    GuildSoundboardSoundsUpdate(Sounds),
+    SoundboardSounds(Sounds),
+    IntegrationCreate(Integration),
+    IntegrationUpdate(Integration),
+    IntegrationDelete(Integration),
+    VoiceChannelEffectSend(VoiceEffect),
+    VoiceServerUpdate(VoiceServer),
+    StageInstanceCreate(Stage),
+    StageInstanceUpdate(Stage),
+    StageInstanceDelete(Stage),
+    SubscriptionCreate(Subscription),
+    SubscriptionUpdate(Subscription),
+    SubscriptionDelete(Subscription),
+    RateLimited(RateLimited),
+    Ready(Ready),
+    Resumed(Resumed),
+    MessageCreate(MessageCreate),
+    MessageUpdate(MessageUpdate),
+    MessageDelete(MessageDelete),
+    MessageDeleteBulk(MessageDeleteBulk),
+    MessageReactionAdd(Reaction),
+    MessageReactionRemove(Reaction),
+    MessageReactionRemoveAll(ReactionsCleared),
+    MessageReactionRemoveEmoji(ReactionsCleared),
+    MessagePollVoteAdd(PollVote),
+    MessagePollVoteRemove(PollVote),
+    TypingStart(Typing),
+    ChannelCreate(Channel),
+    ChannelUpdate(Channel),
+    ChannelDelete(Channel),
+    ChannelPinsUpdate(Pins),
+    ThreadCreate(Channel),
+    ThreadUpdate(Channel),
+    ThreadDelete(Channel),
+    GuildCreate(Guild),
+    GuildUpdate(Guild),
+    GuildDelete(GuildDelete),
+    GuildMemberAdd(Member),
+    GuildMemberUpdate(Member),
+    GuildMemberRemove(GuildUser),
+    GuildMembersChunk(MembersChunk),
+    GuildRoleCreate(Role),
+    GuildRoleUpdate(Role),
+    GuildRoleDelete(RoleDelete),
+    GuildBanAdd(GuildUser),
+    GuildBanRemove(GuildUser),
+    UserUpdate(User),
+    PresenceUpdate(Presence),
+    VoiceStateUpdate(VoiceState),
+    InviteCreate(Invite),
+    InviteDelete(Invite),
+    WebhooksUpdate(WebhooksUpdate),
+    InteractionCreate(Interaction),
+}
+
+/// Handlers describe their effect. Both examples consume the same actions.
+pub enum Action {
+    Ignore,
+    Stop,
+    Log(str),
+    Reply(Reply),
+    Request(sanguicord.rest.Request),
+    Await { request: sanguicord.rest.Request, callback: sanguicord.rest.Callback },
+    Invalid(sanguicord.rest.BuildError),
+    Batch(Vec<Action>),
+    Gateway(GatewayCommand),
+}
+
+pub struct Reply {
+    priv channel_id: ChannelId,
+    priv message_id: MessageId,
+    priv content: str,
+}
+
+pub fn MessageCreate.reply(message: MessageCreate, content: str) -> Action {
+    .Reply(Reply {
+        channel_id: message.channel_id,
+        message_id: message.id,
+        content: content.clone(),
+    })
+}
+
+
+pub struct Client {
+    pub intents: Intents,
+    pub cache: CacheConfig,
+    pub gateway: GatewayConfig,
+    priv stateful: Vec<fn(mut Context, Event) -> Action>,
+    priv listeners: Vec<fn(Cache, Event) -> Action>,
+    priv routes: Vec<Route>,
+    priv commands: Vec<CommandHandler>,
+    priv rest: fn(move sanguicord.rest.Completion) -> Action,
+    priv unknown: fn(move UnknownEvent) -> Action,
+    priv application_command_permissions_update: fn(move CommandPermissions) -> Action,
+    priv auto_moderation_rule_create: fn(move AutoRule) -> Action,
+    priv auto_moderation_rule_update: fn(move AutoRule) -> Action,
+    priv auto_moderation_rule_delete: fn(move AutoRule) -> Action,
+    priv auto_moderation_action_execution: fn(move AutoAction) -> Action,
+    priv channel_info: fn(move ChannelInfo) -> Action,
+    priv voice_channel_status_update: fn(move VoiceChannelStatus) -> Action,
+    priv voice_channel_start_time_update: fn(move VoiceChannelStatus) -> Action,
+    priv thread_list_sync: fn(move ThreadSync) -> Action,
+    priv thread_member_update: fn(move ThreadMember) -> Action,
+    priv thread_members_update: fn(move ThreadMembers) -> Action,
+    priv entitlement_create: fn(move Entitlement) -> Action,
+    priv entitlement_update: fn(move Entitlement) -> Action,
+    priv entitlement_delete: fn(move Entitlement) -> Action,
+    priv guild_audit_log_entry_create: fn(move AuditEntry) -> Action,
+    priv guild_emojis_update: fn(move GuildEmojis) -> Action,
+    priv guild_stickers_update: fn(move GuildStickers) -> Action,
+    priv guild_integrations_update: fn(move GuildIntegrations) -> Action,
+    priv guild_scheduled_event_create: fn(move ScheduledEvent) -> Action,
+    priv guild_scheduled_event_update: fn(move ScheduledEvent) -> Action,
+    priv guild_scheduled_event_delete: fn(move ScheduledEvent) -> Action,
+    priv guild_scheduled_event_user_add: fn(move ScheduledEventUser) -> Action,
+    priv guild_scheduled_event_user_remove: fn(move ScheduledEventUser) -> Action,
+    priv guild_soundboard_sound_create: fn(move Sound) -> Action,
+    priv guild_soundboard_sound_update: fn(move Sound) -> Action,
+    priv guild_soundboard_sound_delete: fn(move SoundDelete) -> Action,
+    priv guild_soundboard_sounds_update: fn(move Sounds) -> Action,
+    priv soundboard_sounds: fn(move Sounds) -> Action,
+    priv integration_create: fn(move Integration) -> Action,
+    priv integration_update: fn(move Integration) -> Action,
+    priv integration_delete: fn(move Integration) -> Action,
+    priv voice_channel_effect_send: fn(move VoiceEffect) -> Action,
+    priv voice_server_update: fn(move VoiceServer) -> Action,
+    priv stage_instance_create: fn(move Stage) -> Action,
+    priv stage_instance_update: fn(move Stage) -> Action,
+    priv stage_instance_delete: fn(move Stage) -> Action,
+    priv subscription_create: fn(move Subscription) -> Action,
+    priv subscription_update: fn(move Subscription) -> Action,
+    priv subscription_delete: fn(move Subscription) -> Action,
+    priv rate_limited: fn(move RateLimited) -> Action,
+    priv ready: fn(move Ready) -> Action,
+    priv resumed: fn(move Resumed) -> Action,
+    priv message_create: fn(move MessageCreate) -> Action,
+    priv message_update: fn(move MessageUpdate) -> Action,
+    priv message_delete: fn(move MessageDelete) -> Action,
+    priv message_delete_bulk: fn(move MessageDeleteBulk) -> Action,
+    priv message_reaction_add: fn(move Reaction) -> Action,
+    priv message_reaction_remove: fn(move Reaction) -> Action,
+    priv message_reaction_remove_all: fn(move ReactionsCleared) -> Action,
+    priv message_reaction_remove_emoji: fn(move ReactionsCleared) -> Action,
+    priv message_poll_vote_add: fn(move PollVote) -> Action,
+    priv message_poll_vote_remove: fn(move PollVote) -> Action,
+    priv typing_start: fn(move Typing) -> Action,
+    priv channel_create: fn(move Channel) -> Action,
+    priv channel_update: fn(move Channel) -> Action,
+    priv channel_delete: fn(move Channel) -> Action,
+    priv channel_pins_update: fn(move Pins) -> Action,
+    priv thread_create: fn(move Channel) -> Action,
+    priv thread_update: fn(move Channel) -> Action,
+    priv thread_delete: fn(move Channel) -> Action,
+    priv guild_create: fn(move Guild) -> Action,
+    priv guild_update: fn(move Guild) -> Action,
+    priv guild_delete: fn(move GuildDelete) -> Action,
+    priv guild_member_add: fn(move Member) -> Action,
+    priv guild_member_update: fn(move Member) -> Action,
+    priv guild_member_remove: fn(move GuildUser) -> Action,
+    priv guild_members_chunk: fn(move MembersChunk) -> Action,
+    priv guild_role_create: fn(move Role) -> Action,
+    priv guild_role_update: fn(move Role) -> Action,
+    priv guild_role_delete: fn(move RoleDelete) -> Action,
+    priv guild_ban_add: fn(move GuildUser) -> Action,
+    priv guild_ban_remove: fn(move GuildUser) -> Action,
+    priv user_update: fn(move User) -> Action,
+    priv presence_update: fn(move Presence) -> Action,
+    priv voice_state_update: fn(move VoiceState) -> Action,
+    priv invite_create: fn(move Invite) -> Action,
+    priv invite_delete: fn(move Invite) -> Action,
+    priv webhooks_update: fn(move WebhooksUpdate) -> Action,
+    priv interaction_create: fn(move Interaction) -> Action,
+}
+
+pub fn Client.new(intents: Intents) -> Client {
+    Client {
+        intents,
+        cache: CacheConfig {},
+        gateway: GatewayConfig {},
+        listeners: [],
+        stateful: [],
+        routes: [],
+        commands: [],
+        rest: { move _ => .Ignore },
+        unknown: { move _ => .Ignore },
+        application_command_permissions_update: { move _ => .Ignore },
+        auto_moderation_rule_create: { move _ => .Ignore },
+        auto_moderation_rule_update: { move _ => .Ignore },
+        auto_moderation_rule_delete: { move _ => .Ignore },
+        auto_moderation_action_execution: { move _ => .Ignore },
+        channel_info: { move _ => .Ignore },
+        voice_channel_status_update: { move _ => .Ignore },
+        voice_channel_start_time_update: { move _ => .Ignore },
+        thread_list_sync: { move _ => .Ignore },
+        thread_member_update: { move _ => .Ignore },
+        thread_members_update: { move _ => .Ignore },
+        entitlement_create: { move _ => .Ignore },
+        entitlement_update: { move _ => .Ignore },
+        entitlement_delete: { move _ => .Ignore },
+        guild_audit_log_entry_create: { move _ => .Ignore },
+        guild_emojis_update: { move _ => .Ignore },
+        guild_stickers_update: { move _ => .Ignore },
+        guild_integrations_update: { move _ => .Ignore },
+        guild_scheduled_event_create: { move _ => .Ignore },
+        guild_scheduled_event_update: { move _ => .Ignore },
+        guild_scheduled_event_delete: { move _ => .Ignore },
+        guild_scheduled_event_user_add: { move _ => .Ignore },
+        guild_scheduled_event_user_remove: { move _ => .Ignore },
+        guild_soundboard_sound_create: { move _ => .Ignore },
+        guild_soundboard_sound_update: { move _ => .Ignore },
+        guild_soundboard_sound_delete: { move _ => .Ignore },
+        guild_soundboard_sounds_update: { move _ => .Ignore },
+        soundboard_sounds: { move _ => .Ignore },
+        integration_create: { move _ => .Ignore },
+        integration_update: { move _ => .Ignore },
+        integration_delete: { move _ => .Ignore },
+        voice_channel_effect_send: { move _ => .Ignore },
+        voice_server_update: { move _ => .Ignore },
+        stage_instance_create: { move _ => .Ignore },
+        stage_instance_update: { move _ => .Ignore },
+        stage_instance_delete: { move _ => .Ignore },
+        subscription_create: { move _ => .Ignore },
+        subscription_update: { move _ => .Ignore },
+        subscription_delete: { move _ => .Ignore },
+        rate_limited: { move _ => .Ignore },
+        ready: { move _ => .Ignore },
+        resumed: { move _ => .Ignore },
+        message_create: { move _ => .Ignore },
+        message_update: { move _ => .Ignore },
+        message_delete: { move _ => .Ignore },
+        message_delete_bulk: { move _ => .Ignore },
+        message_reaction_add: { move _ => .Ignore },
+        message_reaction_remove: { move _ => .Ignore },
+        message_reaction_remove_all: { move _ => .Ignore },
+        message_reaction_remove_emoji: { move _ => .Ignore },
+        message_poll_vote_add: { move _ => .Ignore },
+        message_poll_vote_remove: { move _ => .Ignore },
+        typing_start: { move _ => .Ignore },
+        channel_create: { move _ => .Ignore },
+        channel_update: { move _ => .Ignore },
+        channel_delete: { move _ => .Ignore },
+        channel_pins_update: { move _ => .Ignore },
+        thread_create: { move _ => .Ignore },
+        thread_update: { move _ => .Ignore },
+        thread_delete: { move _ => .Ignore },
+        guild_create: { move _ => .Ignore },
+        guild_update: { move _ => .Ignore },
+        guild_delete: { move _ => .Ignore },
+        guild_member_add: { move _ => .Ignore },
+        guild_member_update: { move _ => .Ignore },
+        guild_member_remove: { move _ => .Ignore },
+        guild_members_chunk: { move _ => .Ignore },
+        guild_role_create: { move _ => .Ignore },
+        guild_role_update: { move _ => .Ignore },
+        guild_role_delete: { move _ => .Ignore },
+        guild_ban_add: { move _ => .Ignore },
+        guild_ban_remove: { move _ => .Ignore },
+        user_update: { move _ => .Ignore },
+        presence_update: { move _ => .Ignore },
+        voice_state_update: { move _ => .Ignore },
+        invite_create: { move _ => .Ignore },
+        invite_delete: { move _ => .Ignore },
+        webhooks_update: { move _ => .Ignore },
+        interaction_create: { move _ => .Ignore },
+    }
+}
+
+/// Additional observers see the updated cache in registration order. Register
+/// one before login for each independent plugin. Returning Ignore is free.
+pub fn Client.listen(mut client: Client, handler: fn(Cache, Event) -> Action) {
+    client.listeners.push(handler)
+}
+
+/// Receives the result of each request with a nonempty tracking tag.
+pub fn Client.on_rest(mut client: Client, handler: fn(move sanguicord.rest.Completion) -> Action) {
+    client.rest = handler
+}
+
+/// Opt in to raw, unmodeled events. Treat the raw JSON as potentially sensitive.
+pub fn Client.on_unknown(mut client: Client, handler: fn(move UnknownEvent) -> Action) {
+    client.gateway.include_unknown = true
+    client.unknown = handler
+}
+
+pub fn Client.on_ready(mut client: Client, handler: fn(move Ready) -> Action) {
+    client.ready = handler
+}
+
+pub fn Client.on_resumed(mut client: Client, handler: fn(move Resumed) -> Action) {
+    client.resumed = handler
+}
+
+pub fn Client.on_message_create(mut client: Client, handler: fn(move MessageCreate) -> Action) {
+    client.message_create = handler
+}
+
+pub fn Client.on_message_update(mut client: Client, handler: fn(move MessageUpdate) -> Action) {
+    client.message_update = handler
+}
+
+pub fn Client.on_message_delete(mut client: Client, handler: fn(move MessageDelete) -> Action) {
+    client.message_delete = handler
+}
+
+pub fn Client.on_message_delete_bulk(mut client: Client, handler: fn(move MessageDeleteBulk) -> Action) {
+    client.message_delete_bulk = handler
+}
+
+pub fn Client.on_message_reaction_add(mut client: Client, handler: fn(move Reaction) -> Action) {
+    client.message_reaction_add = handler
+}
+
+pub fn Client.on_message_reaction_remove(mut client: Client, handler: fn(move Reaction) -> Action) {
+    client.message_reaction_remove = handler
+}
+
+pub fn Client.on_message_reaction_remove_all(mut client: Client, handler: fn(move ReactionsCleared) -> Action) {
+    client.message_reaction_remove_all = handler
+}
+
+pub fn Client.on_message_reaction_remove_emoji(mut client: Client, handler: fn(move ReactionsCleared) -> Action) {
+    client.message_reaction_remove_emoji = handler
+}
+
+pub fn Client.on_message_poll_vote_add(mut client: Client, handler: fn(move PollVote) -> Action) {
+    client.message_poll_vote_add = handler
+}
+
+pub fn Client.on_message_poll_vote_remove(mut client: Client, handler: fn(move PollVote) -> Action) {
+    client.message_poll_vote_remove = handler
+}
+
+pub fn Client.on_typing_start(mut client: Client, handler: fn(move Typing) -> Action) {
+    client.typing_start = handler
+}
+
+pub fn Client.on_channel_create(mut client: Client, handler: fn(move Channel) -> Action) {
+    client.channel_create = handler
+}
+
+pub fn Client.on_channel_update(mut client: Client, handler: fn(move Channel) -> Action) {
+    client.channel_update = handler
+}
+
+pub fn Client.on_channel_delete(mut client: Client, handler: fn(move Channel) -> Action) {
+    client.channel_delete = handler
+}
+
+pub fn Client.on_channel_pins_update(mut client: Client, handler: fn(move Pins) -> Action) {
+    client.channel_pins_update = handler
+}
+
+pub fn Client.on_thread_create(mut client: Client, handler: fn(move Channel) -> Action) {
+    client.thread_create = handler
+}
+
+pub fn Client.on_thread_update(mut client: Client, handler: fn(move Channel) -> Action) {
+    client.thread_update = handler
+}
+
+pub fn Client.on_thread_delete(mut client: Client, handler: fn(move Channel) -> Action) {
+    client.thread_delete = handler
+}
+
+pub fn Client.on_guild_create(mut client: Client, handler: fn(move Guild) -> Action) {
+    client.guild_create = handler
+}
+
+pub fn Client.on_guild_update(mut client: Client, handler: fn(move Guild) -> Action) {
+    client.guild_update = handler
+}
+
+pub fn Client.on_guild_delete(mut client: Client, handler: fn(move GuildDelete) -> Action) {
+    client.guild_delete = handler
+}
+
+pub fn Client.on_guild_member_add(mut client: Client, handler: fn(move Member) -> Action) {
+    client.guild_member_add = handler
+}
+
+pub fn Client.on_guild_member_update(mut client: Client, handler: fn(move Member) -> Action) {
+    client.guild_member_update = handler
+}
+
+pub fn Client.on_guild_member_remove(mut client: Client, handler: fn(move GuildUser) -> Action) {
+    client.guild_member_remove = handler
+}
+
+pub fn Client.on_guild_members_chunk(mut client: Client, handler: fn(move MembersChunk) -> Action) {
+    client.guild_members_chunk = handler
+}
+
+pub fn Client.on_guild_role_create(mut client: Client, handler: fn(move Role) -> Action) {
+    client.guild_role_create = handler
+}
+
+pub fn Client.on_guild_role_update(mut client: Client, handler: fn(move Role) -> Action) {
+    client.guild_role_update = handler
+}
+
+pub fn Client.on_guild_role_delete(mut client: Client, handler: fn(move RoleDelete) -> Action) {
+    client.guild_role_delete = handler
+}
+
+pub fn Client.on_guild_ban_add(mut client: Client, handler: fn(move GuildUser) -> Action) {
+    client.guild_ban_add = handler
+}
+
+pub fn Client.on_guild_ban_remove(mut client: Client, handler: fn(move GuildUser) -> Action) {
+    client.guild_ban_remove = handler
+}
+
+pub fn Client.on_user_update(mut client: Client, handler: fn(move User) -> Action) {
+    client.user_update = handler
+}
+
+pub fn Client.on_presence_update(mut client: Client, handler: fn(move Presence) -> Action) {
+    client.presence_update = handler
+}
+
+pub fn Client.on_voice_state_update(mut client: Client, handler: fn(move VoiceState) -> Action) {
+    client.voice_state_update = handler
+}
+
+pub fn Client.on_invite_create(mut client: Client, handler: fn(move Invite) -> Action) {
+    client.invite_create = handler
+}
+
+pub fn Client.on_invite_delete(mut client: Client, handler: fn(move Invite) -> Action) {
+    client.invite_delete = handler
+}
+
+pub fn Client.on_webhooks_update(mut client: Client, handler: fn(move WebhooksUpdate) -> Action) {
+    client.webhooks_update = handler
+}
+
+pub fn Client.on_interaction_create(mut client: Client, handler: fn(move Interaction) -> Action) {
+    client.interaction_create = handler
+}
+
+priv fn route_event(client: Client, mut ctx: Context, move event: Event) -> Action {
+    match move event {
+        .Rest(e) => {
+            if e.callback_id == 0 {
+                let call = client.rest
+                return call(move e)
+            }
+            let .Some(cb) = ctx.callbacks.remove(e.callback_id) else { return .Ignore }
+            cb.dispatch(move e.result)
+        },
+        .Unknown(e) => {
+            let call = client.unknown
+            call(move e)
+        },
+        .ApplicationCommandPermissionsUpdate(e) => {
+            let call = client.application_command_permissions_update
+            call(move e)
+        },
+        .AutoModerationRuleCreate(e) => {
+            let call = client.auto_moderation_rule_create
+            call(move e)
+        },
+        .AutoModerationRuleUpdate(e) => {
+            let call = client.auto_moderation_rule_update
+            call(move e)
+        },
+        .AutoModerationRuleDelete(e) => {
+            let call = client.auto_moderation_rule_delete
+            call(move e)
+        },
+        .AutoModerationActionExecution(e) => {
+            let call = client.auto_moderation_action_execution
+            call(move e)
+        },
+        .ChannelInfo(e) => {
+            let call = client.channel_info
+            call(move e)
+        },
+        .VoiceChannelStatusUpdate(e) => {
+            let call = client.voice_channel_status_update
+            call(move e)
+        },
+        .VoiceChannelStartTimeUpdate(e) => {
+            let call = client.voice_channel_start_time_update
+            call(move e)
+        },
+        .ThreadListSync(e) => {
+            let call = client.thread_list_sync
+            call(move e)
+        },
+        .ThreadMemberUpdate(e) => {
+            let call = client.thread_member_update
+            call(move e)
+        },
+        .ThreadMembersUpdate(e) => {
+            let call = client.thread_members_update
+            call(move e)
+        },
+        .EntitlementCreate(e) => {
+            let call = client.entitlement_create
+            call(move e)
+        },
+        .EntitlementUpdate(e) => {
+            let call = client.entitlement_update
+            call(move e)
+        },
+        .EntitlementDelete(e) => {
+            let call = client.entitlement_delete
+            call(move e)
+        },
+        .GuildAuditLogEntryCreate(e) => {
+            let call = client.guild_audit_log_entry_create
+            call(move e)
+        },
+        .GuildEmojisUpdate(e) => {
+            let call = client.guild_emojis_update
+            call(move e)
+        },
+        .GuildStickersUpdate(e) => {
+            let call = client.guild_stickers_update
+            call(move e)
+        },
+        .GuildIntegrationsUpdate(e) => {
+            let call = client.guild_integrations_update
+            call(move e)
+        },
+        .GuildScheduledEventCreate(e) => {
+            let call = client.guild_scheduled_event_create
+            call(move e)
+        },
+        .GuildScheduledEventUpdate(e) => {
+            let call = client.guild_scheduled_event_update
+            call(move e)
+        },
+        .GuildScheduledEventDelete(e) => {
+            let call = client.guild_scheduled_event_delete
+            call(move e)
+        },
+        .GuildScheduledEventUserAdd(e) => {
+            let call = client.guild_scheduled_event_user_add
+            call(move e)
+        },
+        .GuildScheduledEventUserRemove(e) => {
+            let call = client.guild_scheduled_event_user_remove
+            call(move e)
+        },
+        .GuildSoundboardSoundCreate(e) => {
+            let call = client.guild_soundboard_sound_create
+            call(move e)
+        },
+        .GuildSoundboardSoundUpdate(e) => {
+            let call = client.guild_soundboard_sound_update
+            call(move e)
+        },
+        .GuildSoundboardSoundDelete(e) => {
+            let call = client.guild_soundboard_sound_delete
+            call(move e)
+        },
+        .GuildSoundboardSoundsUpdate(e) => {
+            let call = client.guild_soundboard_sounds_update
+            call(move e)
+        },
+        .SoundboardSounds(e) => {
+            let call = client.soundboard_sounds
+            call(move e)
+        },
+        .IntegrationCreate(e) => {
+            let call = client.integration_create
+            call(move e)
+        },
+        .IntegrationUpdate(e) => {
+            let call = client.integration_update
+            call(move e)
+        },
+        .IntegrationDelete(e) => {
+            let call = client.integration_delete
+            call(move e)
+        },
+        .VoiceChannelEffectSend(e) => {
+            let call = client.voice_channel_effect_send
+            call(move e)
+        },
+        .VoiceServerUpdate(e) => {
+            let call = client.voice_server_update
+            call(move e)
+        },
+        .StageInstanceCreate(e) => {
+            let call = client.stage_instance_create
+            call(move e)
+        },
+        .StageInstanceUpdate(e) => {
+            let call = client.stage_instance_update
+            call(move e)
+        },
+        .StageInstanceDelete(e) => {
+            let call = client.stage_instance_delete
+            call(move e)
+        },
+        .SubscriptionCreate(e) => {
+            let call = client.subscription_create
+            call(move e)
+        },
+        .SubscriptionUpdate(e) => {
+            let call = client.subscription_update
+            call(move e)
+        },
+        .SubscriptionDelete(e) => {
+            let call = client.subscription_delete
+            call(move e)
+        },
+        .RateLimited(e) => {
+            let call = client.rate_limited
+            call(move e)
+        },
+        .Ready(e) => {
+            let call = client.ready
+            call(move e)
+        },
+        .Resumed(e) => {
+            let call = client.resumed
+            call(move e)
+        },
+        .MessageCreate(e) => {
+            let call = client.message_create
+            call(move e)
+        },
+        .MessageUpdate(e) => {
+            let call = client.message_update
+            call(move e)
+        },
+        .MessageDelete(e) => {
+            let call = client.message_delete
+            call(move e)
+        },
+        .MessageDeleteBulk(e) => {
+            let call = client.message_delete_bulk
+            call(move e)
+        },
+        .MessageReactionAdd(e) => {
+            let call = client.message_reaction_add
+            call(move e)
+        },
+        .MessageReactionRemove(e) => {
+            let call = client.message_reaction_remove
+            call(move e)
+        },
+        .MessageReactionRemoveAll(e) => {
+            let call = client.message_reaction_remove_all
+            call(move e)
+        },
+        .MessageReactionRemoveEmoji(e) => {
+            let call = client.message_reaction_remove_emoji
+            call(move e)
+        },
+        .MessagePollVoteAdd(e) => {
+            let call = client.message_poll_vote_add
+            call(move e)
+        },
+        .MessagePollVoteRemove(e) => {
+            let call = client.message_poll_vote_remove
+            call(move e)
+        },
+        .TypingStart(e) => {
+            let call = client.typing_start
+            call(move e)
+        },
+        .ChannelCreate(e) => {
+            let call = client.channel_create
+            call(move e)
+        },
+        .ChannelUpdate(e) => {
+            let call = client.channel_update
+            call(move e)
+        },
+        .ChannelDelete(e) => {
+            let call = client.channel_delete
+            call(move e)
+        },
+        .ChannelPinsUpdate(e) => {
+            let call = client.channel_pins_update
+            call(move e)
+        },
+        .ThreadCreate(e) => {
+            let call = client.thread_create
+            call(move e)
+        },
+        .ThreadUpdate(e) => {
+            let call = client.thread_update
+            call(move e)
+        },
+        .ThreadDelete(e) => {
+            let call = client.thread_delete
+            call(move e)
+        },
+        .GuildCreate(e) => {
+            let call = client.guild_create
+            call(move e)
+        },
+        .GuildUpdate(e) => {
+            let call = client.guild_update
+            call(move e)
+        },
+        .GuildDelete(e) => {
+            let call = client.guild_delete
+            call(move e)
+        },
+        .GuildMemberAdd(e) => {
+            let call = client.guild_member_add
+            call(move e)
+        },
+        .GuildMemberUpdate(e) => {
+            let call = client.guild_member_update
+            call(move e)
+        },
+        .GuildMemberRemove(e) => {
+            let call = client.guild_member_remove
+            call(move e)
+        },
+        .GuildMembersChunk(e) => {
+            let call = client.guild_members_chunk
+            call(move e)
+        },
+        .GuildRoleCreate(e) => {
+            let call = client.guild_role_create
+            call(move e)
+        },
+        .GuildRoleUpdate(e) => {
+            let call = client.guild_role_update
+            call(move e)
+        },
+        .GuildRoleDelete(e) => {
+            let call = client.guild_role_delete
+            call(move e)
+        },
+        .GuildBanAdd(e) => {
+            let call = client.guild_ban_add
+            call(move e)
+        },
+        .GuildBanRemove(e) => {
+            let call = client.guild_ban_remove
+            call(move e)
+        },
+        .UserUpdate(e) => {
+            let call = client.user_update
+            call(move e)
+        },
+        .PresenceUpdate(e) => {
+            let call = client.presence_update
+            call(move e)
+        },
+        .VoiceStateUpdate(e) => {
+            let call = client.voice_state_update
+            call(move e)
+        },
+        .InviteCreate(e) => {
+            let call = client.invite_create
+            call(move e)
+        },
+        .InviteDelete(e) => {
+            let call = client.invite_delete
+            call(move e)
+        },
+        .WebhooksUpdate(e) => {
+            let call = client.webhooks_update
+            call(move e)
+        },
+        .InteractionCreate(e) => { return route_interaction(client, move e) },
+    }
+}
+
+/// Reuse one context through a Gateway connection and any reconnects.
+pub fn Client.dispatch_in(client: Client, mut ctx: Context, move event: Event) -> Action {
+    if event is .Ready(ready) { ctx.self_id = .Some(ready.user.id) }
+    ctx.cache.update(event)
+    if client.listeners.is_empty() && client.stateful.is_empty() { return route_event(client, mut ctx, move event) }
+    let actions: Vec<Action> = []
+    for handler in client.stateful {
+        let action = handler(mut ctx, event)
+        if !(action is .Ignore) { actions.push(action.clone()) }
+    }
+    for handler in client.listeners {
+        let action = handler(ctx.cache, event)
+        if !(action is .Ignore) { actions.push(action.clone()) }
+    }
+    let primary = route_event(client, mut ctx, move event)
+    if actions.is_empty() { return move primary }
+    if !(primary is .Ignore) { actions.push(move primary) }
+    .Batch(move actions)
+}
+
+/// Convenience for a single event. Use dispatch_in for multi-event replay.
+pub fn Client.dispatch(client: Client, move event: Event) -> Action {
+    let ctx = client.context()
+    client.dispatch_in(mut ctx, move event)
+}

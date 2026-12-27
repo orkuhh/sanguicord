@@ -1,0 +1,161 @@
+namespace sanguicord
+
+pub fn Client.on_application_command_permissions_update(mut client: Client, handler: fn(move CommandPermissions) -> Action) {
+    client.application_command_permissions_update = handler
+}
+
+pub fn Client.on_auto_moderation_rule_create(mut client: Client, handler: fn(move AutoRule) -> Action) {
+    client.auto_moderation_rule_create = handler
+}
+
+pub fn Client.on_auto_moderation_rule_update(mut client: Client, handler: fn(move AutoRule) -> Action) {
+    client.auto_moderation_rule_update = handler
+}
+
+pub fn Client.on_auto_moderation_rule_delete(mut client: Client, handler: fn(move AutoRule) -> Action) {
+    client.auto_moderation_rule_delete = handler
+}
+
+pub fn Client.on_auto_moderation_action_execution(mut client: Client, handler: fn(move AutoAction) -> Action) {
+    client.auto_moderation_action_execution = handler
+}
+
+pub fn Client.on_channel_info(mut client: Client, handler: fn(move ChannelInfo) -> Action) {
+    client.channel_info = handler
+}
+
+pub fn Client.on_voice_channel_status_update(mut client: Client, handler: fn(move VoiceChannelStatus) -> Action) {
+    client.voice_channel_status_update = handler
+}
+
+pub fn Client.on_voice_channel_start_time_update(mut client: Client, handler: fn(move VoiceChannelStatus) -> Action) {
+    client.voice_channel_start_time_update = handler
+}
+
+pub fn Client.on_thread_list_sync(mut client: Client, handler: fn(move ThreadSync) -> Action) {
+    client.thread_list_sync = handler
+}
+
+pub fn Client.on_thread_member_update(mut client: Client, handler: fn(move ThreadMember) -> Action) {
+    client.thread_member_update = handler
+}
+
+pub fn Client.on_thread_members_update(mut client: Client, handler: fn(move ThreadMembers) -> Action) {
+    client.thread_members_update = handler
+}
+
+pub fn Client.on_entitlement_create(mut client: Client, handler: fn(move Entitlement) -> Action) {
+    client.entitlement_create = handler
+}
+
+pub fn Client.on_entitlement_update(mut client: Client, handler: fn(move Entitlement) -> Action) {
+    client.entitlement_update = handler
+}
+
+pub fn Client.on_entitlement_delete(mut client: Client, handler: fn(move Entitlement) -> Action) {
+    client.entitlement_delete = handler
+}
+
+pub fn Client.on_guild_audit_log_entry_create(mut client: Client, handler: fn(move AuditEntry) -> Action) {
+    client.guild_audit_log_entry_create = handler
+}
+
+pub fn Client.on_guild_emojis_update(mut client: Client, handler: fn(move GuildEmojis) -> Action) {
+    client.guild_emojis_update = handler
+}
+
+pub fn Client.on_guild_stickers_update(mut client: Client, handler: fn(move GuildStickers) -> Action) {
+    client.guild_stickers_update = handler
+}
+
+pub fn Client.on_guild_integrations_update(mut client: Client, handler: fn(move GuildIntegrations) -> Action) {
+    client.guild_integrations_update = handler
+}
+
+pub fn Client.on_guild_scheduled_event_create(mut client: Client, handler: fn(move ScheduledEvent) -> Action) {
+    client.guild_scheduled_event_create = handler
+}
+
+pub fn Client.on_guild_scheduled_event_update(mut client: Client, handler: fn(move ScheduledEvent) -> Action) {
+    client.guild_scheduled_event_update = handler
+}
+
+pub fn Client.on_guild_scheduled_event_delete(mut client: Client, handler: fn(move ScheduledEvent) -> Action) {
+    client.guild_scheduled_event_delete = handler
+}
+
+pub fn Client.on_guild_scheduled_event_user_add(mut client: Client, handler: fn(move ScheduledEventUser) -> Action) {
+    client.guild_scheduled_event_user_add = handler
+}
+
+pub fn Client.on_guild_scheduled_event_user_remove(mut client: Client, handler: fn(move ScheduledEventUser) -> Action) {
+    client.guild_scheduled_event_user_remove = handler
+}
+
+pub fn Client.on_guild_soundboard_sound_create(mut client: Client, handler: fn(move Sound) -> Action) {
+    client.guild_soundboard_sound_create = handler
+}
+
+pub fn Client.on_guild_soundboard_sound_update(mut client: Client, handler: fn(move Sound) -> Action) {
+    client.guild_soundboard_sound_update = handler
+}
+
+pub fn Client.on_guild_soundboard_sound_delete(mut client: Client, handler: fn(move SoundDelete) -> Action) {
+    client.guild_soundboard_sound_delete = handler
+}
+
+pub fn Client.on_guild_soundboard_sounds_update(mut client: Client, handler: fn(move Sounds) -> Action) {
+    client.guild_soundboard_sounds_update = handler
+}
+
+pub fn Client.on_soundboard_sounds(mut client: Client, handler: fn(move Sounds) -> Action) {
+    client.soundboard_sounds = handler
+}
+
+pub fn Client.on_integration_create(mut client: Client, handler: fn(move Integration) -> Action) {
+    client.integration_create = handler
+}
+
+pub fn Client.on_integration_update(mut client: Client, handler: fn(move Integration) -> Action) {
+    client.integration_update = handler
+}
+
+pub fn Client.on_integration_delete(mut client: Client, handler: fn(move Integration) -> Action) {
+    client.integration_delete = handler
+}
+
+pub fn Client.on_voice_channel_effect_send(mut client: Client, handler: fn(move VoiceEffect) -> Action) {
+    client.voice_channel_effect_send = handler
+}
+
+pub fn Client.on_voice_server_update(mut client: Client, handler: fn(move VoiceServer) -> Action) {
+    client.voice_server_update = handler
+}
+
+pub fn Client.on_stage_instance_create(mut client: Client, handler: fn(move Stage) -> Action) {
+    client.stage_instance_create = handler
+}
+
+pub fn Client.on_stage_instance_update(mut client: Client, handler: fn(move Stage) -> Action) {
+    client.stage_instance_update = handler
+}
+
+pub fn Client.on_stage_instance_delete(mut client: Client, handler: fn(move Stage) -> Action) {
+    client.stage_instance_delete = handler
+}
+
+pub fn Client.on_subscription_create(mut client: Client, handler: fn(move Subscription) -> Action) {
+    client.subscription_create = handler
+}
+
+pub fn Client.on_subscription_update(mut client: Client, handler: fn(move Subscription) -> Action) {
+    client.subscription_update = handler
+}
+
+pub fn Client.on_subscription_delete(mut client: Client, handler: fn(move Subscription) -> Action) {
+    client.subscription_delete = handler
+}
+
+pub fn Client.on_rate_limited(mut client: Client, handler: fn(move RateLimited) -> Action) {
+    client.rate_limited = handler
+}

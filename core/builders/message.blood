@@ -1,0 +1,201 @@
+namespace sanguicord
+
+/// Outgoing message, independent of how it will be delivered. Empty lists
+/// are omitted on create, and can be explicitly cleared on edit.
+pub struct Message {
+    priv content: Option<str> = .None,
+    priv layout: Option<Layout> = .None,
+    priv embeds: Vec<Embed> = [],
+    priv rows: Vec<Row> = [],
+    priv files: Vec<Upload> = [],
+    priv poll: Option<Poll> = .None,
+    priv reset_rows: bool = false,
+    priv reset_embeds: bool = false,
+    priv ping_author: bool = false,
+    priv users: Vec<UserId> = [],
+    priv roles: Vec<RoleId> = [],
+    priv flags: u64 = 0,
+}
+
+pub fn Message.new() -> Message { Message {} }
+
+pub fn Message.text(text: str) -> Message { Message { content: .Some(text.clone()) } }
+
+pub fn Message.layout(move layout: Layout) -> Message {
+    Message { layout: .Some(move layout), flags: 32768 }
+}
+
+pub fn Message.content(move msg: Message, text: str) -> Message {
+    msg.content = .Some(text.clone())
+    msg
+}
+
+pub fn Message.embed(move msg: Message, move embed: Embed) -> Message {
+    msg.embeds.push(move embed)
+    msg
+}
+
+pub fn Message.clear_embeds(move msg: Message) -> Message {
+    msg.embeds.clear()
+    msg.reset_embeds = true
+    msg
+}
+
+pub fn Message.buttons(move msg: Message, move buttons: Vec<Button>) -> Message {
+    msg.rows.push(.Buttons(move buttons))
+    msg
+}
+
+pub fn Message.select(move msg: Message, move menu: SelectMenu) -> Message {
+    msg.rows.push(.Select(move menu))
+    msg
+}
+
+pub fn Message.clear_components(move msg: Message) -> Message {
+    msg.rows.clear()
+    msg.reset_rows = true
+    msg
+}
+
+pub fn Message.upload(move msg: Message, move file: Upload) -> Message {
+    msg.files.push(move file)
+    msg
+}
+
+pub fn Message.poll(move msg: Message, move poll: Poll) -> Message {
+    msg.poll = .Some(move poll)
+    msg
+}
+
+pub fn Message.mention_user(move msg: Message, user: UserId) -> Message {
+    if !msg.users.contains(user) { msg.users.push(user) }
+    msg
+}
+
+pub fn Message.mention_role(move msg: Message, role: RoleId) -> Message {
+    if !msg.roles.contains(role) { msg.roles.push(role) }
+    msg
+}
+
+pub fn Message.mention_author(move msg: Message) -> Message {
+    msg.ping_author = true
+    msg
+}
+
+pub fn Message.silent(move msg: Message) -> Message {
+    msg.flags |= 4096
+    msg
+}
+
+pub fn Message.suppress_embeds(move msg: Message) -> Message {
+    msg.flags |= 4
+    msg
+}
+
+priv fn mentions_json(m: Message) -> str fails { sanguicord.rest.BuildError } {
+    let allowed = object()
+    allowed.node("parse", "[]")
+    allowed.put("replied_user", m.ping_author)
+    if m.users.len() > 100 || m.roles.len() > 100 { fail .InvalidLimit }
+    let users: Vec<str> = []
+    for id in m.users {
+        check_id(id.value)?
+        users.push("${id.value}")
+    }
+    let roles: Vec<str> = []
+    for id in m.roles {
+        check_id(id.value)?
+        roles.push("${id.value}")
+    }
+    if !users.is_empty() { allowed.put("users", users) }
+    if !roles.is_empty() { allowed.put("roles", roles) }
+    allowed.finish()
+}
+
+priv fn message_json(m: Message, reference: Option<Reference>, editing: bool, ephemeral: bool) -> str
+    fails { sanguicord.rest.BuildError } {
+    let obj = object()
+    if m.layout is .Some(layout) {
+        if m.content is .Some(_) || !m.embeds.is_empty() || !m.rows.is_empty() ||
+            m.poll is .Some(_) || m.reset_embeds || m.reset_rows { fail .InvalidComponent }
+        obj.node("components", layout.json()?)
+    }
+    let text = false
+    if m.content is .Some(content) {
+        if units(content) > 2000 { fail .TooLong }
+        text = !content.trim().is_empty()
+        obj.put("content", content)
+    }
+    if m.embeds.len() > 10 { fail .InvalidEmbed }
+    if !m.embeds.is_empty() || editing && m.reset_embeds {
+        let total: u64 = 0
+        let embeds: Vec<str> = []
+        for embed in m.embeds { embeds.push(embed_json(embed, mut total)?) }
+        obj.array("embeds", embeds)
+    }
+    if !m.rows.is_empty() || editing && m.reset_rows { obj.node("components", rows_json(m.rows)?) }
+    if m.poll is .Some(poll) {
+        if editing || ephemeral { fail .InvalidPoll }
+        obj.node("poll", poll.json()?)
+    }
+    if !m.files.is_empty() { obj.node("attachments", file_metadata(m.files)?) }
+    if !text && m.layout is .None && m.embeds.is_empty() && m.rows.is_empty() && m.files.is_empty() && m.poll is .None {
+        if !editing || !(m.reset_rows || m.reset_embeds || m.content is .Some(_) || m.flags != 0) {
+            fail .Empty
+        }
+    }
+    if reference is .Some(r) { obj.put("message_reference", r) }
+    if editing && (m.flags & 4096) != 0 { fail .InvalidPayload }
+    let flags = if ephemeral { m.flags | 64 } else { m.flags }
+    if flags != 0 { obj.put("flags", flags) }
+    obj.node("allowed_mentions", mentions_json(m)?)
+    obj.finish()
+}
+
+pub fn Message.json(m: Message) -> str fails { sanguicord.rest.BuildError } {
+    message_json(m, .None, false, false)?
+}
+
+pub fn Message.send_to(move m: Message, channel: ChannelId) -> sanguicord.rest.Request
+    fails { sanguicord.rest.BuildError } {
+    check_id(channel.value)?
+    let req = sanguicord.rest.Request.post("/channels/${channel.value}/messages", m.json()?)
+    req.with_uploads(move m.files)
+}
+
+pub fn Message.reply_to(move m: Message, channel: ChannelId, id: MessageId) -> sanguicord.rest.Request
+    fails { sanguicord.rest.BuildError } {
+    check_id(channel.value)?
+    check_id(id.value)?
+    let reference = Reference {
+        channel_id: "${channel.value}", message_id: "${id.value}", fail_if_not_exists: true,
+    }
+    let body = message_json(m, .Some(move reference), false, false)?
+    let req = sanguicord.rest.Request.post("/channels/${channel.value}/messages", body)
+    req.with_uploads(move m.files)
+}
+
+pub fn Message.edit(move m: Message, channel: ChannelId, id: MessageId) -> sanguicord.rest.Request
+    fails { sanguicord.rest.BuildError } {
+    check_id(channel.value)?
+    check_id(id.value)?
+    let body = message_json(m, .None, true, false)?
+    let req = sanguicord.rest.Request.patch("/channels/${channel.value}/messages/${id.value}", body)
+    req.with_uploads(move m.files)
+}
+
+pub fn ChannelId.send(channel: ChannelId, text: str) -> Action {
+    Action.from_request(try Message.text(text).send_to(channel))
+}
+
+pub fn ChannelId.send_message(channel: ChannelId, move m: Message) -> Action {
+    Action.from_request(try m.send_to(channel))
+}
+
+pub fn MessageCreate.reply_message(m: MessageCreate, move reply: Message) -> Action {
+    Action.from_request(try reply.reply_to(m.channel_id, m.id))
+}
+
+pub fn MessageCreate.edit(m: MessageCreate, move content: Message) -> Action {
+    Action.from_request(try content.edit(m.channel_id, m.id))
+}

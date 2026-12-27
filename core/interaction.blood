@@ -1,0 +1,166 @@
+namespace sanguicord
+
+@derive(Copy, Eq, Show)
+pub enum InteractionKind { Command, Button, MenuAction, Select, Autocomplete, Modal, Other }
+
+pub enum OptionValue {
+    Text(str), Integer(i64), Number(f64), Boolean(bool), User(UserId),
+    Role(RoleId), Channel(ChannelId), Mentionable(u64), Attachment(AttachmentId),
+}
+
+pub struct Argument { pub name: str, pub value: OptionValue, pub focused: bool }
+
+/// The command name or component custom ID is the routing key. Command options
+/// are flattened within the selected subcommand, whose path is preserved.
+pub struct Interaction {
+    pub id: InteractionId,
+    pub application_id: ApplicationId,
+    pub guild_id: Option<GuildId>,
+    pub channel_id: Option<ChannelId>,
+    pub user: User,
+    pub kind: InteractionKind,
+    pub name: str,
+    pub command_type: u64,
+    pub command_id: Option<CommandId>,
+    pub target_id: Option<u64>,
+    pub message_id: Option<MessageId>,
+    pub permissions: u64,
+    pub app_permissions: u64 = 0,
+    pub locale: Option<str> = .None,
+    pub guild_locale: Option<str> = .None,
+    pub resolved: Resolved = Resolved {},
+    pub member: Option<Member> = .None,
+    pub subcommands: Vec<str>,
+    pub arguments: Vec<Argument>,
+    pub values: Vec<str>,
+    priv token: str,
+}
+
+pub fn Interaction.option(i: Interaction, name: str) -> Option<view OptionValue> {
+    for arg in i.arguments {
+        if arg.name == name { return .Some(arg.value) }
+    }
+    .None
+}
+
+pub fn Interaction.focused(i: Interaction) -> Option<view Argument> {
+    for arg in i.arguments {
+        if arg.focused { return .Some(arg) }
+    }
+    .None
+}
+
+pub fn Interaction.text(i: Interaction, name: str) -> Option<str> {
+    if i.option(name) is .Some(.Text(value)) { return .Some(value.clone()) }
+    .None
+}
+
+pub fn Interaction.number(i: Interaction, name: str) -> Option<f64> {
+    if i.option(name) is .Some(.Number(value)) { return .Some(value) }
+    .None
+}
+
+/// Values submitted under one modal field ID, in the order received.
+pub fn Interaction.input_values(i: Interaction, name: str) -> Vec<str> {
+    let result: Vec<str> = []
+    for arg in i.arguments {
+        if arg.name == name && arg.value is .Text(value) { result.push(value.clone()) }
+    }
+    result
+}
+
+pub fn Interaction.integer(i: Interaction, name: str) -> Option<i64> {
+    if i.option(name) is .Some(.Integer(value)) { return .Some(value) }
+    .None
+}
+
+pub fn Interaction.boolean(i: Interaction, name: str) -> Option<bool> {
+    if i.option(name) is .Some(.Boolean(value)) { return .Some(value) }
+    .None
+}
+
+priv struct CommandHandler {
+    definition: Command,
+    handler: fn(move Interaction) -> Action,
+}
+
+/// Keep command registration and routing together. Different command kinds
+/// may share a name, and a repeated (kind, name) replaces its own binding.
+pub fn Client.command(mut client: Client, move definition: Command, handler: fn(move Interaction) -> Action) {
+    for index in 0..client.commands.len() {
+        let current = client.commands[index].definition
+        if current.name == definition.name && current.kind == definition.kind {
+            client.commands[index] = CommandHandler { definition, handler }
+            return
+        }
+    }
+    client.commands.push(CommandHandler { definition, handler })
+}
+
+/// One non-destructive upsert per binding. Calling this never performs I/O.
+pub fn Client.registrations(client: Client, app: ApplicationId, target: CommandScope)
+    -> Vec<sanguicord.rest.Request> fails { sanguicord.rest.BuildError } {
+    let requests: Vec<sanguicord.rest.Request> = []
+    for command in client.commands { requests.push(command.definition.register(app, target)?) }
+    requests
+}
+
+priv struct Route {
+    kind: InteractionKind,
+    name: str,
+    call: fn(move Interaction) -> Action,
+}
+
+priv fn register(mut client: Client, kind: InteractionKind, name: str,
+    handler: fn(move Interaction) -> Action) {
+    for index in 0..client.routes.len() {
+        if client.routes[index].kind == kind && client.routes[index].name == name {
+            client.routes[index].call = handler
+            return
+        }
+    }
+    client.routes.push(Route { kind, name: name.clone(), call: handler })
+}
+
+pub fn Client.on_command(mut client: Client, name: str, handler: fn(move Interaction) -> Action) {
+    register(mut client, .Command, name, handler)
+}
+
+pub fn Client.on_button(mut client: Client, name: str, handler: fn(move Interaction) -> Action) {
+    register(mut client, .Button, name, handler)
+}
+
+pub fn Client.on_menu_action(mut client: Client, name: str, handler: fn(move Interaction) -> Action) {
+    register(mut client, .MenuAction, name, handler)
+}
+
+pub fn Client.on_select(mut client: Client, name: str, handler: fn(move Interaction) -> Action) {
+    register(mut client, .Select, name, handler)
+}
+
+pub fn Client.on_autocomplete(mut client: Client, name: str, handler: fn(move Interaction) -> Action) {
+    register(mut client, .Autocomplete, name, handler)
+}
+
+pub fn Client.on_modal(mut client: Client, name: str, handler: fn(move Interaction) -> Action) {
+    register(mut client, .Modal, name, handler)
+}
+
+priv fn route_interaction(client: Client, move interaction: Interaction) -> Action {
+    if interaction.kind is .Command {
+        for binding in client.commands {
+            if binding.definition.name == interaction.name && binding.definition.kind == interaction.command_type {
+                let call = binding.handler
+                return call(move interaction)
+            }
+        }
+    }
+    for route in client.routes {
+        if route.kind == interaction.kind && route.name == interaction.name {
+            let handler = route.call
+            return handler(move interaction)
+        }
+    }
+    let fallback = client.interaction_create
+    fallback(move interaction)
+}

@@ -1,0 +1,33 @@
+namespace sanguicord
+
+test "guild prefix commands opt into message content" {
+    let subscriptions = Intents { guilds: true, guild_messages: true, message_content: true }
+    assert subscriptions.bits() == 33281
+}
+
+test "intents are independent and privileged content defaults off" {
+    let none = Intents {}
+    let guilds = Intents { guilds: true }
+    let messages = Intents { guild_messages: true }
+    let direct = Intents { direct_messages: true }
+    let content = Intents { message_content: true }
+    assert none.bits() == 0
+    assert guilds.bits() == 1
+    assert messages.bits() == 512
+    assert direct.bits() == 4096
+    assert content.bits() == 32768
+}
+
+priv fn ready_event() -> Event {
+    .Ready(Ready { user: User { id: UserId { value: 17 }, username: "Aster", bot: true } })
+}
+
+test "unregistered handlers ignore events and registration replaces the handler" {
+    let client = Client.new(.{})
+    assert client.dispatch(ready_event()) is .Ignore
+    client.on_ready { move ready => .Log(ready.user.username) }
+    let .Log(name) = client.dispatch(ready_event()) else { fail std.Malformed { at: 0 } }
+    assert name == "Aster"
+    client.on_ready { move _ => .Ignore }
+    assert client.dispatch(ready_event()) is .Ignore
+}

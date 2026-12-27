@@ -1,0 +1,32 @@
+namespace sanguicord.examples.verify
+
+/// Live authentication only. No handlers run and no messages can be sent.
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let intents = if std.sys.Env.arg(0) == .Some("--basic") {
+            sanguicord.Intents { guilds: true }
+        } else {
+            sanguicord.examples.ping_client().intents
+        }
+        let token = sanguicord.live.Token.from_env() catch {
+            _ => {
+                std.sys.Stdio.eprintln("A valid DISCORD_TOKEN is required to verify login.")
+                return 2
+            },
+        }
+        try {
+            let ready = sanguicord.live.check_login(intents, move token)?
+            std.sys.Stdio.eprintln("Ready for bot ID ${ready.user.id.value}. Disconnected without sending a message.")
+            0
+        } catch {
+            sanguicord.live.Error.GatewayClosed { code: 4014 } => {
+                std.sys.Stdio.eprintln("Discord denied an intent (4014). Enable Message Content Intent in the Developer Portal.")
+                1
+            },
+            e => {
+                std.sys.Stdio.eprintln("Sanguicord login failed: $e")
+                1
+            },
+        }
+    }
+}

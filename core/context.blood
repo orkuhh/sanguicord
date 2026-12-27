@@ -1,0 +1,68 @@
+namespace sanguicord
+
+/// Application-owned state is separate from cached Discord objects. It persists
+/// across reconnects and new READY events, but never leaves this process.
+pub struct State {
+    priv values: Map<str, str>,
+    priv counters: Map<str, u64>,
+}
+
+pub fn State.new() -> State { State { values: Map.new(), counters: Map.new() } }
+
+pub fn State.set<T: std.Json>(mut state: State, key: str, value: T) {
+    state.values.insert(key.clone(), std.json.encode(value))
+}
+
+pub fn State.get<T: std.Json>(state: State, key: str) -> Option<T> fails { std.json.Bad } {
+    let .Some(data) = state.values.get_view(key) else { return .None }
+    .Some(std.json.decode<T>(data)?)
+}
+
+pub fn State.increment(mut state: State, key: str) -> u64 {
+    let current = state.counters.get(key) ?? 0
+    let next = std.u64.saturating_add(current, 1)
+    state.counters.insert(key.clone(), next)
+    next
+}
+
+pub fn State.remove(mut state: State, key: str) {
+    let _ = state.values.remove(key)
+    let _ = state.counters.remove(key)
+}
+
+pub fn State.clear(mut state: State) {
+    state.values.clear()
+    state.counters.clear()
+}
+
+pub struct Context {
+    pub cache: Cache,
+    pub state: State,
+    pub self_id: Option<UserId> = .None,
+    pub shard: Option<Shard> = .None,
+    pub sequence: Option<u64> = .None,
+    pub latency_ms: Option<u64> = .None,
+    priv callbacks: Map<u64, sanguicord.rest.Callback>,
+    priv next_id: u64 = 0,
+}
+
+pub fn Client.context(client: Client) -> Context {
+    Context { cache: Cache.new(client.cache), state: State.new(), callbacks: Map.new(), shard: client.gateway.shard }
+}
+
+/// Copy public connection metrics without keeping a session ticket in application state.
+pub fn Context.sync_session(mut ctx: Context, session: sanguicord.gateway.Session) {
+    ctx.sequence = session.sequence()
+    ctx.latency_ms = session.latency_ms()
+}
+
+/// Custom transports can discard missing results on shutdown.
+pub fn Context.pending(ctx: Context) -> u64 { ctx.callbacks.len() }
+
+pub fn Context.cancel_pending(mut ctx: Context) { ctx.callbacks.clear() }
+
+/// Stateful handlers run serially on the Gateway owner, in registration
+/// order. Return work to the HTTP queues instead of blocking the socket.
+pub fn Client.on_event(mut client: Client, handler: fn(mut Context, Event) -> Action) {
+    client.stateful.push(handler)
+}

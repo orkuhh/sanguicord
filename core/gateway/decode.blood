@@ -1,0 +1,57 @@
+namespace sanguicord.gateway
+
+// Validate the full document once, then project just the fields the SDK uses.
+priv enum Packet {
+    Hello(u64),
+    HeartbeatRequest,
+    Ack,
+    Dispatch { sequence: u64, event: Option<sanguicord.Event>, ticket: Option<Ticket> },
+    Unknown,
+}
+
+pub fn snowflake(text: str) -> u64 fails { Error } {
+    if text.is_empty() || text.len() > 20 || text.byte(0) == '0' { fail .InvalidId }
+    for i in 0..text.len() {
+        let digit = text.byte(i)
+        if digit < '0' || digit > '9' { fail .InvalidId }
+    }
+    std.num.parse_u64(text) ?? fail .InvalidId
+}
+
+priv fn parse(frame: str, include_unknown: bool) -> Packet fails { Error, std.json.Bad } {
+    let check = std.json.Cursor.new(frame)
+    check.skip_value()?
+    if !check.at_end() { fail .InvalidPayload }
+    let root = std.json.Cursor.new(frame)
+    let op = root.field("op")?.as_u64()?
+    match op {
+        0 => {
+            let sequence = root.field("s")?.as_u64()?
+            let name = root.field("t")?.as_str()?
+            let data = root.field("d")?
+            let ticket: Option<Ticket> = if name == "READY" { read_ticket(data)? } else { .None }
+            let event = dispatch(name, data, sequence)?
+            if include_unknown && event is .None {
+                let json = std.text.from_utf8_slice(data.raw()?) ?? fail .InvalidPayload
+                event = .Some(.Unknown(sanguicord.UnknownEvent { name, data: json }))
+            }
+            .Dispatch { sequence, event, ticket }
+        },
+        1 => .HeartbeatRequest,
+        7 => fail .ReconnectRequested,
+        9 => {
+            if root.field("d")?.as_bool()? { fail .ResumeRequested }
+            fail .InvalidSession
+        },
+        10 => .Hello(root.field("d")?.field("heartbeat_interval")?.as_u64()?),
+        11 => .Ack,
+        _ => .Unknown,
+    }
+}
+
+priv fn decode(frame: str, include_unknown: bool) -> Packet fails { Error } {
+    try { parse(frame, include_unknown)? } catch {
+        std.json.Bad { .. } => fail .InvalidPayload,
+        _ => ?,
+    }
+}

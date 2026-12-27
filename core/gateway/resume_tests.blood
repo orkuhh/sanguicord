@@ -1,0 +1,70 @@
+namespace sanguicord.gateway
+
+priv const START: str = r#"{"op":0,"s":10,"t":"READY","d":{"session_id":"fixture","resume_gateway_url":"wss://gateway-us-east1-b.discord.gg","user":{"id":"1","username":"Lin"}}}"#
+
+test "resume replays missed events before RESUMED and keeps the last sequence" {
+    let s = Session.new(0, 100)
+    let _ = s.receive(HELLO, 0)?
+    let _ = s.receive(START, 1)?
+    assert s.is_ready() && s.ticket() is .Some(_)
+    assert (try s.receive(r#"{"op":7,"d":null}"#, 2)) is .Err(.ReconnectRequested)
+    s.reconnect(3, 250, true)
+    assert !s.is_ready() && s.sequence() == .Some(10)
+    assert s.receive(HELLO, 4)? is .Resume
+    assert s.receive(MESSAGE, 5)? is .None
+    let replay = MESSAGE.replace("\"s\":3", "\"s\":11")
+    assert s.receive(replay, 6)? is .Dispatch(.MessageCreate(_))
+    assert s.receive(replay, 7)? is .None
+    assert s.receive(r#"{"op":0,"s":12,"t":"RESUMED","d":{}}"#, 8)? is .Dispatch(.Resumed(_))
+    assert s.is_ready() && s.sequence() == .Some(12)
+    let .Heartbeat(frame) = s.receive(r#"{"op":1}"#, 9)? else { fail Error.UnexpectedPacket }
+    assert frame == r#"{"op":1,"d":12}"#
+    let _ = s.receive(r#"{"op":11}"#, 40)?
+    assert s.latency_ms() == .Some(31)
+}
+
+test "invalid sessions distinguish resume from fresh identify and terminal codes" {
+    let s = Session.new(0, 0)
+    let _ = s.receive(HELLO, 0)?
+    let _ = s.receive(START, 1)?
+    assert (try s.receive(r#"{"op":9,"d":true}"#, 2)) is .Err(.ResumeRequested)
+    assert after_error(.ResumeRequested) == .Resume
+    assert after_error(.InvalidSession) == .Identify
+    s.reconnect(5, 0, false)
+    assert s.ticket() is .None && s.sequence() is .None
+    assert s.receive(HELLO, 6)? is .Identify
+    assert s.receive(READY, 7)? is .Dispatch(.Ready(_))
+    for code in [4004u16, 4010, 4011, 4012, 4013, 4014] { assert after_close(code) == .Stop }
+    assert after_close(4007) == .Identify && after_close(4009) == .Identify
+    assert after_close(1006) == .Resume
+    assert retry_delay_ms(0, 0, false) >= 5000
+    assert retry_delay_ms(std.u64.MAX, 999, true) == 30999
+}
+
+test "unknown events are opt-in and retain validated JSON" {
+    let s = Session.new(0, 0)
+    let _ = s.receive(HELLO, 0)?
+    let _ = s.receive(READY, 1)?
+    s.include_unknown = true
+    let frame = r#"{"op":0,"t":"NEW_EVENT","s":2,"d":{"ok":true}}"#
+    let .Dispatch(.Unknown(raw)) = s.receive(frame, 2)? else { fail Error.UnexpectedPacket }
+    assert raw.name == "NEW_EVENT" && raw.data == r#"{"ok":true}"#
+}
+
+test "outbound presence and voice updates use typed opcodes and a rolling send budget" {
+    let s = Session.new(0, 0)
+    let _ = s.receive(HELLO, 0)?
+    let _ = s.receive(READY, 1)?
+    let status = sanguicord.GatewayCommand.Presence(sanguicord.Status.playing("Chess"))
+    let text = status.json()?
+    assert text.contains("\"op\":3") && text.contains("\"name\":\"Chess\"")
+    for now in 0..5 { s.reserve_command(status, now)? }
+    assert (try s.reserve_command(status, 19999)) is .Err(.SendLimit)
+    s.reserve_command(status, 20000)?
+    let leave = sanguicord.GatewayCommand.Voice {
+        guild: sanguicord.GuildId { value: 5 }, channel: .None, muted: false, deafened: true,
+    }
+    assert leave.json()?.contains("\"channel_id\":null")
+    let shard = sanguicord.Shard { index: 1, count: 2 }
+    assert shard.contains(sanguicord.GuildId { value: 4194304 })
+}

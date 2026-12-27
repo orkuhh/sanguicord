@@ -1,0 +1,32 @@
+namespace sanguicord
+
+test "resolved option objects combine partial members with users and retain exact IDs" {
+    let i = interaction(2, r#"{"type":1,"name":"inspect","options":[{"name":"who","type":6,"value":"9223372036854775808"},{"name":"thing","type":9,"value":"11"},{"name":"where","type":7,"value":"34"},{"name":"file","type":11,"value":"56"},{"name":"score","type":10,"value":1.5}],"resolved":{"users":{"9223372036854775808":{"id":"9223372036854775808","username":"Lin"}},"members":{"9223372036854775808":{"nick":"Mint","roles":["11"]}},"roles":{"11":{"id":"11","name":"Admin","permissions":"8"}},"channels":{"34":{"id":"34","name":"testing","type":0}},"attachments":{"56":{"id":"56","filename":"file.png","url":"https://example.org/file","size":50}}}}"#)?
+    let .Some(u) = i.user_option("who") else { fail std.Malformed { at: 1 } }
+    let .Some(m) = i.member_option("who") else { fail std.Malformed { at: 2 } }
+    let .Some(r) = i.role_option("thing") else { fail std.Malformed { at: 3 } }
+    let .Some(ch) = i.channel_option("where") else { fail std.Malformed { at: 4 } }
+    let .Some(file) = i.attachment_option("file") else { fail std.Malformed { at: 5 } }
+    assert u.id.value == 9223372036854775808u64 && m.user.id == u.id
+    assert m.display_name() == "Mint" && m.roles == [RoleId { value: 11 }]
+    assert r.permissions == 8 && r.guild_id == m.guild_id
+    assert ch.guild_id == i.guild_id && ch.name == .Some("testing")
+    assert file.size == 50 && file.filename == "file.png" && i.number("score") == .Some(1.5)
+    assert i.user_option("thing") is .None && i.role_option("who") is .None
+    assert i.member is .Some(_) && i.target_message() is .None
+}
+
+test "context actions, menus and missing or inconsistent partial objects are handled locally" {
+    let i = interaction(2, r#"{"name":"View","type":2,"target_id":"5","resolved":{"users":{"5":{"id":"5","username":"Ada"}},"members":{"5":{"nick":"A"}}}}"#)?
+    let .Some(user) = i.target_user() else { fail std.Malformed { at: 1 } }
+    let .Some(member) = i.target_member() else { fail std.Malformed { at: 2 } }
+    assert user.username == "Ada" && member.display_name() == "A" && i.target_message() is .None
+    let cmd = interaction(2, r#"{"name":"Quote","type":3,"target_id":"12","resolved":{"messages":{"12":{"id":"12","author":{"id":"5","username":"Ada"},"channel_id":"8","content":"Hello"}}}}"#)?
+    let .Some(quoted) = cmd.target_message() else { fail std.Malformed { at: 3 } }
+    assert quoted.content == "Hello" && quoted.guild_id == cmd.guild_id
+    let menu = interaction(3, r#"{"custom_id":"x","component_type":5,"values":["21"],"resolved":{"users":{"21":{"id":"22","username":"Wrong"}}}}"#)?
+    assert menu.resolved.user(UserId { value: 21 }) is .None
+    assert menu.resolved.attachment(AttachmentId { value: 22 }) is .None
+    let modal = interaction(5, r#"{"custom_id":"x","components":[{"component":{"type":22,"custom_id":"topics","values":["a","b"]}}]}"#)?
+    assert modal.input_values("topics") == ["a","b"] && modal.input_values("missing").is_empty()
+}

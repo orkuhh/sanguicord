@@ -1,0 +1,47 @@
+namespace sanguicord
+
+pub struct Poll {
+    priv question: str,
+    priv answers: Vec<str> = [],
+    priv hours: u64 = 24,
+    priv multiple: bool = false,
+}
+
+pub fn Poll.new(question: str) -> Poll { Poll { question: question.clone() } }
+
+pub fn Poll.answer(move poll: Poll, text: str) -> Poll {
+    poll.answers.push(text.clone())
+    poll
+}
+
+pub fn Poll.duration(move poll: Poll, hours: u64) -> Poll {
+    poll.hours = hours
+    poll
+}
+
+pub fn Poll.multiple(move poll: Poll) -> Poll {
+    poll.multiple = true
+    poll
+}
+
+pub fn Poll.json(poll: Poll) -> str fails { sanguicord.rest.BuildError } {
+    if !fits(poll.question, 300) || poll.answers.len() < 2 || poll.answers.len() > 10 ||
+        poll.hours == 0 || poll.hours > 768 { fail .InvalidPoll }
+    let question = object()
+    question.put("text", poll.question)
+    let answers: Vec<str> = []
+    for answer in poll.answers {
+        if !fits(answer, 55) { fail .InvalidPoll }
+        let media = object()
+        media.put("text", answer)
+        let item = object()
+        item.node("poll_media", media.finish())
+        answers.push(item.finish())
+    }
+    let obj = object()
+    obj.node("question", question.finish())
+    obj.array("answers", answers)
+    obj.put("duration", poll.hours)
+    obj.put("allow_multiselect", poll.multiple)
+    obj.finish()
+}

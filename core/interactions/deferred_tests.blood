@@ -1,0 +1,86 @@
+namespace sanguicord
+
+priv fn deferred_client() -> Client {
+    let c = Client.new(.{})
+    c.on_command("info") { move i =>
+        let get = sanguicord.rest.routes.get_user(i.user.id) catch { e => return .Invalid(e) }
+        i.defer_for(.Ephemeral, move get) { move reply, move result =>
+            if reply.user_id().value != 7 || reply.id().value != 19 { return .Ignore }
+            if reply.guild_id() != .Some(GuildId { value: 4 }) { return .Ignore }
+            let .Ok(response) = move result else { return reply.text("Lookup denied") }
+            let user = response.user() ?? return reply.text("Invalid response")
+            reply.edit(Message.text("Hello ${user.username}"))
+        }
+    }
+    c.on_rest { move _ => .Log("unrelated") }
+    c
+}
+
+priv fn run_ack(c: Client, mut ctx: Context) -> sanguicord.rest.Request
+    fails { sanguicord.gateway.Error, std.json.Bad, sanguicord.rest.BuildError, std.NotFound } {
+    let i = interaction(2, r#"{"type":1,"name":"info"}"#)?
+    let batch = c.dispatch_in(mut ctx, .InteractionCreate(move i)).prepare_in(mut ctx)?
+    assert batch.requests.len() == 1
+    batch.requests.pop()?
+}
+
+test "deferred interaction waits for successful ACK, then edits the original exactly once" {
+    let bot = deferred_client()
+    let ctx = bot.context()
+    let ack = run_ack(bot, mut ctx)?
+    assert ctx.pending() == 1 && ack.wants_result() && !ack.requires_auth()
+    assert ack.path == "/api/v10/interactions/19/{token}/callback"
+    assert ack.body == r#"{"type":5,"data":{"flags":64}}"#
+    let receipt = ack.complete(.Ok(sanguicord.rest.Response { status: 204 }))
+    let repeated = receipt.clone()
+    let batch = bot.dispatch_in(mut ctx, .Rest(move receipt)).prepare_in(mut ctx)?
+    assert batch.requests.len() == 1 && batch.logs.is_empty() && ctx.pending() == 1
+    let work = batch.requests.pop()?
+    assert work.requires_auth() && work.wants_result() && work.path == "/api/v10/users/7"
+    assert work.tag.is_empty() && work.context.is_empty() && work.body.is_empty()
+    assert bot.dispatch_in(mut ctx, .Rest(move repeated)) is .Ignore && ctx.pending() == 1
+    let user = sanguicord.rest.Response { status: 200, body: r#"{"id":"7","username":"Lin"}"# }
+    let edit = bot.dispatch_in(mut ctx, .Rest(work.complete(.Ok(move user)))).prepare_in(mut ctx)?
+    assert ctx.pending() == 0 && edit.requests.len() == 1
+    let req = edit.requests[0]
+    assert req.path == "/api/v10/webhooks/123/{token}/messages/@original"
+    assert req.method is .Patch && !req.wants_result() && !req.requires_auth()
+    assert req.body.contains("Hello Lin") && !req.body.contains("fake.opaque")
+}
+
+test "a rejected deferred acknowledgement cancels the lookup and a denied lookup is handled" {
+    let bot = deferred_client()
+    let ctx = bot.context()
+    let ack = run_ack(bot, mut ctx)?
+    let failed = ack.complete(.Err(.Rejected { status: 404, code: .Some(10062) }))
+    let batch = bot.dispatch_in(mut ctx, .Rest(move failed)).prepare_in(mut ctx)?
+    assert batch.requests.is_empty() && ctx.pending() == 0 && batch.logs.len() == 1
+    assert !batch.logs[0].contains("fake.opaque")
+    let next = run_ack(bot, mut ctx)?
+    let ok = next.complete(.Ok(sanguicord.rest.Response { status: 204 }))
+    let lookup = bot.dispatch_in(mut ctx, .Rest(move ok)).prepare_in(mut ctx)?
+    let denied = lookup.requests.pop()?.complete(.Err(.Rejected { status: 403, code: .Some(50013) }))
+    let edited = bot.dispatch_in(mut ctx, .Rest(move denied)).prepare_in(mut ctx)?
+    assert edited.requests[0].body.contains("Lookup denied") && ctx.pending() == 0
+}
+
+test "inline HTTP continuations are isolated, validate whole batches and tolerate out-of-order results" {
+    let c = Client.new(.{})
+    let ctx = c.context()
+    let get = sanguicord.rest.routes.get_my_user()?
+    let a = get.clone().then { move _ => .Log("a") }
+    let b = get.clone().then { move _ => .Log("b") }
+    assert (try a.clone().prepare()) is .Err(.ContextRequired)
+    let invalid = Action.Batch([a.clone(), .Invalid(.InvalidId)])
+    assert (try invalid.prepare_in(mut ctx)) is .Err(.InvalidId) && ctx.pending() == 0
+    let tagged = get.track("other", "").then { move _ => .Ignore }
+    assert tagged is .Invalid(.Duplicate)
+    let batch = Action.Batch([move a, move b]).prepare_in(mut ctx)?
+    assert ctx.pending() == 2 && batch.requests.len() == 2
+    let second = batch.requests.pop()?.complete(.Ok(sanguicord.rest.Response { status: 200 }))
+    let out = c.dispatch_in(mut ctx, .Rest(move second)).prepare_in(mut ctx)?
+    assert out.logs == ["b"] && ctx.pending() == 1
+    ctx.cancel_pending()
+    let stale = batch.requests.pop()?.complete(.Ok(sanguicord.rest.Response { status: 200 }))
+    assert c.dispatch_in(mut ctx, .Rest(move stale)) is .Ignore && ctx.pending() == 0
+}

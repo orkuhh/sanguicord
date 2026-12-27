@@ -1,0 +1,129 @@
+namespace sanguicord
+
+priv fn read_options(mut i: Interaction, data: std.json.Cursor, depth: u64)
+    fails { sanguicord.gateway.Error, std.json.Bad } {
+    let .Some(options) = data.opt_field("options")? else { return }
+    if depth > 2 { fail .InvalidPayload }
+    while options.next_elem()? is .Some(arg) {
+        let kind = arg.field("type")?.as_u64()?
+        let name = arg.field("name")?.as_str()?
+        if kind == 1 || kind == 2 {
+            i.subcommands.push(move name)
+            read_options(mut i, arg, depth + 1)?
+            continue
+        }
+        let v = arg.field("value")?
+        let focused = arg.bool_or("focused", false)?
+        // During autocomplete, even an integer or number can be a partial string.
+        let value: OptionValue = if focused && (try v.as_str()) is .Ok(_) {
+            .Text(v.as_str()?)
+        } else {
+            match kind {
+                3 => .Text(v.as_str()?),
+                4 => .Integer(v.as_i64()?),
+                5 => .Boolean(v.as_bool()?),
+                6 => .User(UserId { value: sanguicord.gateway.snowflake(v.as_str()?)? }),
+                7 => .Channel(ChannelId { value: sanguicord.gateway.snowflake(v.as_str()?)? }),
+                8 => .Role(RoleId { value: sanguicord.gateway.snowflake(v.as_str()?)? }),
+                9 => .Mentionable(sanguicord.gateway.snowflake(v.as_str()?)?),
+                10 => .Number(v.as_f64()?),
+                11 => .Attachment(AttachmentId { value: sanguicord.gateway.snowflake(v.as_str()?)? }),
+                _ => continue,
+            }
+        }
+        i.arguments.push(Argument { name, value, focused })
+    }
+}
+
+priv fn read_modal_input(mut i: Interaction, input: std.json.Cursor)
+    fails { std.json.Bad } {
+    let .Some(name) = input.opt_str("custom_id")? else { return }
+    if input.opt_field("value")? is .Some(v) {
+        let value: OptionValue = if (try v.as_bool()) is .Ok(b) {
+            .Boolean(b)
+        } else if (try v.as_i64()) is .Ok(n) {
+            .Integer(n)
+        } else {
+            let .Some(s) = input.opt_str("value")? else { return }
+            .Text(move s)
+        }
+        i.arguments.push(Argument { name, value, focused: false })
+    } else if input.opt_field("values")? is .Some(values) {
+        let list = values.decode<Vec<str>>()?
+        for v in list {
+            i.arguments.push(Argument { name: name.clone(), value: .Text(v.clone()), focused: false })
+        }
+    }
+}
+
+priv fn read_modal(mut i: Interaction, data: std.json.Cursor)
+    fails { std.json.Bad } {
+    let rows = data.field("components")?
+    while rows.next_elem()? is .Some(row) {
+        if row.opt_field("component")? is .Some(input) {
+            read_modal_input(mut i, input)?
+        } else if row.opt_field("components")? is .Some(inputs) {
+            let items = inputs
+            while items.next_elem()? is .Some(input) { read_modal_input(mut i, input)? }
+        }
+    }
+}
+
+pub fn Interaction.decode(d: std.json.Cursor) -> Interaction
+    fails { sanguicord.gateway.Error, std.json.Bad } {
+    let data = d.field("data")?
+    let kind: InteractionKind = match d.field("type")?.as_u64()? {
+        2 => .Command,
+        3 => match data.field("component_type")?.as_u64()? {
+            2 => .Button,
+            26 => .MenuAction,
+            3 | 5 | 6 | 7 | 8 => .Select,
+            _ => .Other,
+        },
+        4 => .Autocomplete,
+        5 => .Modal,
+        _ => .Other,
+    }
+    let member = d.opt_field("member")?
+    let user = if member is .Some(m) {
+        sanguicord.gateway.user(m.field("user")?)?
+    } else { sanguicord.gateway.user(d.field("user")?)? }
+    let permissions = if member is .Some(m) {
+        std.num.parse_u64(m.str_or("permissions", "0")?) ?? fail .InvalidPayload
+    } else { 0 }
+    let is_command = kind is .Command | .Autocomplete
+    let token = d.field("token")?.as_str()?
+    if !sanguicord.rest.valid_secret(token) { fail .InvalidPayload }
+    let guild_id = sanguicord.gateway.optional_guild(d, "guild_id")?
+    let invoker: Option<Member> = .None
+    if guild_id is .Some(guild) && member is .Some(fields) {
+        invoker = .Some(sanguicord.gateway.member_for(fields, guild, user.clone())?)
+    }
+    let interaction = Interaction {
+        id: InteractionId { value: sanguicord.gateway.id_at(d, "id")? },
+        application_id: ApplicationId { value: sanguicord.gateway.id_at(d, "application_id")? },
+        guild_id,
+        member: invoker,
+        locale: d.opt_str("locale")?,
+        guild_locale: d.opt_str("guild_locale")?,
+        app_permissions: std.num.parse_u64(d.str_or("app_permissions", "0")?) ?? fail .InvalidPayload,
+        resolved: read_resolved(data, guild_id)?,
+        channel_id: sanguicord.gateway.optional_channel(d, "channel_id")?,
+        user, token, permissions, kind,
+        name: if is_command { data.field("name")?.as_str()? } else { data.str_or("custom_id", "")? },
+        command_type: data.u64_or("type", 0)?,
+        command_id: sanguicord.gateway.optional_command(data, "id")?,
+        target_id: if data.opt_str("target_id")? is .Some(s) {
+            .Some(sanguicord.gateway.snowflake(s)?)
+        } else { .None },
+        message_id: if d.opt_field("message")? is .Some(msg) {
+            sanguicord.gateway.optional_message(msg, "id")?
+        } else { .None },
+        subcommands: [],
+        arguments: [],
+        values: if data.opt_field("values")? is .Some(items) { items.decode<Vec<str>>()? } else { [] },
+    }
+    if is_command { read_options(mut interaction, data, 0)? }
+    if kind is .Modal { read_modal(mut interaction, data)? }
+    interaction
+}

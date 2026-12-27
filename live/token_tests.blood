@@ -1,0 +1,49 @@
+namespace sanguicord.live
+
+priv fn read_and_clear() needs { std.sys.Env } fails { TokenError } {
+    let token = Token.from_env()?
+    token.clear()
+}
+
+test "missing, prefixed, or unsafe DISCORD_TOKEN is rejected before use" {
+    provide { std.sys.Env.Test } {
+        assert (try read_and_clear()) is .Err(.MissingToken)
+        for value in ["", " ", "Bot example", "embedded space", "bad\r\nheader", "abc\t", "non-ascii-é"] {
+            std.sys.Env.Test.set("DISCORD_TOKEN", value)
+            assert (try read_and_clear()) is .Err(.InvalidToken)
+        }
+    }
+}
+
+test "Identify uses the raw token, configured intents, and Sanguicord properties" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("DISCORD_TOKEN", "dummy.offline_only-example")
+        let token = Token.from_env()?
+        defer token.clear()
+        let frame = identify(token, .{ guilds: true, guild_messages: true, message_content: true }, .{})?
+        defer std.text.zeroize(mut frame)
+        let root = std.json.Cursor.new(frame)
+        assert root.field("op")?.as_u64()? == 2
+        let data = root.field("d")?
+        assert data.field("token")?.as_str()? == "dummy.offline_only-example"
+        assert data.field("intents")?.as_u64()? == 33281
+        let props = data.field("properties")?
+        assert props.field("browser")?.as_str()? == "Sanguicord"
+        assert props.field("device")?.as_str()? == "Sanguicord"
+        assert !props.field("os")?.as_str()?.is_empty()
+    }
+}
+
+test "an application can move in a token from a secret provider without using the environment" {
+    let token = Token.take("example.fake")?
+    defer token.clear()
+    assert token.raw == "example.fake"
+    let read = try Token.take("bad token")
+    match move read {
+        .Ok(t) => {
+            t.clear()
+            fail std.Malformed { at: 0 }
+        },
+        .Err(e) => assert e == .InvalidToken,
+    }
+}

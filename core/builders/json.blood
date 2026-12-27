@@ -1,0 +1,66 @@
+namespace sanguicord.internal
+
+// Only internal builders can splice completed JSON nodes. Every public value
+// (including a custom ID, name or URL) passes through Blood's JSON encoder.
+pub struct Object { priv text: str = "{" }
+
+pub fn Object.new() -> Object { Object {} }
+
+pub fn Object.node(mut obj: Object, key: str, encoded: str) {
+    if obj.text.len() > 1 { obj.text.push(",") }
+    obj.text.push(std.json.encode(key))
+    obj.text.push(":")
+    obj.text.push(encoded)
+}
+
+pub fn Object.put<T: std.Json>(mut obj: Object, key: str, value: T) {
+    obj.node(key, std.json.encode(value))
+}
+
+pub fn Object.array(mut obj: Object, key: str, items: Vec<str>) {
+    obj.node(key, json_array(items))
+}
+
+pub fn Object.finish(move obj: Object) -> str {
+    obj.text.push("}")
+    obj.text
+}
+
+pub fn json_array(items: Vec<str>) -> str {
+    let list = std.text.join(items, ",")
+    "[$list]"
+}
+
+namespace sanguicord
+
+priv fn object() -> sanguicord.internal.Object { sanguicord.internal.Object.new() }
+
+priv fn json_array(items: Vec<str>) -> str { sanguicord.internal.json_array(items) }
+
+priv fn units(value: str) -> u64 {
+    let n: u64 = 0
+    for ch in value.chars() { n += if ch > 0xffff { 2 } else { 1 } }
+    n
+}
+
+priv fn fits(value: str, max: u64) -> bool {
+    !value.trim().is_empty() && units(value) <= max
+}
+
+priv fn web_url(url: str) -> bool {
+    if url.len() > 2048 || !(url.starts_with("https://") || url.starts_with("http://")) {
+        return false
+    }
+    let start: u64 = if url.starts_with("https://") { 8 } else { 7 }
+    if url.len() <= start || url.byte(start) == '/' || url.byte(start) == '?' || url.byte(start) == '#' {
+        return false
+    }
+    for i in 0..url.len() {
+        if url.byte(i) <= 32 || url.byte(i) == 127 { return false }
+    }
+    true
+}
+
+priv fn check_id(n: u64) fails { sanguicord.rest.BuildError } {
+    if n == 0 { fail .InvalidId }
+}

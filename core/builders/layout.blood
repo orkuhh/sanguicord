@@ -1,0 +1,188 @@
+namespace sanguicord
+
+/// Components V2, opt-in per message. Containers have a single level and
+/// share the 40-component budget and custom ID space with the whole message.
+pub struct Media {
+    pub url: str,
+    pub description: str = "",
+    pub spoiler: bool = false,
+}
+
+@derive(Copy, Eq)
+pub enum Spacing { Small, Large }
+
+pub enum Accessory { Button(Button), Thumbnail(Media) }
+
+priv enum Block {
+    Text(str),
+    Section { text: Vec<str>, accessory: Accessory },
+    Separator { divider: bool, large: bool },
+    Gallery(Vec<Media>),
+    File { name: str, spoiler: bool },
+    Controls(Row),
+    Actions(Vec<RowItem>),
+    Collapsible(Vec<Panel>),
+    Container { accent: Option<u64>, spoiler: bool, children: Vec<Block> },
+}
+
+pub struct Layout { priv blocks: Vec<Block> = [] }
+
+pub fn Layout.new() -> Layout { Layout {} }
+
+pub fn Layout.text(move layout: Layout, text: str) -> Layout {
+    layout.blocks.push(.Text(text.clone()))
+    layout
+}
+
+pub fn Layout.section(move layout: Layout, move text: Vec<str>, move accessory: Accessory) -> Layout {
+    layout.blocks.push(.Section { text, accessory })
+    layout
+}
+
+pub fn Layout.separator(move layout: Layout, divider: bool, spacing: Spacing) -> Layout {
+    layout.blocks.push(.Separator { divider, large: spacing is .Large })
+    layout
+}
+
+pub fn Layout.gallery(move layout: Layout, move items: Vec<Media>) -> Layout {
+    layout.blocks.push(.Gallery(move items))
+    layout
+}
+
+pub fn Layout.file(move layout: Layout, filename: str, spoiler: bool) -> Layout {
+    layout.blocks.push(.File { name: filename.clone(), spoiler })
+    layout
+}
+
+pub fn Layout.buttons(move layout: Layout, move buttons: Vec<Button>) -> Layout {
+    layout.blocks.push(.Controls(.Buttons(move buttons)))
+    layout
+}
+
+pub fn Layout.select(move layout: Layout, move menu: SelectMenu) -> Layout {
+    layout.blocks.push(.Controls(.Select(move menu)))
+    layout
+}
+
+pub fn Layout.container(move layout: Layout, move children: Layout, accent: Option<u64>, spoiler: bool)
+    -> Layout {
+    layout.blocks.push(.Container { accent, spoiler, children: children.blocks })
+    layout
+}
+
+priv struct ComponentBudget { count: u64 = 0, ids: Set<str> }
+
+priv fn spend(mut budget: ComponentBudget, count: u64) fails { sanguicord.rest.BuildError } {
+    if count > 40 - budget.count { fail .InvalidComponent }
+    budget.count += count
+}
+
+priv fn text_display(text: str) -> str fails { sanguicord.rest.BuildError } {
+    if !fits(text, 4000) { fail .InvalidComponent }
+    let obj = object()
+    obj.put("type", 10u64)
+    obj.put("content", text)
+    obj.finish()
+}
+
+priv fn media_json(media: Media, thumbnail: bool) -> str fails { sanguicord.rest.BuildError } {
+    embed_url(media.url, true)?
+    if units(media.description) > 1024 { fail .TooLong }
+    let obj = object()
+    if thumbnail { obj.put("type", 11u64) }
+    let item = object()
+    item.put("url", media.url)
+    obj.node("media", item.finish())
+    if !media.description.is_empty() { obj.put("description", media.description) }
+    if media.spoiler { obj.put("spoiler", true) }
+    obj.finish()
+}
+
+priv fn block_json(block: Block, mut budget: ComponentBudget, nested: bool)
+    -> str fails { sanguicord.rest.BuildError } {
+    spend(mut budget, 1)?
+    let obj = object()
+    match block {
+        .Text(text) => return text_display(text)?,
+        .Controls(row) => {
+            let count = match row { .Buttons(buttons) => buttons.len(), .Select(_) => 1u64 }
+            spend(mut budget, count)?
+            return row_json(row, mut budget.ids)?
+        },
+        .Actions(items) => return actions_json(items, mut budget)?,
+        .Collapsible(items) => {
+            if nested || items.is_empty() || items.len() > 10 { fail .InvalidComponent }
+            obj.put("type", 24u64)
+            let panels: Vec<str> = []
+            for item in items {
+                if !fits(item.label, 100) || units(item.description) > 100 ||
+                    item.children.blocks.is_empty() { fail .InvalidComponent }
+                let panel = object()
+                panel.put("label", item.label)
+                if !item.description.is_empty() { panel.put("description", item.description) }
+                if item.expanded { panel.put("expanded", true) }
+                let children: Vec<str> = []
+                for child in item.children.blocks {
+                    children.push(block_json(child, mut budget, true)?)
+                }
+                panel.array("components", children)
+                panels.push(panel.finish())
+            }
+            obj.array("items", panels)
+        },
+        .Section { text, accessory } => {
+            if text.is_empty() || text.len() > 3 { fail .InvalidComponent }
+            spend(mut budget, text.len() + 1)?
+            let parts: Vec<str> = []
+            for line in text { parts.push(text_display(line)?) }
+            obj.put("type", 9u64)
+            obj.array("components", parts)
+            let side = match accessory {
+                .Button(button) => button_json(button, mut budget.ids)?,
+                .Thumbnail(media) => media_json(media, true)?,
+            }
+            obj.node("accessory", side)
+        },
+        .Separator { divider, large } => {
+            obj.put("type", 14u64)
+            obj.put("divider", divider)
+            obj.put("spacing", if large { 2u64 } else { 1u64 })
+        },
+        .Gallery(items) => {
+            if items.is_empty() || items.len() > 10 { fail .InvalidComponent }
+            let media: Vec<str> = []
+            for item in items { media.push(media_json(item, false)?) }
+            obj.put("type", 12u64)
+            obj.array("items", media)
+        },
+        .File { name, spoiler } => {
+            if !fits(name, 255) || name.contains("/") || name.contains("\\") { fail .InvalidAttachment }
+            let file = object()
+            file.put("url", "attachment://$name")
+            obj.put("type", 13u64)
+            obj.node("file", file.finish())
+            obj.put("spoiler", spoiler)
+        },
+        .Container { accent, spoiler, children } => {
+            if nested || children.is_empty() { fail .InvalidComponent }
+            obj.put("type", 17u64)
+            if accent is .Some(color) {
+                if color > 0xffffff { fail .InvalidComponent }
+                obj.put("accent_color", color)
+            }
+            obj.put("spoiler", spoiler)
+            let items: Vec<str> = []
+            for child in children { items.push(block_json(child, mut budget, true)?) }
+            obj.array("components", items)
+        },
+    }
+    obj.finish()
+}
+
+pub fn Layout.json(layout: Layout) -> str fails { sanguicord.rest.BuildError } {
+    if layout.blocks.is_empty() { fail .Empty }
+    let budget = ComponentBudget { ids: Set.new() }
+    let list: Vec<str> = []
+    for block in layout.blocks { list.push(block_json(block, mut budget, false)?) }
+    json_array(list)
+}

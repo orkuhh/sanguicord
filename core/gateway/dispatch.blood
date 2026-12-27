@@ -1,0 +1,207 @@
+namespace sanguicord.gateway
+
+priv fn bulk(d: std.json.Cursor) -> sanguicord.MessageDeleteBulk fails { Error, std.json.Bad } {
+    let ids: Vec<sanguicord.MessageId> = []
+    let items = d.field("ids")?
+    while items.next_elem()? is .Some(item) {
+        ids.push(sanguicord.MessageId { value: snowflake(item.as_str()?)? })
+    }
+    sanguicord.MessageDeleteBulk {
+        ids,
+        guild_id: optional_guild(d, "guild_id")?,
+        channel_id: sanguicord.ChannelId { value: id_at(d, "channel_id")? },
+    }
+}
+
+priv fn reaction(d: std.json.Cursor) -> sanguicord.Reaction fails { Error, std.json.Bad } {
+    sanguicord.Reaction {
+        guild_id: optional_guild(d, "guild_id")?,
+        channel_id: sanguicord.ChannelId { value: id_at(d, "channel_id")? },
+        user_id: sanguicord.UserId { value: id_at(d, "user_id")? },
+        message_id: sanguicord.MessageId { value: id_at(d, "message_id")? },
+        emoji: emoji(d.field("emoji")?)?,
+        burst: d.bool_or("burst", false)?,
+    }
+}
+
+priv fn cleared(d: std.json.Cursor) -> sanguicord.ReactionsCleared fails { Error, std.json.Bad } {
+    sanguicord.ReactionsCleared {
+        guild_id: optional_guild(d, "guild_id")?,
+        channel_id: sanguicord.ChannelId { value: id_at(d, "channel_id")? },
+        message_id: sanguicord.MessageId { value: id_at(d, "message_id")? },
+        emoji: if d.opt_field("emoji")? is .Some(e) { .Some(emoji(e)?) } else { .None },
+    }
+}
+
+priv fn vote(d: std.json.Cursor) -> sanguicord.PollVote fails { Error, std.json.Bad } {
+    sanguicord.PollVote {
+        guild_id: optional_guild(d, "guild_id")?,
+        channel_id: sanguicord.ChannelId { value: id_at(d, "channel_id")? },
+        user_id: sanguicord.UserId { value: id_at(d, "user_id")? },
+        message_id: sanguicord.MessageId { value: id_at(d, "message_id")? },
+        answer_id: d.field("answer_id")?.as_u64()?,
+    }
+}
+
+priv fn guild_user(d: std.json.Cursor) -> sanguicord.GuildUser fails { Error, std.json.Bad } {
+    sanguicord.GuildUser {
+        guild_id: sanguicord.GuildId { value: id_at(d, "guild_id")? },
+        user: user(d.field("user")?)?,
+    }
+}
+
+priv fn chunk(d: std.json.Cursor) -> sanguicord.MembersChunk fails { Error, std.json.Bad } {
+    let guild_id = sanguicord.GuildId { value: id_at(d, "guild_id")? }
+    sanguicord.MembersChunk {
+        guild_id,
+        members: members(d, guild_id)?,
+        presences: guild_presences(d, guild_id)?,
+        nonce: d.opt_str("nonce")?,
+        index: d.field("chunk_index")?.as_u64()?,
+        count: d.field("chunk_count")?.as_u64()?,
+    }
+}
+
+priv fn presence(d: std.json.Cursor) -> sanguicord.Presence fails { Error, std.json.Bad } {
+    let activities: Vec<str> = []
+    if d.opt_field("activities")? is .Some(list) {
+        let items = list
+        while items.next_elem()? is .Some(a) { activities.push(a.field("name")?.as_str()?) }
+    }
+    sanguicord.Presence {
+        user_id: sanguicord.UserId { value: id_at(d.field("user")?, "id")? },
+        guild_id: optional_guild(d, "guild_id")?,
+        status: d.field("status")?.as_str()?,
+        activities,
+    }
+}
+
+priv fn voice(d: std.json.Cursor) -> sanguicord.VoiceState fails { Error, std.json.Bad } {
+    sanguicord.VoiceState {
+        guild_id: optional_guild(d, "guild_id")?,
+        channel_id: optional_channel(d, "channel_id")?,
+        user_id: sanguicord.UserId { value: id_at(d, "user_id")? },
+        mute: d.bool_or("mute", false)?,
+        deaf: d.bool_or("deaf", false)?,
+        self_mute: d.bool_or("self_mute", false)?,
+        self_deaf: d.bool_or("self_deaf", false)?,
+    }
+}
+
+priv fn invite(d: std.json.Cursor) -> sanguicord.Invite fails { Error, std.json.Bad } {
+    sanguicord.Invite {
+        guild_id: optional_guild(d, "guild_id")?,
+        channel_id: sanguicord.ChannelId { value: id_at(d, "channel_id")? },
+        code: d.field("code")?.as_str()?,
+        inviter: optional_user_data(d, "inviter")?,
+    }
+}
+
+priv fn dispatch(name: str, d: std.json.Cursor, sequence: u64) -> Option<sanguicord.Event>
+    fails { Error, std.json.Bad } {
+    let event: sanguicord.Event = match name {
+        "READY" => .Ready(ready(d)?),
+        "RESUMED" => .Resumed(sanguicord.Resumed { sequence }),
+        "MESSAGE_CREATE" => .MessageCreate(message(d)?),
+        "MESSAGE_UPDATE" => .MessageUpdate(edit(d)?),
+        "MESSAGE_DELETE" => .MessageDelete(sanguicord.MessageDelete {
+            id: sanguicord.MessageId { value: id_at(d, "id")? },
+            guild_id: optional_guild(d, "guild_id")?,
+            channel_id: sanguicord.ChannelId { value: id_at(d, "channel_id")? },
+        }),
+        "MESSAGE_DELETE_BULK" => .MessageDeleteBulk(bulk(d)?),
+        "MESSAGE_REACTION_ADD" => .MessageReactionAdd(reaction(d)?),
+        "MESSAGE_REACTION_REMOVE" => .MessageReactionRemove(reaction(d)?),
+        "MESSAGE_REACTION_REMOVE_ALL" => .MessageReactionRemoveAll(cleared(d)?),
+        "MESSAGE_REACTION_REMOVE_EMOJI" => .MessageReactionRemoveEmoji(cleared(d)?),
+        "MESSAGE_POLL_VOTE_ADD" => .MessagePollVoteAdd(vote(d)?),
+        "MESSAGE_POLL_VOTE_REMOVE" => .MessagePollVoteRemove(vote(d)?),
+        "TYPING_START" => .TypingStart(sanguicord.Typing {
+            guild_id: optional_guild(d, "guild_id")?,
+            channel_id: sanguicord.ChannelId { value: id_at(d, "channel_id")? },
+            user_id: sanguicord.UserId { value: id_at(d, "user_id")? },
+            timestamp: d.field("timestamp")?.as_u64()?,
+        }),
+        "CHANNEL_CREATE" => .ChannelCreate(channel(d, .None)?),
+        "CHANNEL_UPDATE" => .ChannelUpdate(channel(d, .None)?),
+        "CHANNEL_DELETE" => .ChannelDelete(channel(d, .None)?),
+        "CHANNEL_PINS_UPDATE" => .ChannelPinsUpdate(sanguicord.Pins {
+            guild_id: optional_guild(d, "guild_id")?,
+            channel_id: sanguicord.ChannelId { value: id_at(d, "channel_id")? },
+            last_pin_timestamp: d.opt_str("last_pin_timestamp")?,
+        }),
+        "THREAD_CREATE" => .ThreadCreate(channel(d, .None)?),
+        "THREAD_UPDATE" => .ThreadUpdate(channel(d, .None)?),
+        "THREAD_DELETE" => .ThreadDelete(channel(d, .None)?),
+        "GUILD_CREATE" => .GuildCreate(guild(d)?),
+        "GUILD_UPDATE" => .GuildUpdate(guild(d)?),
+        "GUILD_DELETE" => .GuildDelete(sanguicord.GuildDelete {
+            id: sanguicord.GuildId { value: id_at(d, "id")? },
+            unavailable: d.bool_or("unavailable", false)?,
+        }),
+        "GUILD_MEMBER_ADD" => .GuildMemberAdd(member(d, sanguicord.GuildId { value: id_at(d, "guild_id")? })?),
+        "GUILD_MEMBER_UPDATE" => .GuildMemberUpdate(member(d, sanguicord.GuildId { value: id_at(d, "guild_id")? })?),
+        "GUILD_MEMBER_REMOVE" => .GuildMemberRemove(guild_user(d)?),
+        "GUILD_MEMBERS_CHUNK" => .GuildMembersChunk(chunk(d)?),
+        "GUILD_ROLE_CREATE" => .GuildRoleCreate(role(d.field("role")?, sanguicord.GuildId { value: id_at(d, "guild_id")? })?),
+        "GUILD_ROLE_UPDATE" => .GuildRoleUpdate(role(d.field("role")?, sanguicord.GuildId { value: id_at(d, "guild_id")? })?),
+        "GUILD_ROLE_DELETE" => .GuildRoleDelete(sanguicord.RoleDelete {
+            guild_id: sanguicord.GuildId { value: id_at(d, "guild_id")? },
+            role_id: sanguicord.RoleId { value: id_at(d, "role_id")? },
+        }),
+        "GUILD_BAN_ADD" => .GuildBanAdd(guild_user(d)?),
+        "GUILD_BAN_REMOVE" => .GuildBanRemove(guild_user(d)?),
+        "USER_UPDATE" => .UserUpdate(user(d)?),
+        "PRESENCE_UPDATE" => .PresenceUpdate(presence(d)?),
+        "VOICE_STATE_UPDATE" => .VoiceStateUpdate(voice(d)?),
+        "INVITE_CREATE" => .InviteCreate(invite(d)?),
+        "INVITE_DELETE" => .InviteDelete(invite(d)?),
+        "WEBHOOKS_UPDATE" => .WebhooksUpdate(sanguicord.WebhooksUpdate {
+            guild_id: sanguicord.GuildId { value: id_at(d, "guild_id")? },
+            channel_id: sanguicord.ChannelId { value: id_at(d, "channel_id")? },
+        }),
+        "INTERACTION_CREATE" => .InteractionCreate(sanguicord.Interaction.decode(d)?),
+        "APPLICATION_COMMAND_PERMISSIONS_UPDATE" => .ApplicationCommandPermissionsUpdate(read_command_permissions_event(d)?),
+        "AUTO_MODERATION_RULE_CREATE" => .AutoModerationRuleCreate(read_auto_rule_event(d)?),
+        "AUTO_MODERATION_RULE_UPDATE" => .AutoModerationRuleUpdate(read_auto_rule_event(d)?),
+        "AUTO_MODERATION_RULE_DELETE" => .AutoModerationRuleDelete(read_auto_rule_event(d)?),
+        "AUTO_MODERATION_ACTION_EXECUTION" => .AutoModerationActionExecution(read_auto_action_event(d)?),
+        "CHANNEL_INFO" => .ChannelInfo(read_channel_info_event(d)?),
+        "VOICE_CHANNEL_STATUS_UPDATE" => .VoiceChannelStatusUpdate(read_voice_channel_status_event(d)?),
+        "VOICE_CHANNEL_START_TIME_UPDATE" => .VoiceChannelStartTimeUpdate(read_voice_channel_status_event(d)?),
+        "THREAD_LIST_SYNC" => .ThreadListSync(read_thread_sync_event(d)?),
+        "THREAD_MEMBER_UPDATE" => .ThreadMemberUpdate(read_thread_member_event(d)?),
+        "THREAD_MEMBERS_UPDATE" => .ThreadMembersUpdate(read_thread_members_event(d)?),
+        "ENTITLEMENT_CREATE" => .EntitlementCreate(read_entitlement_event(d)?),
+        "ENTITLEMENT_UPDATE" => .EntitlementUpdate(read_entitlement_event(d)?),
+        "ENTITLEMENT_DELETE" => .EntitlementDelete(read_entitlement_event(d)?),
+        "GUILD_AUDIT_LOG_ENTRY_CREATE" => .GuildAuditLogEntryCreate(read_audit_entry_event(d)?),
+        "GUILD_EMOJIS_UPDATE" => .GuildEmojisUpdate(read_guild_emojis_event(d)?),
+        "GUILD_STICKERS_UPDATE" => .GuildStickersUpdate(read_guild_stickers_event(d)?),
+        "GUILD_INTEGRATIONS_UPDATE" => .GuildIntegrationsUpdate(read_guild_integrations_event(d)?),
+        "GUILD_SCHEDULED_EVENT_CREATE" => .GuildScheduledEventCreate(read_scheduled_event_event(d)?),
+        "GUILD_SCHEDULED_EVENT_UPDATE" => .GuildScheduledEventUpdate(read_scheduled_event_event(d)?),
+        "GUILD_SCHEDULED_EVENT_DELETE" => .GuildScheduledEventDelete(read_scheduled_event_event(d)?),
+        "GUILD_SCHEDULED_EVENT_USER_ADD" => .GuildScheduledEventUserAdd(read_scheduled_event_user_event(d)?),
+        "GUILD_SCHEDULED_EVENT_USER_REMOVE" => .GuildScheduledEventUserRemove(read_scheduled_event_user_event(d)?),
+        "GUILD_SOUNDBOARD_SOUND_CREATE" => .GuildSoundboardSoundCreate(read_sound_event(d)?),
+        "GUILD_SOUNDBOARD_SOUND_UPDATE" => .GuildSoundboardSoundUpdate(read_sound_event(d)?),
+        "GUILD_SOUNDBOARD_SOUND_DELETE" => .GuildSoundboardSoundDelete(read_sound_delete_event(d)?),
+        "GUILD_SOUNDBOARD_SOUNDS_UPDATE" => .GuildSoundboardSoundsUpdate(read_sounds_event(d)?),
+        "SOUNDBOARD_SOUNDS" => .SoundboardSounds(read_sounds_event(d)?),
+        "INTEGRATION_CREATE" => .IntegrationCreate(read_integration_event(d)?),
+        "INTEGRATION_UPDATE" => .IntegrationUpdate(read_integration_event(d)?),
+        "INTEGRATION_DELETE" => .IntegrationDelete(read_integration_event(d)?),
+        "VOICE_CHANNEL_EFFECT_SEND" => .VoiceChannelEffectSend(read_voice_effect_event(d)?),
+        "VOICE_SERVER_UPDATE" => .VoiceServerUpdate(read_voice_server_event(d)?),
+        "STAGE_INSTANCE_CREATE" => .StageInstanceCreate(read_stage_event(d)?),
+        "STAGE_INSTANCE_UPDATE" => .StageInstanceUpdate(read_stage_event(d)?),
+        "STAGE_INSTANCE_DELETE" => .StageInstanceDelete(read_stage_event(d)?),
+        "SUBSCRIPTION_CREATE" => .SubscriptionCreate(read_subscription_event(d)?),
+        "SUBSCRIPTION_UPDATE" => .SubscriptionUpdate(read_subscription_event(d)?),
+        "SUBSCRIPTION_DELETE" => .SubscriptionDelete(read_subscription_event(d)?),
+        "RATE_LIMITED" => .RateLimited(read_rate_limited_event(d)?),
+        _ => return .None,
+    }
+    .Some(move event)
+}

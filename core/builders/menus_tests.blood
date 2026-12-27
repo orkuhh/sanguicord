@@ -1,0 +1,48 @@
+namespace sanguicord
+
+test "collapsible panels contain mixed control rows and menu actions route separately" {
+    let group = MenuGroup { label: "More", items: [
+        MenuAction.new("info", "Details").description("Read more"),
+        MenuAction.danger("close", "Close").disabled(),
+        MenuAction.link("https://example.org", "Visit"),
+    ] }
+    let body = Layout.new().text("Ticket").actions([
+        .Button(Button.primary("open", "Open")),
+        .Overflow([move group]),
+    ])
+    let panel = Panel { label: "Controls", children: move body, expanded: true }
+    let json = Layout.new().collapsible([move panel]).json()?
+    let root = std.json.Cursor.new(json).index(0)?
+    assert root.field("type")?.as_u64()? == 24
+    let row = root.field("items")?.index(0)?.field("components")?.index(1)?
+    let menu = row.field("components")?.index(1)?
+    assert menu.field("type")?.as_u64()? == 25
+    let items = menu.field("groups")?.index(0)?.field("components")?
+    assert items.index(0)?.field("type")?.as_u64()? == 26
+    assert items.index(1)?.field("style")?.as_u64()? == 2
+    assert items.index(2)?.get_field("custom_id")? is .None
+    let i = interaction(3, r#"{"component_type":26,"custom_id":"info"}"#)?
+    let bot = Client.new(.{})
+    bot.on_button("info") { move _ => .Log("wrong control") }
+    bot.on_menu_action("info") { move event => event.update(Message.text("Selected")) }
+    let result = bot.dispatch(.InteractionCreate(move i)).prepare()?
+    assert result.logs.is_empty() && result.requests[0].body.contains("Selected")
+}
+
+test "collapsible children participate in the message-wide ID and component limits" {
+    let menu = MenuGroup { items: [MenuAction.new("x","X")] }
+    let row = Layout.new().actions([.Overflow([move menu])])
+    let panel = Panel { label: "More", children: move row }
+    let layout = Layout.new().collapsible([move panel])
+    let dup = layout.clone().buttons([Button.primary("x","X")])
+    assert (try dup.json()) is .Err(.Duplicate)
+    let nested = Layout.new().container(layout.clone(), .None, false)
+    assert (try nested.json()) is .Err(.InvalidComponent)
+    for _ in 0..36 { layout = layout.text("OK") }
+    assert (try layout.json()) is .Ok(_)
+    assert (try layout.text("Extra").json()) is .Err(.InvalidComponent)
+    let items: Vec<MenuAction> = []
+    for i in 0..9 { items.push(MenuAction.new("$i","Item")) }
+    let invalid = Layout.new().actions([.Overflow([MenuGroup { items }])])
+    assert (try invalid.json()) is .Err(.InvalidComponent)
+}

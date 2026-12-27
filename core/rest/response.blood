@@ -1,0 +1,131 @@
+namespace sanguicord.rest
+
+@derive(Copy, Eq, Show)
+pub enum DecodeError { Empty, InvalidResponse }
+
+priv fn document(response: Response) -> std.json.Cursor from { response } fails { DecodeError } {
+    if response.body.is_empty() { fail .Empty }
+    let check = std.json.Cursor.new(response.body)
+    check.skip_value() ?? fail .InvalidResponse
+    if !check.at_end() { fail .InvalidResponse }
+    std.json.Cursor.new(response.body)
+}
+
+pub fn Response.json<T: std.Json>(response: Response) -> T fails { DecodeError } {
+    if response.body.is_empty() { fail .Empty }
+    std.json.decode<T>(response.body) ?? fail .InvalidResponse
+}
+
+pub fn Response.user(response: Response) -> sanguicord.User
+    fails { DecodeError } {
+    let data = document(response)?
+    sanguicord.gateway.user(data) ?? fail .InvalidResponse
+}
+
+pub fn Response.users(response: Response) -> Vec<sanguicord.User>
+    fails { DecodeError } {
+    let items = document(response)?
+    let result: Vec<sanguicord.User> = []
+    loop {
+        let next = items.next_elem() ?? fail .InvalidResponse
+        let .Some(item) = next else { break }
+        let value = sanguicord.gateway.user(item) ?? fail .InvalidResponse
+        result.push(move value)
+    }
+    result
+}
+
+pub fn Response.message(response: Response) -> sanguicord.MessageCreate
+    fails { DecodeError } {
+    let data = document(response)?
+    sanguicord.gateway.message(data) ?? fail .InvalidResponse
+}
+
+pub fn Response.messages(response: Response) -> Vec<sanguicord.MessageCreate>
+    fails { DecodeError } {
+    let items = document(response)?
+    let result: Vec<sanguicord.MessageCreate> = []
+    loop {
+        let next = items.next_elem() ?? fail .InvalidResponse
+        let .Some(item) = next else { break }
+        let value = sanguicord.gateway.message(item) ?? fail .InvalidResponse
+        result.push(move value)
+    }
+    result
+}
+
+pub fn Response.channel(response: Response) -> sanguicord.Channel
+    fails { DecodeError } {
+    let data = document(response)?
+    sanguicord.gateway.channel(data, .None) ?? fail .InvalidResponse
+}
+
+pub fn Response.channels(response: Response, guild: sanguicord.GuildId) -> Vec<sanguicord.Channel>
+    fails { DecodeError } {
+    let items = document(response)?
+    let result: Vec<sanguicord.Channel> = []
+    loop {
+        let next = items.next_elem() ?? fail .InvalidResponse
+        let .Some(item) = next else { break }
+        let value = sanguicord.gateway.channel(item, .Some(guild)) ?? fail .InvalidResponse
+        result.push(move value)
+    }
+    result
+}
+
+pub fn Response.guild(response: Response) -> sanguicord.Guild
+    fails { DecodeError } {
+    let data = document(response)?
+    sanguicord.gateway.guild(data) ?? fail .InvalidResponse
+}
+
+pub fn Response.guilds(response: Response) -> Vec<sanguicord.Guild>
+    fails { DecodeError } {
+    let items = document(response)?
+    let result: Vec<sanguicord.Guild> = []
+    loop {
+        let next = items.next_elem() ?? fail .InvalidResponse
+        let .Some(item) = next else { break }
+        let value = sanguicord.gateway.guild(item) ?? fail .InvalidResponse
+        result.push(move value)
+    }
+    result
+}
+
+pub fn Response.member(response: Response, guild: sanguicord.GuildId) -> sanguicord.Member
+    fails { DecodeError } {
+    let data = document(response)?
+    sanguicord.gateway.member(data, guild) ?? fail .InvalidResponse
+}
+
+pub fn Response.members(response: Response, guild: sanguicord.GuildId) -> Vec<sanguicord.Member>
+    fails { DecodeError } {
+    let items = document(response)?
+    let result: Vec<sanguicord.Member> = []
+    loop {
+        let next = items.next_elem() ?? fail .InvalidResponse
+        let .Some(item) = next else { break }
+        let value = sanguicord.gateway.member(item, guild) ?? fail .InvalidResponse
+        result.push(move value)
+    }
+    result
+}
+
+pub fn Response.role(response: Response, guild: sanguicord.GuildId) -> sanguicord.Role
+    fails { DecodeError } {
+    let data = document(response)?
+    sanguicord.gateway.role(data, guild) ?? fail .InvalidResponse
+}
+
+pub fn Response.roles(response: Response, guild: sanguicord.GuildId) -> Vec<sanguicord.Role>
+    fails { DecodeError } {
+    let items = document(response)?
+    let result: Vec<sanguicord.Role> = []
+    loop {
+        let next = items.next_elem() ?? fail .InvalidResponse
+        let .Some(item) = next else { break }
+        let value = sanguicord.gateway.role(item, guild) ?? fail .InvalidResponse
+        result.push(move value)
+    }
+    result
+}

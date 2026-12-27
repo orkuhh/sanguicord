@@ -1,0 +1,85 @@
+namespace sanguicord
+
+test "typed REST routes preserve snowflakes, encode individual segments and use current pins" {
+    let c = ChannelId { value: 9007199254740993 }
+    let id = MessageId { value: 8 }
+    let react = sanguicord.rest.routes.add_my_message_reaction(c, id, "🪴")?
+    assert react.path == "/api/v10/channels/9007199254740993/messages/8/reactions/%F0%9F%AA%B4/@me"
+    assert react.method is .Put
+    let custom = sanguicord.rest.routes.delete_my_message_reaction(c, id, "bagel:22")?
+    assert custom.path.ends_with("/reactions/bagel%3A22/@me")
+    assert custom.method is .Delete
+    assert sanguicord.rest.routes.create_pin(c, id)?.path.ends_with("/messages/pins/8")
+    assert c.history(50, .Before(id))?.path.ends_with("/messages?limit=50&before=8")
+    assert (try c.history(101, .Latest)) is .Err(.InvalidLimit)
+    assert (try c.bulk_delete([id, id])) is .Err(.Duplicate)
+    assert (try sanguicord.rest.routes.get_message(c, MessageId { value: 0 })) is .Err(.InvalidId)
+    let invite = sanguicord.rest.routes.invite_resolve("a/b?#")?
+    assert invite.path == "/api/v10/invites/a%2Fb%3F%23"
+    let req = sanguicord.rest.Request.get("/users/@me")
+    assert (try req.with_body("{} []")) is .Err(.InvalidPayload)
+    assert (try sanguicord.rest.Request.get("/../admin").wire_path()) is .Err(.InvalidPath)
+    assert (try sanguicord.rest.Request.get("/\r\nAuthorization: bad").wire_path()) is .Err(.InvalidPath)
+}
+
+test "guild mutators encode safe audit reasons, string permissions and null removal" {
+    let g = GuildId { value: 11 }
+    let u = UserId { value: 12 }
+    let ban = g.ban(u, 60)?.with_reason("bad link & spam")?
+    assert ban.method is .Put && ban.path == "/api/v10/guilds/11/bans/12"
+    assert ban.body == r#"{"delete_message_seconds":60}"#
+    assert ban.audit_reason() == .Some("bad%20link%20%26%20spam")
+    assert (try g.ban(u, 604801)) is .Err(.InvalidLimit)
+    let unmute = g.timeout(u, .None)?
+    assert unmute.method is .Patch
+    assert unmute.body == r#"{"communication_disabled_until":null}"#
+    assert g.kick(u)?.method is .Delete
+    assert g.create_role("Moderator", 8)?.body.contains("\"permissions\":\"8\"")
+    assert g.search_members("A+B & C", 10)?.path.ends_with("?limit=10&query=A%2BB%20%26%20C")
+    assert g.create_channel("chat", .Text, .Some(ChannelId { value: 4 }))?.body.contains("\"parent_id\":\"4\"")
+    let channel = ChannelId { value: 1 }
+    let invalid = Overwrite { target: .Member(u), allow: 4, deny: 4 }
+    assert (try channel.overwrite(invalid)) is .Err(.InvalidPermissions)
+}
+
+test "permission resolution combines role overrides before member-specific rules" {
+    let body = r#"{"id":"7","name":"Server","owner_id":"1","roles":[{"id":"7","name":"everyone","permissions":"1024"},{"id":"8","name":"teller","permissions":"2048"},{"id":"9","name":"helper","permissions":"0"}],"channels":[{"id":"5","permission_overwrites":[{"id":"3","type":1,"allow":"64","deny":"1024"},{"id":"7","type":0,"allow":"0","deny":"2048"},{"id":"8","type":0,"allow":"0","deny":"2048"},{"id":"9","type":0,"allow":"2048","deny":"0"}]}],"members":[{"user":{"id":"3","username":"Lin"},"roles":["8","9"]}]}"#
+    let response = sanguicord.rest.Response { status: 200, body }
+    let guild = response.guild()?
+    let member = guild.members[0]
+    assert guild.permissions_for(member)? == 3072
+    let bits = guild.channels[0].permissions_for(guild, member)?
+    assert bits == 2112
+    assert !sanguicord.permissions.has(bits, sanguicord.permissions.VIEW_CHANNEL)
+    assert sanguicord.permissions.has(8, sanguicord.permissions.MANAGE_GUILD)
+    let incomplete = Guild { id: guild.id }
+    assert (try incomplete.permissions_for(member)) is .Err(.MissingRoles)
+    let owner = Guild { id: guild.id, owner_id: .Some(member.user.id) }
+    assert owner.permissions_for(member)? == std.u64.MAX
+}
+
+test "typed response readers reject invalid JSON, empty bodies and wrong IDs" {
+    let resp = sanguicord.rest.Response {
+        status: 200,
+        body: r#"[{"channel_id":"3","id":"7","author":{"id":"4","username":"Anna"},"content":"tea"}]"#,
+    }
+    let messages = resp.messages()?
+    assert messages.len() == 1 && messages[0].content == "tea"
+    let req = messages[0].react("🥯").prepare()?
+    assert req.requests[0].path.ends_with("%F0%9F%A5%AF/@me")
+    let malformed = sanguicord.rest.Response { status: 200, body: r#"{"id":"0","username":"a"}"# }
+    assert (try malformed.user()) is .Err(.InvalidResponse)
+    let extra = sanguicord.rest.Response { status: 200, body: "[] {}" }
+    assert (try extra.channels(GuildId { value: 1 })) is .Err(.InvalidResponse)
+    let empty = sanguicord.rest.Response { status: 204 }
+    assert (try empty.message()) is .Err(.Empty)
+}
+
+test "incoming webhooks use redacted URLs and never require a bot header" {
+    let id = WebhookId { value: 44 }
+    let request = id.execute("fake_webhook", Message.text("hello"), true)?
+    assert request.path == "/api/v10/webhooks/44/{token}?wait=true"
+    assert !request.requires_auth()
+    assert request.wire_path()? == "/api/v10/webhooks/44/fake_webhook?wait=true"
+    assert (try id.execute("bad/key", Message.text("x"), true)) is .Err(.InvalidToken)
+}

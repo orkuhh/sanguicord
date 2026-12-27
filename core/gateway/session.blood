@@ -1,0 +1,158 @@
+namespace sanguicord.gateway
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    InvalidPayload,
+    InvalidId,
+    InvalidInterval,
+    UnexpectedPacket,
+    HelloTimeout,
+    MissedAck,
+    SendLimit,
+    ReconnectRequested,
+    ResumeRequested,
+    InvalidSession,
+}
+
+/// A single connection. Identify is a signal for the authenticated transport.
+/// A session never sees the bot token.
+pub enum Step {
+    None,
+    Identify,
+    Resume,
+    Heartbeat(str),
+    Dispatch(sanguicord.Event),
+}
+
+@derive(Copy, Eq)
+priv enum Phase { WaitingForHello, Identifying, Resuming, Ready }
+
+pub struct Session {
+    pub include_unknown: bool = false,
+    priv phase: Phase,
+    priv presence_sent: std.VecDeque<u64>,
+    priv jitter: u64,
+    priv next_ms: u64,
+    priv interval_ms: u64 = 0,
+    priv pending_since: Option<u64> = .None,
+    priv sequence: Option<u64> = .None,
+    priv ticket: Option<Ticket> = .None,
+    priv latency: Option<u64> = .None,
+    priv sent: std.VecDeque<u64>,
+}
+
+/// Times are monotonic milliseconds. Supply a uniform jitter in 0..1000.
+pub fn Session.new(now_ms: u64, jitter: u64) -> Session {
+    Session {
+        phase: .WaitingForHello,
+        jitter: jitter % 1000,
+        next_ms: std.u64.saturating_add(now_ms, 15_000),
+        sent: std.VecDeque.new(),
+        presence_sent: std.VecDeque.new(),
+    }
+}
+
+pub fn Session.sequence(s: Session) -> Option<u64> { s.sequence }
+
+/// Call tick by this time even when the socket is idle.
+pub fn Session.deadline(s: Session) -> u64 {
+    if s.pending_since is .Some(sent_ms) {
+        return std.num.min(s.next_ms, std.u64.saturating_add(sent_ms, s.interval_ms))
+    }
+    s.next_ms
+}
+
+// The Gateway allows 120 sends per rolling minute including Identify.
+priv fn Session.reserve(mut s: Session, now_ms: u64) fails { Error } {
+    while s.sent.front() is .Some(oldest) {
+        if std.u64.saturating_add(oldest, 60_000) > now_ms { break }
+        let _ = s.sent.pop_front()
+    }
+    if s.sent.len() >= 120 { fail .SendLimit }
+    s.sent.push_back(now_ms)
+}
+
+priv fn Session.heartbeat(mut s: Session, now_ms: u64) -> str fails { Error } {
+    s.reserve(now_ms)?
+    if s.pending_since is .None { s.pending_since = .Some(now_ms) }
+    let seq = std.json.encode(s.sequence())
+    "{\"op\":1,\"d\":$seq}"
+}
+
+/// Schedule the first heartbeat with jitter. Missing ACKs fail the session
+/// after a full interval, including when a server request came just before a tick.
+pub fn Session.tick(mut s: Session, now_ms: u64) -> Option<str> fails { Error } {
+    if now_ms < s.deadline() { return .None }
+    if s.phase is .WaitingForHello { fail .HelloTimeout }
+    if s.pending_since is .Some(sent_ms) {
+        if now_ms >= std.u64.saturating_add(sent_ms, s.interval_ms) { fail .MissedAck }
+    }
+    let payload = s.heartbeat(now_ms)?
+    s.next_ms = std.u64.saturating_add(now_ms, s.interval_ms)
+    .Some(payload)
+}
+
+pub fn Session.reserve_command(mut s: Session, command: sanguicord.GatewayCommand, now_ms: u64)
+    fails { Error } {
+    if !(s.phase is .Ready | .Resuming) { fail .UnexpectedPacket }
+    if command is .Presence(_) {
+        while s.presence_sent.front() is .Some(oldest) {
+            if std.u64.saturating_add(oldest, 20_000) > now_ms { break }
+            let _ = s.presence_sent.pop_front()
+        }
+        if s.presence_sent.len() >= 5 { fail .SendLimit }
+    }
+    s.reserve(now_ms)?
+    if command is .Presence(_) { s.presence_sent.push_back(now_ms) }
+}
+
+pub fn Session.receive(mut s: Session, frame: str, now_ms: u64) -> Step fails { Error } {
+    let packet = decode(frame, s.include_unknown)?
+    if s.phase is .WaitingForHello && !(packet is .Hello(_)) { fail .UnexpectedPacket }
+    match move packet {
+        .Hello(interval) => {
+            if !(s.phase is .WaitingForHello) { fail .UnexpectedPacket }
+            if interval == 0 || interval > 86_400_000 { fail .InvalidInterval }
+            s.reserve(now_ms)?
+            s.interval_ms = interval
+            s.next_ms = std.u64.saturating_add(now_ms, interval * s.jitter / 1000)
+            if s.ticket is .Some(_) {
+                s.phase = .Resuming
+                .Resume
+            } else {
+                s.phase = .Identifying
+                .Identify
+            }
+        },
+        .HeartbeatRequest => .Heartbeat(s.heartbeat(now_ms)?),
+        .Ack => {
+            if s.pending_since is .Some(sent) {
+                if now_ms >= sent { s.latency = .Some(now_ms - sent) }
+            }
+            s.pending_since = .None
+            .None
+        },
+        .Dispatch { sequence, event, ticket } => {
+            if s.sequence is .Some(last) {
+                if sequence <= last { return .None }
+            }
+            if event is .Some(.Ready(_)) {
+                if !(s.phase is .Identifying) { fail .UnexpectedPacket }
+                s.ticket = move ticket
+                s.phase = .Ready
+            } else if event is .Some(.Resumed(_)) {
+                if !(s.phase is .Resuming) { fail .UnexpectedPacket }
+                s.phase = .Ready
+            } else if event is .Some(_) && !(s.phase is .Ready | .Resuming) {
+                fail .UnexpectedPacket
+            }
+            // Unsubscribed/unknown dispatches still advance heartbeat state.
+            s.sequence = .Some(sequence)
+            match move event {
+                .Some(e) => .Dispatch(move e),
+                .None => .None,
+            }
+        },
+        .Unknown => .None,
+    }
+}

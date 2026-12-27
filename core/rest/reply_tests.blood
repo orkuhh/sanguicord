@@ -1,0 +1,39 @@
+namespace sanguicord
+
+priv fn make_reply(content: str) -> Reply {
+    Reply {
+        channel_id: ChannelId { value: 9007199254740993 },
+        message_id: MessageId { value: 18446744073709551615 },
+        content: content.clone(),
+    }
+}
+
+test "reply JSON escapes arbitrary content and never enables pings" {
+    let content = "A quote: \". Backslash: \\. New line:\n@everyone <@123> ☕"
+    let request = make_reply(content).request()?
+    assert request.path == "/api/v10/channels/9007199254740993/messages"
+    let json = std.json.Cursor.new(request.body)
+    assert json.field("content")?.as_str()? == content
+    let reference = json.field("message_reference")?
+    assert reference.field("message_id")?.as_str()? == "18446744073709551615"
+    assert reference.field("channel_id")?.as_str()? == "9007199254740993"
+    assert reference.field("fail_if_not_exists")?.as_bool()?
+    let mentions = json.field("allowed_mentions")?
+    assert mentions.field("parse")?.decode<Vec<str>>()?.is_empty()
+    assert !mentions.field("replied_user")?.as_bool()?
+    assert json.get_field("token")? is .None
+}
+
+test "reply size limit counts UTF-16 units without splitting Unicode" {
+    let text = ""
+    for _ in 0..1000 { text.push("🏓") }
+    assert (try make_reply(text).request()) is .Ok(_)
+    text.push("!")
+    assert (try make_reply(text).request()) is .Err(.TooLong)
+    assert (try make_reply(" \n\t").request()) is .Err(.Empty)
+}
+
+test "invalid message references fail before reaching a transport" {
+    let invalid = Reply { message_id: MessageId { value: 0 }, ..make_reply("Hi") }
+    assert (try invalid.request()) is .Err(.InvalidReference)
+}

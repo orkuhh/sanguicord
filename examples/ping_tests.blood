@@ -1,0 +1,32 @@
+namespace sanguicord.examples
+
+priv fn incoming(bot: bool, content: str) -> sanguicord.Event {
+    .MessageCreate(sanguicord.MessageCreate {
+        id: sanguicord.MessageId { value: 7 },
+        channel_id: sanguicord.ChannelId { value: 42 },
+        guild_id: .None,
+        author: sanguicord.User {
+            id: sanguicord.UserId { value: 1 },
+            username: "Aster",
+            bot,
+        },
+        content: content.clone(),
+    })
+}
+
+test "only a human's exact ping produces a referenced Pong" {
+    let client = ping_client()
+    assert client.dispatch(incoming(true, "!ping")) is .Ignore
+    let .MessageCreate(webhook) = incoming(false, "!ping") else { fail std.Malformed { at: 1 } }
+    webhook.webhook_id = .Some(sanguicord.WebhookId { value: 66 })
+    assert client.dispatch(.MessageCreate(move webhook)) is .Ignore
+    assert client.dispatch(incoming(false, "not a command")) is .Ignore
+    assert client.dispatch(incoming(false, "")) is .Ignore
+    assert client.dispatch(incoming(false, "!ping ")) is .Ignore
+    let .Reply(reply) = client.dispatch(incoming(false, "!ping")) else { fail std.Malformed { at: 0 } }
+    let request = reply.request()?
+    assert request.path == "/api/v10/channels/42/messages"
+    let data = std.json.Cursor.new(request.body)
+    assert data.field("content")?.as_str()? == "Pong!"
+    assert data.field("message_reference")?.field("message_id")?.as_str()? == "7"
+}

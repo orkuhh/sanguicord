@@ -1,0 +1,86 @@
+namespace sanguicord.examples.playground
+
+// The documentation shows these handlers directly from this file. The same
+// code runs in the browser as a WASI command with only standard input/output.
+pub fn ping() -> sanguicord.Client {
+    let bot = sanguicord.Client.new(
+        guild_messages: true, message_content: true,
+    )
+    bot.on_message_create { move msg =>
+        if msg.is_bot() || msg.content != "!ping" { return .Ignore }
+        msg.reply("Pong!")
+    }
+    bot
+}
+
+pub fn hello() -> sanguicord.Client {
+    let bot = sanguicord.Client.new(guilds: true)
+    let command = sanguicord.Command.slash("hello", "Say hello")
+
+    bot.command(move command) { move i =>
+        i.ephemeral("Hello, ${i.user.display_name()}!")
+    }
+    bot
+}
+
+pub fn button() -> sanguicord.Client {
+    let bot = sanguicord.Client.new(guilds: true)
+    bot.on_button("wave") { move i =>
+        i.update(sanguicord.Message.text("You waved!").clear_components())
+    }
+    bot
+}
+
+pub fn card() -> sanguicord.Client {
+    let bot = sanguicord.Client.new(guilds: true)
+    let command = sanguicord.Command.slash("card", "Show a card")
+    bot.command(move command) { move i =>
+        let embed = sanguicord.Embed.new().title("Welcome")
+            .description("Hello, ${i.user.display_name()}!").color(0xe32642)
+        let message = sanguicord.Message.new().embed(move embed)
+            .buttons([sanguicord.Button.primary("wave", "Wave")])
+        i.respond(move message, .Public)
+    }
+    bot
+}
+
+priv fn replay(frame: str) -> str fails { sanguicord.gateway.Error, sanguicord.rest.BuildError } {
+    let session = sanguicord.gateway.Session.new(0, 100)
+    let _ = session.receive(r#"{"op":10,"d":{"heartbeat_interval":41250}}"#, 0)?
+    let _ = session.receive(r#"{"op":0,"t":"READY","s":1,"d":{"user":{"id":"1","username":"Sanguicord","bot":true}}}"#, 1)?
+    let .Dispatch(event) = session.receive(frame, 2)? else { return "" }
+    let bot = match event {
+        .MessageCreate(_) => ping(),
+        .InteractionCreate(i) => {
+            if i.kind is .Button { button() }
+            else if i.name == "card" { card() }
+            else { hello() }
+        },
+        _ => return "",
+    }
+    let output = bot.dispatch(move event).prepare()?
+    if output.requests.is_empty() { return "" }
+    let req = output.requests[0]
+    "${req.method.name()} ${req.path}\n${req.body}"
+}
+
+pub fn main() needs { std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, sanguicord.gateway.Error, sanguicord.rest.BuildError } {
+    let input = std.sys.Stdio.read_all_bytes(16384)?.to_str()?
+    std.sys.Stdio.write_out(replay(input)?)?
+}
+
+test "documentation examples run offline and never include the interaction credential in output" {
+    let human = r#"{"op":0,"s":2,"t":"MESSAGE_CREATE","d":{"id":"12","channel_id":"42","author":{"id":"9","username":"Lin","bot":false},"content":"!ping"}}"#
+    assert replay(human)?.contains("Pong!")
+    assert replay(human.replace("false", "true"))?.is_empty()
+    assert replay(human.replace("!ping", "hello"))?.is_empty()
+    let slash = r#"{"op":0,"s":2,"t":"INTERACTION_CREATE","d":{"id":"81","token":"offline.fake","application_id":"42","type":2,"user":{"id":"9","username":"Lin"},"data":{"name":"hello","type":1}}}"#
+    let response = replay(slash)?
+    assert !response.contains("offline.fake") && response.contains("{token}/callback")
+    assert response.contains("Hello, Lin!") && response.contains("\"flags\":64")
+    let rich = replay(slash.replace("hello", "card"))?
+    assert rich.contains("embeds") && rich.contains("wave")
+    let pressed = r#"{"op":0,"s":2,"t":"INTERACTION_CREATE","d":{"id":"81","token":"offline.fake","application_id":"42","type":3,"user":{"id":"9","username":"Lin"},"data":{"custom_id":"wave","component_type":2}}}"#
+    assert replay(pressed)?.contains("You waved!")
+}

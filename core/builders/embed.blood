@@ -1,0 +1,171 @@
+namespace sanguicord
+
+@derive(std.Json)
+priv struct EmbedField { name: str, value: str, inline: bool }
+
+pub struct Embed {
+    priv title: Option<str> = .None,
+    priv description: Option<str> = .None,
+    priv color: Option<u64> = .None,
+    priv url: Option<str> = .None,
+    priv timestamp: Option<str> = .None,
+    priv thumbnail: Option<str> = .None,
+    priv image: Option<str> = .None,
+    priv footer: Option<str> = .None,
+    priv footer_icon: Option<str> = .None,
+    priv author: Option<str> = .None,
+    priv author_icon: Option<str> = .None,
+    priv author_url: Option<str> = .None,
+    priv fields: Vec<EmbedField> = [],
+}
+
+pub fn Embed.new() -> Embed { Embed {} }
+
+pub fn Embed.title(move e: Embed, value: str) -> Embed {
+    e.title = .Some(value.clone())
+    e
+}
+
+pub fn Embed.description(move e: Embed, value: str) -> Embed {
+    e.description = .Some(value.clone())
+    e
+}
+
+pub fn Embed.color(move e: Embed, value: u64) -> Embed {
+    e.color = .Some(value)
+    e
+}
+
+pub fn Embed.url(move e: Embed, value: str) -> Embed {
+    e.url = .Some(value.clone())
+    e
+}
+
+pub fn Embed.timestamp(move e: Embed, value: str) -> Embed {
+    e.timestamp = .Some(value.clone())
+    e
+}
+
+pub fn Embed.thumbnail(move e: Embed, value: str) -> Embed {
+    e.thumbnail = .Some(value.clone())
+    e
+}
+
+pub fn Embed.image(move e: Embed, value: str) -> Embed {
+    e.image = .Some(value.clone())
+    e
+}
+
+pub fn Embed.footer(move e: Embed, value: str) -> Embed {
+    e.footer = .Some(value.clone())
+    e
+}
+
+pub fn Embed.footer_icon(move e: Embed, value: str) -> Embed {
+    e.footer_icon = .Some(value.clone())
+    e
+}
+
+pub fn Embed.author(move e: Embed, value: str) -> Embed {
+    e.author = .Some(value.clone())
+    e
+}
+
+pub fn Embed.author_icon(move e: Embed, value: str) -> Embed {
+    e.author_icon = .Some(value.clone())
+    e
+}
+
+pub fn Embed.author_url(move e: Embed, value: str) -> Embed {
+    e.author_url = .Some(value.clone())
+    e
+}
+
+pub fn Embed.field(move e: Embed, name: str, value: str, inline: bool) -> Embed {
+    e.fields.push(EmbedField { name: name.clone(), value: value.clone(), inline })
+    e
+}
+
+priv fn embed_len(text: str, max: u64) -> u64 fails { sanguicord.rest.BuildError } {
+    if !fits(text, max) { fail .InvalidEmbed }
+    units(text)
+}
+
+priv fn embed_url(url: str, media: bool) fails { sanguicord.rest.BuildError } {
+    if media && url.starts_with("attachment://") && url.len() > 13 { return }
+    if !web_url(url) { fail .InvalidUrl }
+}
+
+priv fn embed_json(e: Embed, mut total: u64) -> str fails { sanguicord.rest.BuildError } {
+    let obj = object()
+    if e.title is .Some(title) {
+        total += embed_len(title, 256)?
+        obj.put("title", title)
+    }
+    if e.description is .Some(text) {
+        total += embed_len(text, 4096)?
+        obj.put("description", text)
+    }
+    if e.url is .Some(value) {
+        embed_url(value, false)?
+        obj.put("url", value)
+    }
+    if e.color is .Some(color) {
+        if color > 0xffffff { fail .InvalidEmbed }
+        obj.put("color", color)
+    }
+    if e.timestamp is .Some(value) { obj.put("timestamp", value) }
+    if e.thumbnail is .Some(value) {
+        embed_url(value, true)?
+        let media = object()
+        media.put("url", value)
+        obj.node("thumbnail", media.finish())
+    }
+    if e.image is .Some(value) {
+        embed_url(value, true)?
+        let media = object()
+        media.put("url", value)
+        obj.node("image", media.finish())
+    }
+    if e.footer is .Some(text) {
+        total += embed_len(text, 2048)?
+        let footer = object()
+        footer.put("text", text)
+        if e.footer_icon is .Some(icon) {
+            embed_url(icon, true)?
+            footer.put("icon_url", icon)
+        }
+        obj.node("footer", footer.finish())
+    } else if e.footer_icon is .Some(_) { fail .InvalidEmbed }
+    if e.author is .Some(name) {
+        total += embed_len(name, 256)?
+        let author = object()
+        author.put("name", name)
+        if e.author_icon is .Some(icon) {
+            embed_url(icon, true)?
+            author.put("icon_url", icon)
+        }
+        if e.author_url is .Some(url) {
+            embed_url(url, false)?
+            author.put("url", url)
+        }
+        obj.node("author", author.finish())
+    } else if e.author_icon is .Some(_) || e.author_url is .Some(_) { fail .InvalidEmbed }
+    if e.fields.len() > 25 { fail .InvalidEmbed }
+    for field in e.fields {
+        total += embed_len(field.name, 256)?
+        total += embed_len(field.value, 1024)?
+    }
+    if !e.fields.is_empty() { obj.put("fields", e.fields) }
+    if total > 6000 { fail .TooLong }
+    if e.title is .None && e.description is .None && e.footer is .None && e.author is .None &&
+        e.image is .None && e.thumbnail is .None && e.fields.is_empty() {
+        fail .InvalidEmbed
+    }
+    obj.finish()
+}
+
+pub fn Embed.json(e: Embed) -> str fails { sanguicord.rest.BuildError } {
+    let total: u64 = 0
+    embed_json(e, mut total)?
+}

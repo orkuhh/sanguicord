@@ -1,0 +1,16 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+.env
+.env.*
+!.env.example
+build/
+*.log
+*.token
+discord_token.txt
+docs/site/node_modules/

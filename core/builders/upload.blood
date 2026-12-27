@@ -1,0 +1,178 @@
+namespace sanguicord
+
+/// Ownership of the bytes transfers to the message. The core library needs no
+/// filesystem access, and callers decide where bytes originate.
+pub struct Upload {
+    pub filename: str,
+    pub bytes: Vec<u8>,
+    pub description: str = "",
+}
+
+pub fn Upload.new(filename: str, move bytes: Vec<u8>) -> Upload {
+    Upload { filename: filename.clone(), bytes }
+}
+
+pub fn Upload.description(move file: Upload, text: str) -> Upload {
+    file.description = text.clone()
+    file
+}
+
+pub fn Upload.validate(file: Upload) fails { sanguicord.rest.BuildError } {
+    let name = file.filename
+    if !fits(name, 255) || name == "." || name == ".." || units(file.description) > 1024 {
+        fail .InvalidAttachment
+    }
+    for i in 0..name.len() {
+        let ch = name.byte(i)
+        if !(ch >= 'A' && ch <= 'Z' || ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' ||
+            ch == '-' || ch == '_' || ch == '.') { fail .InvalidAttachment }
+    }
+}
+
+priv fn file_metadata(files: Vec<Upload>) -> str fails { sanguicord.rest.BuildError } {
+    if files.len() > 10 { fail .InvalidAttachment }
+    let names = Set.new<str>()
+    let items: Vec<str> = []
+    for i in 0..files.len() {
+        let file = files[i]
+        file.validate()?
+        if !names.insert(file.filename.clone()) { fail .Duplicate }
+        let obj = object()
+        obj.put("id", i)
+        obj.put("filename", file.filename)
+        if !file.description.is_empty() { obj.put("description", file.description) }
+        items.push(obj.finish())
+    }
+    json_array(items)
+}
+
+/// Single-file forms use different field names from Discord message uploads.
+pub fn ApplicationId.upload_attachment(app: ApplicationId, move file: Upload)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    file.validate()?
+    sanguicord.rest.routes.upload_application_attachment(app)?.with_file(move file, .Attachment)
+}
+
+pub fn GuildId.create_sticker(guild: GuildId, name: str, tags: str, description: str, move file: Upload)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    file.validate()?
+    if !fits(name, 30) || units(name) < 2 || !fits(tags, 200) || units(description) > 100 {
+        fail .InvalidPayload
+    }
+    let req = sanguicord.rest.routes.create_guild_sticker(guild)?
+    req.with_file(move file, .Sticker { name: name.clone(), tags: tags.clone(), description: description.clone() })
+}
+
+pub fn Invite.target_users(code: str, move file: Upload)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    file.validate()?
+    sanguicord.rest.routes.update_invite_target_users(code)?.with_file(move file, .InviteTargets)
+}
+
+namespace sanguicord.rest
+
+pub enum FileForm {
+    Attachment,
+    Sticker { name: str, tags: str, description: str },
+    InviteTargets,
+}
+
+pub fn Request.with_file(move request: Request, move file: sanguicord.Upload, move form: FileForm)
+    -> Request {
+    request.files = [move file]
+    request.form = .Some(move form)
+    request
+}
+
+priv fn form_part(mut out: std.bytes.Bytes, boundary: str, key: str, value: str) {
+    out.push_str("--$boundary\r\nContent-Disposition: form-data; name=\"$key\"\r\n\r\n")
+    out.push_str(value)
+    out.push_str("\r\n")
+}
+
+priv fn write_field_form(mut out: std.bytes.Bytes, form: FileForm, boundary: str, file: sanguicord.Upload)
+    fails { BuildError } {
+    file.validate()?
+    let key = if form is .InviteTargets { "target_users_file" } else { "file" }
+    if form is .Sticker { name, tags, description } {
+        form_part(mut out, boundary, "name", name)
+        form_part(mut out, boundary, "tags", tags)
+        if !description.is_empty() { form_part(mut out, boundary, "description", description) }
+    }
+    let mime = if file.filename.ends_with(".png") || file.filename.ends_with(".apng") {
+        "image/png"
+    } else if file.filename.ends_with(".json") { "application/json" }
+    else if file.filename.ends_with(".gif") { "image/gif" }
+    else if file.filename.ends_with(".csv") { "text/csv" }
+    else { "application/octet-stream" }
+    out.push_str("--$boundary\r\nContent-Disposition: form-data; name=\"$key\"; filename=\"${file.filename}\"\r\n")
+    out.push_str("Content-Type: $mime\r\n\r\n")
+    out.push_bytes(file.bytes)
+    out.push_str("\r\n--$boundary--\r\n")
+}
+
+pub struct Multipart { pub content_type: str, pub bytes: Vec<u8> }
+
+pub fn Request.with_uploads(move request: Request, move files: Vec<sanguicord.Upload>) -> Request {
+    request.form = .None
+    request.files = move files
+    request
+}
+
+pub fn Request.has_files(request: Request) -> bool { !request.files.is_empty() }
+
+priv fn contains_boundary(contents: [u8], boundary: str) -> bool {
+    if boundary.len() > contents.len() { return false }
+    for i in 0..(contents.len() - boundary.len() + 1) {
+        if contents[i] != boundary.byte(0) { continue }
+        let matched = for j in 1..boundary.len() {
+            if contents[i+j] != boundary.byte(j) { break false }
+        } else { true }
+        if matched { return true }
+    }
+    false
+}
+
+priv fn safe_boundary(request: Request) -> str fails { BuildError } {
+    for attempt in 0..16 {
+        let boundary = "Sanguicord-Part-$attempt-Discord"
+        if request.body.contains(boundary) { continue }
+        if request.form is .Some(.Sticker { name, tags, description }) {
+            if name.contains(boundary) || tags.contains(boundary) || description.contains(boundary) { continue }
+        }
+        let ok = for file in request.files {
+            if contains_boundary(file.bytes, boundary) { break false }
+        } else { true }
+        if ok { return boundary }
+    }
+    fail .InvalidAttachment
+}
+
+pub fn Request.multipart(request: Request) -> Multipart fails { BuildError } {
+    if request.files.is_empty() || request.files.len() > 10 { fail .InvalidAttachment }
+    let boundary = safe_boundary(request)?
+    let out = std.bytes.Bytes.new()
+    if request.form is .Some(form) {
+        if request.files.len() != 1 || !request.body.is_empty() { fail .InvalidAttachment }
+        write_field_form(mut out, form, boundary, request.files[0])?
+        return Multipart {
+            content_type: "multipart/form-data; boundary=$boundary",
+            bytes: out.into_vec(),
+        }
+    }
+    out.push_str("--$boundary\r\nContent-Disposition: form-data; name=\"payload_json\"\r\n")
+    out.push_str("Content-Type: application/json\r\n\r\n")
+    out.push_str(request.body)
+    for n in 0..request.files.len() {
+        let file = request.files[n]
+        file.validate()?
+        out.push_str("\r\n--$boundary\r\nContent-Disposition: form-data; name=\"files[$n]\"; filename=\"${file.filename}\"\r\n")
+        out.push_str("Content-Type: application/octet-stream\r\n\r\n")
+        out.push_bytes(file.bytes)
+    }
+    out.push_str("\r\n--$boundary--\r\n")
+    Multipart {
+        content_type: "multipart/form-data; boundary=$boundary",
+        bytes: out.into_vec(),
+    }
+}

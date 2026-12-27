@@ -1,0 +1,110 @@
+namespace sanguicord
+
+@derive(Copy, Eq)
+pub enum ChannelKind { Text, Voice, Category, Announcement, Stage, Forum, Media }
+
+pub fn GuildId.create_channel(guild: GuildId, name: str, kind: ChannelKind, parent: Option<ChannelId>)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if !fits(name, 100) { fail .InvalidPayload }
+    let obj = object()
+    let code: u64 = match kind {
+        .Text => 0, .Voice => 2, .Category => 4, .Announcement => 5, .Stage => 13, .Forum => 15, .Media => 16,
+    }
+    obj.put("type", code)
+    obj.put("name", name)
+    if parent is .Some(id) { obj.put("parent_id", sanguicord.rest.path_id(id.value)?) }
+    sanguicord.rest.routes.create_guild_channel(guild)?.with_body(obj.finish())?
+}
+
+pub fn GuildId.create_role(guild: GuildId, name: str, permissions: u64)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if !fits(name, 100) { fail .InvalidPayload }
+    let obj = object()
+    obj.put("name", name)
+    obj.put("permissions", "$permissions")
+    sanguicord.rest.routes.create_guild_role(guild)?.with_body(obj.finish())?
+}
+
+pub fn GuildId.members(guild: GuildId, limit: u64, after: Option<UserId>)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if limit == 0 || limit > 1000 { fail .InvalidLimit }
+    let req = sanguicord.rest.routes.list_guild_members(guild)?.query("limit", "$limit")?
+    if after is .Some(id) { return req.query("after", sanguicord.rest.path_id(id.value)?)? }
+    req
+}
+
+pub fn GuildId.search_members(guild: GuildId, text: str, limit: u64)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if text.trim().is_empty() || limit == 0 || limit > 1000 { fail .InvalidLimit }
+    let req = sanguicord.rest.routes.search_guild_members(guild)?.query("limit", "$limit")?
+    req.query("query", text)?
+}
+
+pub fn GuildId.ban(guild: GuildId, user: UserId, delete_message_seconds: u64)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if delete_message_seconds > 604800 { fail .InvalidLimit }
+    let obj = object()
+    obj.put("delete_message_seconds", delete_message_seconds)
+    sanguicord.rest.routes.ban_user_from_guild(guild, user)?.with_body(obj.finish())?
+}
+
+pub fn GuildId.kick(guild: GuildId, user: UserId) -> sanguicord.rest.Request
+    fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.delete_guild_member(guild, user)?
+}
+
+pub fn GuildId.unban(guild: GuildId, user: UserId) -> sanguicord.rest.Request
+    fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.unban_user_from_guild(guild, user)?
+}
+
+/// Pass a UTC ISO-8601 time, or None to remove the timeout. Discord checks
+/// its 28-day horizon and the target's role hierarchy at execution time.
+pub fn GuildId.timeout(guild: GuildId, user: UserId, until: Option<str>)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if until is .Some(value) {
+        if !fits(value, 40) || !value.contains("T") { fail .InvalidPayload }
+    }
+    let obj = object()
+    obj.put("communication_disabled_until", until)
+    sanguicord.rest.routes.update_guild_member(guild, user)?.with_body(obj.finish())?
+}
+
+pub fn GuildId.nickname(guild: GuildId, user: UserId, nick: Option<str>)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if nick is .Some(value) {
+        if !fits(value, 32) { fail .InvalidPayload }
+    }
+    let obj = object()
+    obj.put("nick", nick)
+    sanguicord.rest.routes.update_guild_member(guild, user)?.with_body(obj.finish())?
+}
+
+pub fn GuildId.move_member(guild: GuildId, user: UserId, target: Option<ChannelId>)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    let obj = object()
+    if target is .Some(id) {
+        obj.put("channel_id", sanguicord.rest.path_id(id.value)?)
+    } else { obj.node("channel_id", "null") }
+    sanguicord.rest.routes.update_guild_member(guild, user)?.with_body(obj.finish())?
+}
+
+pub fn Member.add_role(member: Member, role: RoleId) -> Action {
+    Action.from_request(try sanguicord.rest.routes.add_guild_member_role(member.guild_id, member.user.id, role))
+}
+
+pub fn Member.remove_role(member: Member, role: RoleId) -> Action {
+    Action.from_request(try sanguicord.rest.routes.delete_guild_member_role(member.guild_id, member.user.id, role))
+}
+
+pub fn Member.kick(member: Member) -> Action {
+    Action.from_request(try member.guild_id.kick(member.user.id))
+}
+
+pub fn Member.ban(member: Member, delete_message_seconds: u64) -> Action {
+    Action.from_request(try member.guild_id.ban(member.user.id, delete_message_seconds))
+}
+
+pub fn Member.timeout(member: Member, until: Option<str>) -> Action {
+    Action.from_request(try member.guild_id.timeout(member.user.id, until))
+}

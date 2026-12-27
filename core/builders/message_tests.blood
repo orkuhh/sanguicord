@@ -1,0 +1,86 @@
+namespace sanguicord
+
+priv fn repeated(text: str, times: u64) -> str {
+    let output = ""
+    for _ in 0..times { output.push(text) }
+    output
+}
+
+test "embeds, controls and allow-listed mentions survive escaping" {
+    let title = "A quote \" and a new line\n<@123>"
+    let card = Embed.new().title(title).description("🪴").author("Ada").color(0x10ffef)
+        .field("Tea", "Green", true).footer("One").thumbnail("https://example.org/a.png")
+    let menu = SelectMenu.new("tea").option("Earl Grey", "grey").option("Mint", "mint").range(1, 2)
+    let msg = Message.text("@everyone").embed(move card).mention_user(UserId { value: 123 })
+        .buttons([Button.primary("again", "Again"), Button.link("https://example.org", "Docs")])
+        .select(move menu)
+    let request = msg.reply_to(ChannelId { value: 4 }, MessageId { value: 7 })?
+    let root = std.json.Cursor.new(request.body)
+    let embed = root.field("embeds")?.index(0)?
+    assert embed.field("title")?.as_str()? == title
+    assert embed.field("color")?.as_u64()? == 0x10ffef
+    assert embed.field("fields")?.index(0)?.field("inline")?.as_bool()?
+    let mentions = root.field("allowed_mentions")?
+    assert mentions.field("users")?.index(0)?.as_str()? == "123"
+    assert mentions.field("parse")?.decode<Vec<str>>()?.len() == 0
+    assert !mentions.field("replied_user")?.as_bool()?
+    let row = root.field("components")?.index(0)?.field("components")?
+    assert row.index(0)?.field("custom_id")?.as_str()? == "again"
+    assert row.index(1)?.get_field("custom_id")? is .None
+    assert row.index(1)?.field("style")?.as_u64()? == 5
+    let picker = root.field("components")?.index(1)?.field("components")?.index(0)?
+    assert picker.field("options")?.index(1)?.field("value")?.as_str()? == "mint"
+}
+
+test "message builders reject invalid states before transport" {
+    assert (try Message.new().json()) is .Err(.Empty)
+    assert (try Message.text(repeated("🪴", 1001)).json()) is .Err(.TooLong)
+    assert (try Embed.new().title(repeated("a", 257)).json()) is .Err(.InvalidEmbed)
+    assert (try Embed.new().title("ok").color(0x1000000).json()) is .Err(.InvalidEmbed)
+    let text = repeated("a", 3001)
+    let m = Message.new().embed(Embed.new().description(text)).embed(Embed.new().description(text))
+    assert (try m.json()) is .Err(.TooLong)
+    assert (try Message.new().buttons([]).json()) is .Err(.InvalidComponent)
+    let duplicate = Message.new().buttons([Button.success("x", "X")]).select(SelectMenu.new("x").option("Y", "y"))
+    assert (try duplicate.json()) is .Err(.Duplicate)
+    assert (try Message.new().buttons([Button.link("javascript:alert(1)", "X")]).json()) is .Err(.InvalidUrl)
+    assert (try Message.new().select(SelectMenu.new("x")).json()) is .Err(.InvalidComponent)
+    assert (try Message.new().select(SelectMenu.entities("id", .Role)).json()) is .Ok(_)
+    assert (try Message.text("x").send_to(ChannelId { value: 0 })) is .Err(.InvalidId)
+}
+
+test "editing distinguishes omitted and cleared lists" {
+    let edit = Message.new().clear_components().edit(ChannelId { value: 1 }, MessageId { value: 2 })?
+    assert edit.method is .Patch
+    assert edit.path == "/api/v10/channels/1/messages/2"
+    assert edit.body.contains("\"components\":[]")
+    assert !edit.body.contains("embeds") && !edit.body.contains("content")
+}
+
+test "multipart uses matching file slots, escapes JSON and checks header injection" {
+    let note = "Sanguicord-Part-0-Discord"
+    let file = Upload.new("file.txt", std.bytes.of_str(note)).description("In \"quotes\"")
+    let post = Message.text("Hi").upload(move file).send_to(ChannelId { value: 1 })?
+    let form = post.multipart()?
+    assert form.content_type.ends_with("Sanguicord-Part-1-Discord")
+    let text = std.text.from_utf8_slice(form.bytes)?
+    assert text.contains("name=\"files[0]\"; filename=\"file.txt\"")
+    assert text.contains(post.body) && text.contains(note)
+    assert text.ends_with("--Sanguicord-Part-1-Discord--\r\n")
+    let item = std.json.Cursor.new(post.body).field("attachments")?.index(0)?
+    assert item.field("id")?.as_u64()? == 0
+    assert item.field("description")?.as_str()? == "In \"quotes\""
+    let bad = Message.new().upload(Upload.new("broken\r\nX: bad", []))
+    assert (try bad.json()) is .Err(.InvalidAttachment)
+}
+
+test "poll-only messages enforce answer count and duration" {
+    let poll = Poll.new("When?").answer("Now").answer("Later").duration(4).multiple()
+    let body = Message.new().poll(move poll).json()?
+    let parsed = std.json.Cursor.new(body).field("poll")?
+    assert parsed.field("question")?.field("text")?.as_str()? == "When?"
+    assert parsed.field("answers")?.index(1)?.field("poll_media")?.field("text")?.as_str()? == "Later"
+    assert parsed.field("allow_multiselect")?.as_bool()?
+    assert (try Poll.new("When?").answer("Now").json()) is .Err(.InvalidPoll)
+    assert (try Poll.new("When?").answer("A").answer("B").duration(769).json()) is .Err(.InvalidPoll)
+}

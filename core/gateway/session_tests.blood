@@ -1,0 +1,102 @@
+namespace sanguicord.gateway
+
+priv const HELLO: str = r#"{"op":10,"d":{"heartbeat_interval":40000}}"#
+priv const READY: str = r#"{"op":0,"s":1,"t":"READY","d":{"v":10,"user":{"id":"234","username":"Aster","bot":true},"guilds":[],"session_id":"fixture"}}"#
+priv const MESSAGE: str = r#"{"op":0,"s":3,"t":"MESSAGE_CREATE","d":{"id":"18446744073709551615","channel_id":"9007199254740993","guild_id":"7","author":{"id":"9","username":"A\u006ea"},"content":"!pi\u006eg","embeds":[]}}"#
+
+test "jitter, null first heartbeat, ACK, and the latest dispatch sequence" {
+    let s = Session.new(0, 250)
+    assert s.receive(HELLO, 100)? is .Identify
+    assert s.deadline() == 10100
+    assert s.tick(10099)? is .None
+    assert s.tick(10100)? == .Some(r#"{"op":1,"d":null}"#)
+    assert s.receive(r#"{"op":11}"#, 10104)? is .None
+    assert s.receive(READY, 10500)? is .Dispatch(.Ready(_))
+    assert s.receive(r#"{"op":0,"t":"FUTURE_DISPATCH","s":2,"d":{"id":"7"}}"#, 11000)? is .None
+    assert s.tick(50100)? == .Some(r#"{"op":1,"d":2}"#)
+    assert s.tick(90099)? is .None
+    assert (try s.tick(90100)) is .Err(.MissedAck)
+}
+
+test "server heartbeat request replies immediately without resetting the schedule" {
+    let s = Session.new(0, 500)
+    let _ = s.receive(HELLO, 0)?
+    let _ = s.receive(READY, 10)?
+    let .Heartbeat(payload) = s.receive(r#"{"op":1,"d":null}"#, 19999)? else {
+        fail Error.UnexpectedPacket
+    }
+    assert payload == r#"{"op":1,"d":1}"#
+    assert s.deadline() == 20000
+    assert s.tick(20000)? is .Some(_)
+    let _ = s.receive(r#"{"op":11,"d":null}"#, 20010)?
+    assert s.tick(60000)? is .Some(_)
+}
+
+test "typed READY and MESSAGE_CREATE retain exact snowflakes and unescaped text" {
+    let s = Session.new(0, 0)
+    let _ = s.receive(HELLO, 0)?
+    let .Dispatch(.Ready(r)) = s.receive(READY, 1)? else { fail Error.UnexpectedPacket }
+    assert r.user.username == "Aster"
+    assert r.user.bot
+    let .Dispatch(.MessageCreate(m)) = s.receive(MESSAGE, 2)? else { fail Error.UnexpectedPacket }
+    assert m.id.value == std.u64.MAX
+    assert m.channel_id.value == 9007199254740993
+    assert m.guild_id == .Some(sanguicord.GuildId { value: 7 })
+    assert m.author.id.value == 9
+    assert !m.author.bot
+    assert m.author.username == "Ana"
+    assert m.content == "!ping"
+    assert s.receive(MESSAGE, 3)? is .None
+    assert s.sequence() == .Some(3)
+}
+
+test "DMs have no guild and empty content remains empty" {
+    let s = Session.new(0, 0)
+    let _ = s.receive(HELLO, 0)?
+    let _ = s.receive(READY, 1)?
+    let dm = r#"{"op":0,"s":2,"t":"MESSAGE_CREATE","d":{"id":"4","channel_id":"9","author":{"id":"1","username":"B","bot":true},"content":""}}"#
+    let .Dispatch(.MessageCreate(m)) = s.receive(dm, 3)? else { fail Error.UnexpectedPacket }
+    assert m.guild_id is .None
+    assert m.author.bot
+    assert m.content.is_empty()
+}
+
+test "malformed input does not advance state" {
+    let s = Session.new(0, 0)
+    let _ = s.receive(HELLO, 0)?
+    let _ = s.receive(READY, 1)?
+    for id in ["", "0", "123/abc", "-5", "00", "18446744073709551616"] {
+        let frame = MESSAGE.replace("9007199254740993", id)
+        assert (try s.receive(frame, 2)) is .Err(.InvalidId)
+    }
+    for frame in ["", "null", "{", r#"{"op":11} {}"#, r#"{"op":11,"bad":}"#,
+        r#"{"op":0,"s":4,"t":"MESSAGE_CREATE","d":{}}"#,
+        MESSAGE.replace("username", "missing"),
+        MESSAGE.replace("\"id\":\"9\"", "\"id\":\"9\",\"bot\":\"false\"")] {
+        assert (try s.receive(frame, 2)) is .Err(.InvalidPayload)
+    }
+    assert s.sequence() == .Some(1)
+    assert s.receive(MESSAGE, 3)? is .Dispatch(_)
+}
+
+test "unusable sessions surface specific errors" {
+    let s = Session.new(100, 0)
+    assert (try s.receive(READY, 100)) is .Err(.UnexpectedPacket)
+    assert (try s.tick(15100)) is .Err(.HelloTimeout)
+    assert (try s.receive(HELLO.replace("40000", "0"), 100)) is .Err(.InvalidInterval)
+    let _ = s.receive(HELLO, 100)?
+    assert (try s.receive(HELLO, 101)) is .Err(.UnexpectedPacket)
+    assert (try s.receive(MESSAGE, 102)) is .Err(.UnexpectedPacket)
+    assert (try s.receive(r#"{"op":7,"d":null}"#, 102)) is .Err(.ReconnectRequested)
+    assert (try s.receive(r#"{"op":9,"d":false}"#, 102)) is .Err(.InvalidSession)
+}
+
+test "a flurry of heartbeat requests cannot exceed the Gateway send limit" {
+    let s = Session.new(0, 999)
+    let _ = s.receive(HELLO, 0)?
+    for i in 1..120 {
+        assert s.receive(r#"{"op":1}"#, i)? is .Heartbeat(_)
+    }
+    assert (try s.receive(r#"{"op":1}"#, 120)) is .Err(.SendLimit)
+    assert s.receive(r#"{"op":1}"#, 60000)? is .Heartbeat(_)
+}

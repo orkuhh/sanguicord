@@ -1,0 +1,182 @@
+namespace sanguicord.rest
+
+@derive(Copy, Eq, Show)
+pub enum Method { Get, Post, Put, Patch, Delete }
+
+pub fn Method.name(method: Method) -> str {
+    match method {
+        .Get => "GET", .Post => "POST", .Put => "PUT", .Patch => "PATCH", .Delete => "DELETE",
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum BuildError {
+    Empty, TooLong, InvalidId, InvalidPath, InvalidUrl, InvalidEmoji, InvalidLimit,
+    InvalidEmbed, InvalidComponent, InvalidCommand, InvalidInteraction, InvalidPermissions,
+    InvalidAttachment, InvalidPoll, InvalidPayload, Duplicate, InvalidToken, ContextRequired,
+}
+
+/// Only permit a single opaque path segment. Never accept a URL or query.
+pub fn valid_secret(value: str) -> bool {
+    if value.is_empty() || value.len() > 1024 || value == "." || value == ".." { return false }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if !(b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z' || b >= '0' && b <= '9' ||
+            b == '-' || b == '_' || b == '.') { return false }
+    }
+    true
+}
+
+
+/// A transport-independent request. The public path is safe to preview.
+/// Only the HTTP adapter needs to resolve an interaction credential.
+pub struct Request {
+    pub method: Method,
+    pub path: str,
+    pub body: str,
+    priv credential: Option<str> = .None,
+    priv audit: Option<str> = .None,
+    priv files: Vec<sanguicord.Upload> = [],
+    priv form: Option<FileForm> = .None,
+    pub callback_id: u64 = 0,
+    pub tag: str = "",
+    pub context: str = "",
+}
+
+pub fn Request.get(route: str) -> Request {
+    Request { method: .Get, path: "/api/v10$route", body: "" }
+}
+
+pub fn Request.post(route: str, body: str) -> Request {
+    Request { method: .Post, path: "/api/v10$route", body: body.clone() }
+}
+
+pub fn Request.patch(route: str, body: str) -> Request {
+    Request { method: .Patch, path: "/api/v10$route", body: body.clone() }
+}
+
+pub fn Request.put(route: str, body: str) -> Request {
+    Request { method: .Put, path: "/api/v10$route", body: body.clone() }
+}
+
+pub fn Request.delete(route: str) -> Request {
+    Request { method: .Delete, path: "/api/v10$route", body: "" }
+}
+
+pub fn Request.requires_auth(r: Request) -> bool { r.credential is .None }
+
+pub fn Request.audit_reason(r: Request) -> Option<str> { r.audit.clone() }
+
+pub fn Request.with_reason(move r: Request, reason: str) -> Request fails { BuildError } {
+    if reason.trim().is_empty() || reason.len() > 512 || !r.requires_auth() { fail .InvalidPayload }
+    let encoded = encode_segment(reason)
+    if encoded.len() > 512 { fail .TooLong }
+    r.audit = .Some(move encoded)
+    r
+}
+
+pub fn Request.authenticated_by(move r: Request, secret: str) -> Request fails { BuildError } {
+    if !valid_secret(secret) { fail .InvalidToken }
+    if !(r.path.starts_with("/api/v10/interactions/") || r.path.starts_with("/api/v10/webhooks/")) ||
+        !r.path.contains("/{token}") { fail .InvalidPath }
+    r.credential = .Some(secret.clone())
+    r
+}
+
+/// This return value may contain a webhook credential. Do not log it.
+pub fn Request.wire_path(r: Request) -> str fails { BuildError } {
+    if !r.path.starts_with("/api/v10/") || r.path.contains("..") || r.path.contains("//") ||
+        r.path.contains("#") || r.path.contains("\\") { fail .InvalidPath }
+    for i in 0..r.path.len() {
+        let b = r.path.byte(i)
+        if b <= 32 || b >= 127 { fail .InvalidPath }
+    }
+    if r.credential is .Some(token) {
+        if !(r.path.starts_with("/api/v10/interactions/") || r.path.starts_with("/api/v10/webhooks/")) ||
+            !r.path.contains("/{token}") { fail .InvalidPath }
+        return r.path.replace("{token}", token)
+    }
+    if r.path.contains("{token}") { fail .InvalidToken }
+    r.path.clone()
+}
+
+pub fn encode_segment(value: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let out = ""
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' ||
+            b == '-' || b == '_' || b == '.' || b == '~' {
+            out.push(value[i..i+1])
+        } else {
+            let hi = (b >> 4).to_u64()
+            let lo = (b & 15).to_u64()
+            out.push("%")
+            out.push(hex[hi..hi+1])
+            out.push(hex[lo..lo+1])
+        }
+    }
+    out
+}
+
+
+/// Add a query parameter using UTF-8 percent encoding for both parts.
+pub fn Request.query(move r: Request, key: str, value: str) -> Request fails { BuildError } {
+    if key.is_empty() { fail .InvalidPath }
+    let separator = if r.path.contains("?") { "&" } else { "?" }
+    r.path.push(separator)
+    r.path.push(encode_segment(key))
+    r.path.push("=")
+    r.path.push(encode_segment(value))
+    r
+}
+
+pub fn Request.with_json<T: std.Json>(move r: Request, value: T) -> Request {
+    r.body = std.json.encode(value)
+    r
+}
+
+/// Supply a complete, already encoded JSON value. Reject trailing documents.
+pub fn Request.with_body(move r: Request, json: str) -> Request fails { BuildError } {
+    let cursor = std.json.Cursor.new(json)
+    cursor.skip_value() ?? fail .InvalidPayload
+    if !cursor.at_end() { fail .InvalidPayload }
+    r.body = json.clone()
+    r
+}
+
+pub fn Request.action(move r: Request) -> sanguicord.Action { .Request(move r) }
+
+pub fn Request.endpoint(method: Method, route: str) -> Request fails { BuildError } {
+    if !route.starts_with("/") || route.starts_with("//") { fail .InvalidPath }
+    Request { method, path: "/api/v10$route", body: "" }
+}
+
+pub fn segment(text: str) -> str fails { BuildError } {
+    if text.is_empty() || text == "." || text == ".." { fail .InvalidPath }
+    encode_segment(text)
+}
+
+pub fn path_id(id: u64) -> str fails { BuildError } {
+    if id == 0 { fail .InvalidId }
+    "$id"
+}
+
+/// Request a result event on the original Gateway owner. Context is local
+/// application data. Neither the dispatch key nor context goes on the wire.
+pub fn Request.track(move r: Request, tag: str, context: str) -> Request {
+    r.tag = tag.clone()
+    r.context = context.clone()
+    r
+}
+
+pub struct Completion {
+    pub tag: str,
+    pub context: str,
+    pub result: Result<Response, Error>,
+    pub callback_id: u64 = 0,
+}
+
+pub fn Request.complete(move request: Request, move result: Result<Response, Error>) -> Completion {
+    Completion { tag: request.tag, context: request.context, result, callback_id: request.callback_id }
+}

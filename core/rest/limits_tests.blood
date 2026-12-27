@@ -1,0 +1,36 @@
+namespace sanguicord.rest
+
+test "pause on exhausted route and allow a fresh bucket" {
+    let last = Response { status: 201, remaining: .Some("0"), reset_after: .Some("2.0015") }
+    assert last.outcome(0)? == .Sent { wait_ms: 2002 }
+    let fresh = Response { status: 200, remaining: .Some("3"), reset_after: .Some("60") }
+    assert fresh.outcome(0)? == .Sent { wait_ms: 21 }
+}
+
+test "429 uses fractional seconds from the header or body without retrying early" {
+    let header = Response { status: 429, retry_after: .Some(" 1.25 ") }
+    assert header.outcome(0)? == .Retry { after_ms: 1250 }
+    let body = Response { status: 429, body: r#"{"global":true,"retry_after":0.1234}"# }
+    assert body.outcome(1)? == .Retry { after_ms: 124 }
+    let both = Response { status: 429, retry_after: .Some("2"), ..body }
+    assert both.outcome(2)? == .Retry { after_ms: 2000 }
+    assert (try both.outcome(3)) is .Err(.RetryExhausted { after_ms: 2000 })
+}
+
+test "malformed limits cannot spin or overflow a sleep" {
+    let missing = Response { status: 429, body: "rate limited" }
+    assert (try missing.outcome(0)) is .Err(.MissingRetryDelay)
+    let negative = Response { status: 429, retry_after: .Some("-1") }
+    assert (try negative.outcome(0)) is .Err(.InvalidRetryDelay)
+    let long = Response { status: 429, retry_after: .Some("1e40") }
+    assert (try long.outcome(0)) is .Err(.InvalidRetryDelay)
+    let zero = Response { status: 429, retry_after: .Some("0") }
+    assert zero.outcome(0)? == .Retry { after_ms: 21 }
+}
+
+test "non-rate-limit errors report only the HTTP status and Discord code" {
+    let denied = Response { status: 403, body: r#"{"code":50013,"message":"sensitive echo"}"# }
+    assert (try denied.outcome(0)) is .Err(.Rejected { status: 403, code: .Some(50013) })
+    let unavailable = Response { status: 502, body: "upstream unavailable" }
+    assert (try unavailable.outcome(0)) is .Err(.Rejected { status: 502, code: .None })
+}

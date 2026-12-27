@@ -1,0 +1,72 @@
+namespace sanguicord
+
+@derive(std.Json)
+priv struct Preferences { locale: str, compact: bool }
+
+test "application state survives Ready while the resource snapshot is reset" {
+    let client = Client.new(.{})
+    client.cache = CacheConfig { channels: 5 }
+    client.on_event { mut ctx, event =>
+        if event is .Ready(_) {
+            let count = ctx.state.increment("ready")
+            return .Log("$count")
+        }
+        .Ignore
+    }
+    let ctx = client.context()
+    ctx.state.set("prefs", Preferences { locale: "pl", compact: true })
+    let _ = client.dispatch_in(mut ctx, ready_event())
+    let ch = Channel { id: ChannelId { value: 5 }, name: .Some("general") }
+    let _ = client.dispatch_in(mut ctx, .ChannelCreate(move ch))
+    assert ctx.cache.channel_count() == 1
+    let batch = client.dispatch_in(mut ctx, ready_event()).prepare()?
+    assert batch.logs == ["2"]
+    assert ctx.cache.channel_count() == 0
+    let .Some(prefs) = ctx.state.get<Preferences>("prefs")? else { fail std.Malformed { at: 2 } }
+    assert prefs.locale == "pl" && prefs.compact
+    ctx.state.remove("prefs")
+    assert ctx.state.get<Preferences>("prefs")? is .None
+}
+
+test "partial thread sync preserves unrelated channels and parent threads" {
+    let c = Cache.new(channels: 10)
+    let s = fixture_session()?
+    let initial = r#"{"id":"7","channels":[{"id":"1","type":0},{"id":"2","type":0}],"threads":[{"id":"3","parent_id":"1","type":11},{"id":"4","parent_id":"2","type":12}]}"#
+    c.update(fixture(mut s, "GUILD_CREATE", initial)?)
+    let patch = r#"{"guild_id":"7","channel_ids":["1"],"threads":[{"id":"5","parent_id":"1","type":11}]}"#
+    c.update(fixture(mut s, "THREAD_LIST_SYNC", patch)?)
+    assert c.channel_count() == 4
+    assert c.channel(ChannelId { value: 3 }) is .None
+    assert c.channel(ChannelId { value: 4 }) is .Some(_)
+    assert c.channel(ChannelId { value: 5 }) is .Some(_)
+}
+
+test "different command kinds may share a name without clobbering the other binding" {
+    let bot = Client.new(.{})
+    bot.command(Command.slash("test", "Test")) { move i => i.reply("old") }
+    bot.command(Command.user("test")) { move i => i.reply("user") }
+    bot.command(Command.slash("test", "Better")) { move i => i.reply("slash") }
+    let requests = bot.registrations(ApplicationId { value: 3 }, .Global)?
+    assert requests.len() == 2
+    let command = interaction(2, r#"{"type":1,"name":"test"}"#)?
+    let user = interaction(2, r#"{"type":2,"name":"test","target_id":"5"}"#)?
+    let one = bot.dispatch(.InteractionCreate(move command)).prepare()?
+    let two = bot.dispatch(.InteractionCreate(move user)).prepare()?
+    assert one.requests[0].body.contains("slash") && two.requests[0].body.contains("user")
+}
+
+test "a stop action may log but cannot ambiguously enqueue unconfirmed work at shutdown" {
+    let c = Client.new(.{})
+    c.gateway.shard = .Some(Shard { index: 1, count: 2 })
+    let ctx = c.context()
+    assert ctx.shard == c.gateway.shard
+    let stopped = Action.Batch([.Log("Done"), .Stop]).prepare_in(mut ctx)?
+    assert stopped.stop && stopped.logs == ["Done"]
+    let channel = ChannelId { value: 3 }
+    let invalid = Action.Batch([channel.send("never sent"), .Stop])
+    assert (try invalid.prepare()) is .Err(.InvalidPayload)
+    let request = sanguicord.rest.routes.get_my_user()?
+    let pending = request.then { move _ => .Stop }
+    let batch = Action.Batch([move pending, .Stop])
+    assert (try batch.prepare_in(mut ctx)) is .Err(.InvalidPayload) && ctx.pending() == 0
+}

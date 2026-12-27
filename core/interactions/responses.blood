@@ -1,0 +1,114 @@
+namespace sanguicord
+
+@derive(Copy, Eq)
+pub enum Visibility { Public, Ephemeral }
+
+priv fn callback(i: Interaction, kind: u64, data: str) -> sanguicord.rest.Request
+    fails { sanguicord.rest.BuildError } {
+    let allowed = match kind {
+        4 | 5 => i.kind is .Command | .Button | .MenuAction | .Select | .Modal,
+        6 | 7 => i.kind is .Button | .MenuAction | .Select || i.kind is .Modal && i.message_id is .Some(_),
+        8 => i.kind is .Autocomplete,
+        9 => i.kind is .Command | .Button | .MenuAction | .Select,
+        _ => false,
+    }
+    if !allowed { fail .InvalidInteraction }
+    let obj = object()
+    obj.put("type", kind)
+    if !data.is_empty() { obj.node("data", data) }
+    let route = "/interactions/${i.id.value}/{token}/callback"
+    sanguicord.rest.Request.post(route, obj.finish()).authenticated_by(i.token)?
+}
+
+priv fn reply_callback(i: Interaction, kind: u64, move m: Message, visibility: Visibility)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    let data = message_json(m, .None, kind == 7, visibility is .Ephemeral)?
+    let req = callback(i, kind, data)?
+    req.with_uploads(move m.files)
+}
+
+pub fn Interaction.reply(i: Interaction, text: str) -> Action {
+    i.respond(Message.text(text), .Public)
+}
+
+pub fn Interaction.ephemeral(i: Interaction, text: str) -> Action {
+    i.respond(Message.text(text), .Ephemeral)
+}
+
+pub fn Interaction.respond(i: Interaction, move m: Message, visibility: Visibility) -> Action {
+    Action.from_request(try reply_callback(i, 4, move m, visibility))
+}
+
+pub fn Interaction.update(i: Interaction, move m: Message) -> Action {
+    Action.from_request(try reply_callback(i, 7, move m, .Public))
+}
+
+pub fn Interaction.defer_reply(i: Interaction, visibility: Visibility) -> Action {
+    let data = if visibility is .Ephemeral { "{\"flags\":64}" } else { "" }
+    Action.from_request(try callback(i, 5, data))
+}
+
+pub fn Interaction.defer_update(i: Interaction) -> Action {
+    Action.from_request(try callback(i, 6, ""))
+}
+
+pub fn Interaction.show_modal(i: Interaction, modal: Modal) -> Action {
+    let data = modal.json() catch { e => return .Invalid(e) }
+    Action.from_request(try callback(i, 9, data))
+}
+
+pub fn Interaction.suggest(i: Interaction, choices: Vec<Choice>) -> Action {
+    if choices.len() > 25 { return .Invalid(.InvalidLimit) }
+    let items: Vec<str> = []
+    for choice in choices {
+        let item = choice_json(choice, 0) catch { e => return .Invalid(e) }
+        items.push(move item)
+    }
+    let obj = object()
+    obj.array("choices", items)
+    Action.from_request(try callback(i, 8, obj.finish()))
+}
+
+priv fn interaction_webhook(i: Interaction) -> str { "/webhooks/${i.application_id.value}/{token}" }
+
+priv fn send_webhook(i: Interaction, move m: Message, visibility: Visibility, target: str)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if i.kind is .Autocomplete | .Other { fail .InvalidInteraction }
+    let url = interaction_webhook(i)
+    let editing = !target.is_empty()
+    let body = message_json(m, .None, editing, visibility is .Ephemeral)?
+    let req = if editing {
+        sanguicord.rest.Request.patch("$url/messages/$target", body)
+    } else { sanguicord.rest.Request.post(url, body) }
+    let signed = req.authenticated_by(i.token)?
+    signed.with_uploads(move m.files)
+}
+
+pub fn Interaction.follow_up(i: Interaction, move m: Message, visibility: Visibility) -> Action {
+    Action.from_request(try send_webhook(i, move m, visibility, ""))
+}
+
+pub fn Interaction.edit_original(i: Interaction, move m: Message) -> Action {
+    Action.from_request(try send_webhook(i, move m, .Public, "@original"))
+}
+
+pub fn Interaction.edit_follow_up(i: Interaction, id: MessageId, move m: Message) -> Action {
+    if id.value == 0 { return .Invalid(.InvalidId) }
+    Action.from_request(try send_webhook(i, move m, .Public, "${id.value}"))
+}
+
+pub fn Interaction.original(i: Interaction) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    let path = "${interaction_webhook(i)}/messages/@original"
+    sanguicord.rest.Request.get(path).authenticated_by(i.token)?
+}
+
+pub fn Interaction.delete_original(i: Interaction) -> Action {
+    let path = "${interaction_webhook(i)}/messages/@original"
+    Action.from_request(try sanguicord.rest.Request.delete(path).authenticated_by(i.token))
+}
+
+pub fn Interaction.delete_follow_up(i: Interaction, id: MessageId) -> Action {
+    if id.value == 0 { return .Invalid(.InvalidId) }
+    let path = "${interaction_webhook(i)}/messages/${id.value}"
+    Action.from_request(try sanguicord.rest.Request.delete(path).authenticated_by(i.token))
+}

@@ -1,0 +1,18 @@
+namespace sanguicord.examples
+
+/// The same bot runs against local frames or a live connection.
+pub fn ping_client() -> sanguicord.Client {
+    let client = sanguicord.Client.new(
+        guilds: true,
+        guild_messages: true,
+        message_content: true,
+    )
+    client.on_ready { move ready => .Log("Ready as ${ready.user.username}") }
+    client.on_message_create { move message =>
+        if message.is_bot() || message.content != "!ping" {
+            return .Ignore
+        }
+        message.reply("Pong!")
+    }
+    client
+}

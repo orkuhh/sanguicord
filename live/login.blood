@@ -1,0 +1,167 @@
+namespace sanguicord.live
+
+priv fn connect(url: str, config: http.WsDialConfig) -> http.WsConn
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        http.HostLookup } fails { Error } {
+    http.WsConn.connect(url, [("User-Agent", USER_AGENT)], .None, config) ?? fail .GatewayConnect
+}
+
+// A resume URL is server-supplied. Keep the token restricted to Discord's
+// Gateway hosts. Do not follow a supplied port, path, userinfo, or query.
+priv fn resume_url(url: str, original: str) -> str fails { Error } {
+    if url == "wss://gateway.discord.gg" || url == "wss://gateway.discord.gg/" {
+        return original.clone()
+    }
+    let base = if url.ends_with("/") { url[0..url.len()-1].clone() } else { url.clone() }
+    let prefix = "wss://gateway-"
+    let suffix = ".discord.gg"
+    if !base.starts_with(prefix) || !base.ends_with(suffix) ||
+        base.len() <= prefix.len() + suffix.len() || base.len() > 80 { fail .InvalidDiscovery }
+    for i in prefix.len()..(base.len()-suffix.len()) {
+        let c = base.byte(i)
+        if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') { fail .InvalidDiscovery }
+    }
+    "$base/?v=10&encoding=json"
+}
+
+priv fn recovery(error: Error) -> sanguicord.gateway.Recovery {
+    match error {
+        .GatewayClosed { code } => sanguicord.gateway.after_close(code),
+        .Gateway(e) => sanguicord.gateway.after_error(e),
+        .GatewayConnect | .GatewayRead | .GatewayWrite | .ReadyTimeout => .Resume,
+        _ => .Stop,
+    }
+}
+
+priv fn gateway_worker(client: sanguicord.Client, token: Token, url: str, config: http.WsDialConfig,
+    queue: std.sync.Channel<sanguicord.rest.Request>, callbacks: std.sync.Channel<sanguicord.rest.Request>,
+    completed: std.sync.Channel<sanguicord.rest.Completion>, budget: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Stdio, std.tasks.Tasks, http.HostLookup } fails { Error } {
+    let ctx = client.context()
+    let session = new_session()?
+    session.include_unknown = client.gateway.include_unknown
+    let pending: u64 = 0
+    let attempts: u64 = 0
+    let remaining = budget
+    let endpoint = url.clone()
+    loop {
+        if std.tasks.scope_cancelled() { fail .Cancelled }
+        let started = now_ms()
+        let outcome = try {
+            if session.ticket() is .None && remaining == 0 { fail Error.NoSessions }
+            let ws = connect(endpoint, config)?
+            if session.ticket() is .None { remaining -= 1 }
+            listen(client, token, move ws, mut session, mut ctx, queue, callbacks, completed, mut pending)?
+        }
+        let .Err(error) = outcome else { return }
+        if std.tasks.scope_cancelled() { fail .Cancelled }
+        let mode = recovery(error)
+        if mode is .Stop { fail error }
+        if session.is_ready() && now_ms() >= started + 60_000 { attempts = 0 }
+        if attempts >= client.gateway.max_reconnects { fail error }
+        let resume = mode is .Resume && session.ticket() is .Some(_)
+        if !resume && remaining == 0 { fail .NoSessions }
+        endpoint = url.clone()
+        if resume {
+            if session.ticket() is .Some(ticket) { endpoint = resume_url(ticket.url, url)? }
+        }
+        let jitter = std.rand.below(1000) ?? fail .RandomUnavailable
+        let wait = sanguicord.gateway.retry_delay_ms(attempts, jitter, resume)
+        if error is .Gateway(.ReconnectRequested) && resume && attempts == 0 { wait = 0 }
+        if error is .Gateway(.ResumeRequested) { wait = std.num.max(wait, 1000 + jitter) }
+        if error is .GatewayClosed { code: 4008 } { wait = std.num.max(wait, 60_000) }
+        attempts += 1
+        std.sys.Stdio.eprintln("Sanguicord reconnect $attempts, resume=$resume, delay=${wait}ms ($error)")
+        if wait > 0 { pause(wait)? }
+        let heartbeat_jitter = std.rand.below(1000) ?? fail .RandomUnavailable
+        session.reconnect(now_ms(), heartbeat_jitter, resume)
+    }
+}
+
+/// Check authentication and intent access, then close at Ready. This path
+/// never starts a reply worker or dispatches events to application handlers.
+pub fn check_login(intents: sanguicord.Intents, move token: Token) -> sanguicord.Ready
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    defer token.clear()
+    provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
+        let url = discover(token, API_ORIGIN)?
+        let ws = connect(url, .{})?
+        let session = new_session() catch {
+            e => {
+                ws.abort()
+                fail e
+            },
+        }
+        let until = http.read_deadline(std.sys.Clock.now(), 30000)
+        let result = try next_dispatch(mut ws, mut session, token, intents, .{}, until)
+        ws.close(http.WsClose.normal(), 1500)
+        let event = result?
+        let .Ready(ready) = move event else { fail .GatewayRead }
+        ready
+    }
+}
+
+// Interaction callbacks have a short acknowledgement deadline. Keep them
+// on a separate FIFO so bot-token 429s cannot block them. Both queues live
+// through resumable disconnects. No ambiguous POST is retried.
+priv fn run_session(client: sanguicord.Client, token: Token, url: str,
+    config: http.WsDialConfig, origin: str, budget: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Stdio, std.tasks.Tasks, http.HostLookup, http.Client } fails { Error } {
+    let capacity = client.gateway.queue_capacity
+    if capacity == 0 || capacity > 65536 { fail .InvalidConfig }
+    let queue = std.sync.Channel.new<sanguicord.rest.Request>(capacity)
+    defer std.sync.Channel.release(move queue)
+    let callbacks = std.sync.Channel.new<sanguicord.rest.Request>(capacity)
+    defer std.sync.Channel.release(move callbacks)
+    let completed = std.sync.Channel.new<sanguicord.rest.Completion>(capacity * 2)
+    defer std.sync.Channel.release(move completed)
+    let auth = "Bot ${token.raw}"
+    defer std.text.zeroize(mut auth)
+    let strict = client.gateway.stop_on_http_error
+    scope {
+        let stop = std.tasks.scope_token()
+        let worker = fork {
+            let result = try rest_worker(auth, origin, strict, capacity, queue, completed)
+            if stop.is_cancelled() { Result<(), Error>.Ok(()) } else {
+                stop.cancel()
+                result
+            }
+        }
+        let fast = fork {
+            let result = try rest_worker("", origin, strict, capacity, callbacks, completed)
+            if stop.is_cancelled() { Result<(), Error>.Ok(()) } else {
+                stop.cancel()
+                result
+            }
+        }
+        let gateway = try gateway_worker(client, token, url, config, queue, callbacks, completed, budget)
+        stop.cancel()
+        let normal_result = std.tasks.Task.join_ok(move worker)
+        let callback_result = std.tasks.Task.join_ok(move fast)
+        normal_result?
+        callback_result?
+        gateway?
+    }
+}
+
+/// Run the configured shard with bounded retries and session replay. The
+/// token is consumed and cleared even on discovery or transport errors.
+pub fn login(client: sanguicord.Client, move token: Token)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Stdio, std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    defer token.clear()
+    provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
+        let info = discovery(discovery_body(token, API_ORIGIN)?, client.gateway.shard)?
+        run_session(client, token, info.url, .{}, API_ORIGIN, info.session_start_limit.remaining)?
+    }
+}
+
+/// Convenience entry point for bots configured through DISCORD_TOKEN.
+pub fn run(client: sanguicord.Client)
+    needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
+        std.sys.TlsRoots, std.sys.Stdio, std.sys.Dns, std.tasks.Tasks } fails { TokenError, Error } {
+    login(client, Token.from_env()?)?
+}

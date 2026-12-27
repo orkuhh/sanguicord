@@ -1,0 +1,197 @@
+namespace sanguicord
+
+priv enum ChoiceValue { Text(str), Integer(i64), Number(f64) }
+
+pub struct Choice { priv name: str, priv value: ChoiceValue }
+
+pub fn Choice.text(name: str, value: str) -> Choice {
+    Choice { name: name.clone(), value: .Text(value.clone()) }
+}
+
+pub fn Choice.integer(name: str, value: i64) -> Choice {
+    Choice { name: name.clone(), value: .Integer(value) }
+}
+
+pub fn Choice.number(name: str, value: f64) -> Choice {
+    Choice { name: name.clone(), value: .Number(value) }
+}
+
+priv fn choice_json(choice: Choice, kind: u64) -> str fails { sanguicord.rest.BuildError } {
+    if !fits(choice.name, 100) { fail .InvalidCommand }
+    let obj = object()
+    obj.put("name", choice.name)
+    match choice.value {
+        .Text(value) => {
+            if kind != 0 && kind != 3 || units(value) > 100 { fail .InvalidCommand }
+            obj.put("value", value)
+        },
+        .Integer(value) => {
+            if kind != 0 && kind != 4 && kind != 10 ||
+                value < -9007199254740991 || value > 9007199254740991 { fail .InvalidCommand }
+            obj.put("value", value)
+        },
+        .Number(value) => {
+            if kind != 0 && kind != 10 || !(value >= -9007199254740992.0 && value <= 9007199254740992.0) {
+                fail .InvalidCommand
+            }
+            obj.put("value", value)
+        },
+    }
+    obj.finish()
+}
+
+pub struct CommandOption {
+    priv kind: u64,
+    priv name: str,
+    priv description: str,
+    priv required: bool = false,
+    priv autocomplete: bool = false,
+    priv choices: Vec<Choice> = [],
+    priv children: Vec<CommandOption> = [],
+    priv length: Option<(u64, u64)> = .None,
+    priv range: Option<(i64, i64)> = .None,
+}
+
+pub fn CommandOption.subcommand(name: str, description: str) -> CommandOption {
+    CommandOption { kind: 1, name: name.clone(), description: description.clone() }
+}
+
+pub fn CommandOption.group(name: str, description: str) -> CommandOption {
+    CommandOption { kind: 2, name: name.clone(), description: description.clone() }
+}
+
+pub fn CommandOption.text(name: str, description: str) -> CommandOption {
+    CommandOption { kind: 3, name: name.clone(), description: description.clone() }
+}
+
+pub fn CommandOption.integer(name: str, description: str) -> CommandOption {
+    CommandOption { kind: 4, name: name.clone(), description: description.clone() }
+}
+
+pub fn CommandOption.boolean(name: str, description: str) -> CommandOption {
+    CommandOption { kind: 5, name: name.clone(), description: description.clone() }
+}
+
+pub fn CommandOption.user(name: str, description: str) -> CommandOption {
+    CommandOption { kind: 6, name: name.clone(), description: description.clone() }
+}
+
+pub fn CommandOption.channel(name: str, description: str) -> CommandOption {
+    CommandOption { kind: 7, name: name.clone(), description: description.clone() }
+}
+
+pub fn CommandOption.role(name: str, description: str) -> CommandOption {
+    CommandOption { kind: 8, name: name.clone(), description: description.clone() }
+}
+
+pub fn CommandOption.mentionable(name: str, description: str) -> CommandOption {
+    CommandOption { kind: 9, name: name.clone(), description: description.clone() }
+}
+
+pub fn CommandOption.number(name: str, description: str) -> CommandOption {
+    CommandOption { kind: 10, name: name.clone(), description: description.clone() }
+}
+
+pub fn CommandOption.attachment(name: str, description: str) -> CommandOption {
+    CommandOption { kind: 11, name: name.clone(), description: description.clone() }
+}
+
+pub fn CommandOption.required(move opt: CommandOption) -> CommandOption {
+    opt.required = true
+    opt
+}
+
+pub fn CommandOption.autocomplete(move opt: CommandOption) -> CommandOption {
+    opt.autocomplete = true
+    opt
+}
+
+pub fn CommandOption.choice(move opt: CommandOption, move choice: Choice) -> CommandOption {
+    opt.choices.push(move choice)
+    opt
+}
+
+pub fn CommandOption.option(move opt: CommandOption, move child: CommandOption) -> CommandOption {
+    opt.children.push(move child)
+    opt
+}
+
+pub fn CommandOption.length(move opt: CommandOption, min: u64, max: u64) -> CommandOption {
+    opt.length = .Some((min, max))
+    opt
+}
+
+pub fn CommandOption.range(move opt: CommandOption, min: i64, max: i64) -> CommandOption {
+    opt.range = .Some((min, max))
+    opt
+}
+
+priv fn command_name(name: str) -> bool {
+    if !fits(name, 32) { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c < 128 && !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+            return false
+        }
+    }
+    true
+}
+
+// Discord permits a flat list of arguments, subcommands, or a mix of
+// subcommands and groups. No level below a subcommand can have more branches.
+priv fn options_json(options: Vec<CommandOption>, parent: u64) -> str
+    fails { sanguicord.rest.BuildError } {
+    if options.len() > 25 { fail .InvalidCommand }
+    let names = Set.new<str>()
+    let optional = false
+    let nested = false
+    let plain = false
+    let items: Vec<str> = []
+    for opt in options {
+        if !names.insert(opt.name.clone()) { fail .Duplicate }
+        if !command_name(opt.name) || !fits(opt.description, 100) { fail .InvalidCommand }
+        if opt.kind <= 2 {
+            if parent == 1 || parent == 2 && opt.kind != 1 || opt.required ||
+                opt.kind == 2 && opt.children.is_empty() { fail .InvalidCommand }
+            nested = true
+        } else {
+            if parent == 2 || !opt.children.is_empty() || optional && opt.required { fail .InvalidCommand }
+            plain = true
+            if !opt.required { optional = true }
+        }
+        if nested && plain { fail .InvalidCommand }
+        let item = object()
+        item.put("type", opt.kind)
+        item.put("name", opt.name)
+        item.put("description", opt.description)
+        if opt.required { item.put("required", true) }
+        if !opt.children.is_empty() { item.node("options", options_json(opt.children, opt.kind)?) }
+        if opt.autocomplete {
+            if !opt.choices.is_empty() || !(opt.kind == 3 || opt.kind == 4 || opt.kind == 10) {
+                fail .InvalidCommand
+            }
+            item.put("autocomplete", true)
+        }
+        if !opt.choices.is_empty() {
+            if opt.choices.len() > 25 { fail .InvalidCommand }
+            let choices: Vec<str> = []
+            for choice in opt.choices { choices.push(choice_json(choice, opt.kind)?) }
+            item.array("choices", choices)
+        }
+        if opt.length is .Some(bounds) {
+            let (min, max) = bounds
+            if opt.kind != 3 || max == 0 || min > max || max > 6000 { fail .InvalidCommand }
+            item.put("min_length", min)
+            item.put("max_length", max)
+        }
+        if opt.range is .Some(bounds) {
+            let (min, max) = bounds
+            if !(opt.kind == 4 || opt.kind == 10) || min > max ||
+                min < -9007199254740991 || max > 9007199254740991 { fail .InvalidCommand }
+            item.put("min_value", min)
+            item.put("max_value", max)
+        }
+        items.push(item.finish())
+    }
+    json_array(items)
+}

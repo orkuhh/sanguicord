@@ -1,0 +1,8 @@
+Package {
+    name: "sanguicord.examples"
+    entry: "sanguicord.examples.offline.main"
+    deps: [
+        Dep { name: "sanguicord", caps: [] }
+        Dep { name: "sanguicord.live", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+    ]
+}

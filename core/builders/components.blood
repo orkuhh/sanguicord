@@ -1,0 +1,206 @@
+namespace sanguicord
+
+@derive(Copy, Eq)
+pub enum ButtonStyle { Primary, Secondary, Success, Danger, Link }
+
+pub struct Button {
+    priv style: ButtonStyle,
+    priv target: str,
+    priv label: str,
+    priv emoji: Option<str> = .None,
+    priv disabled: bool = false,
+}
+
+pub fn Button.primary(id: str, label: str) -> Button {
+    Button { style: .Primary, target: id.clone(), label: label.clone() }
+}
+
+pub fn Button.secondary(id: str, label: str) -> Button {
+    Button { style: .Secondary, target: id.clone(), label: label.clone() }
+}
+
+pub fn Button.success(id: str, label: str) -> Button {
+    Button { style: .Success, target: id.clone(), label: label.clone() }
+}
+
+pub fn Button.danger(id: str, label: str) -> Button {
+    Button { style: .Danger, target: id.clone(), label: label.clone() }
+}
+
+pub fn Button.link(url: str, label: str) -> Button {
+    Button { style: .Link, target: url.clone(), label: label.clone() }
+}
+
+pub fn Button.emoji(move b: Button, name: str) -> Button {
+    b.emoji = .Some(name.clone())
+    b
+}
+
+pub fn Button.disabled(move b: Button) -> Button {
+    b.disabled = true
+    b
+}
+
+priv fn custom_id(mut ids: Set<str>, value: str) fails { sanguicord.rest.BuildError } {
+    if !fits(value, 100) { fail .InvalidComponent }
+    if !ids.insert(value.clone()) { fail .Duplicate }
+}
+
+priv fn button_json(button: Button, mut ids: Set<str>) -> str fails { sanguicord.rest.BuildError } {
+    if units(button.label) > 80 || button.label.trim().is_empty() && button.emoji is .None {
+        fail .InvalidComponent
+    }
+    let obj = object()
+    obj.put("type", 2u64)
+    let style: u64 = match button.style {
+        .Primary => 1, .Secondary => 2, .Success => 3, .Danger => 4, .Link => 5,
+    }
+    obj.put("style", style)
+    if button.style is .Link {
+        if !web_url(button.target) { fail .InvalidUrl }
+        obj.put("url", button.target)
+    } else {
+        custom_id(mut ids, button.target)?
+        obj.put("custom_id", button.target)
+    }
+    if !button.label.is_empty() { obj.put("label", button.label) }
+    if button.emoji is .Some(name) {
+        if !fits(name, 64) { fail .InvalidComponent }
+        let emoji = object()
+        emoji.put("name", name)
+        obj.node("emoji", emoji.finish())
+    }
+    if button.disabled { obj.put("disabled", true) }
+    obj.finish()
+}
+
+@derive(Copy, Eq)
+pub enum SelectKind { String, User, Role, Mentionable, Channel }
+
+pub struct SelectOption {
+    pub label: str,
+    pub value: str,
+    pub description: str = "",
+    pub selected: bool = false,
+}
+
+pub fn SelectOption.new(label: str, value: str) -> SelectOption {
+    SelectOption { label: label.clone(), value: value.clone() }
+}
+
+pub struct SelectMenu {
+    priv kind: SelectKind,
+    priv id: str,
+    priv placeholder: str = "",
+    priv min: u64 = 1,
+    priv max: u64 = 1,
+    priv disabled: bool = false,
+    priv options: Vec<SelectOption> = [],
+}
+
+pub fn SelectMenu.new(id: str) -> SelectMenu { SelectMenu { kind: .String, id: id.clone() } }
+
+pub fn SelectMenu.entities(id: str, kind: SelectKind) -> SelectMenu {
+    SelectMenu { id: id.clone(), kind }
+}
+
+pub fn SelectMenu.option(move menu: SelectMenu, label: str, value: str) -> SelectMenu {
+    menu.choice(label, value, "", false)
+}
+
+pub fn SelectMenu.choice(move menu: SelectMenu, label: str, value: str, description: str,
+    selected: bool) -> SelectMenu {
+    menu.options.push(SelectOption {
+        label: label.clone(), value: value.clone(), description: description.clone(), selected,
+    })
+    menu
+}
+
+pub fn SelectMenu.placeholder(move menu: SelectMenu, text: str) -> SelectMenu {
+    menu.placeholder = text.clone()
+    menu
+}
+
+pub fn SelectMenu.range(move menu: SelectMenu, min: u64, max: u64) -> SelectMenu {
+    menu.min = min
+    menu.max = max
+    menu
+}
+
+pub fn SelectMenu.disabled(move menu: SelectMenu) -> SelectMenu {
+    menu.disabled = true
+    menu
+}
+
+priv fn select_options(options_in: Vec<SelectOption>, max: u64) -> Vec<str> fails { sanguicord.rest.BuildError } {
+    let options: Vec<str> = []
+    let values = Set.new<str>()
+    let selected: u64 = 0
+    for opt in options_in {
+        if !fits(opt.value, 100) || !fits(opt.label, 100) || units(opt.description) > 100 {
+            fail .InvalidComponent
+        }
+        if !values.insert(opt.value.clone()) { fail .Duplicate }
+        let item = object()
+        item.put("label", opt.label)
+        item.put("value", opt.value)
+        if !opt.description.is_empty() { item.put("description", opt.description) }
+        if opt.selected {
+            selected += 1
+            item.put("default", true)
+        }
+        options.push(item.finish())
+    }
+    if selected > max { fail .InvalidComponent }
+    options
+}
+
+priv fn menu_json(menu: SelectMenu, mut ids: Set<str>, modal: bool) -> str fails { sanguicord.rest.BuildError } {
+    custom_id(mut ids, menu.id)?
+    if menu.min > menu.max || menu.max == 0 || menu.max > 25 || units(menu.placeholder) > 150 {
+        fail .InvalidComponent
+    }
+    let kind: u64 = match menu.kind {
+        .String => 3, .User => 5, .Role => 6, .Mentionable => 7, .Channel => 8,
+    }
+    let obj = object()
+    obj.put("type", kind)
+    obj.put("custom_id", menu.id)
+    obj.put("min_values", menu.min)
+    obj.put("max_values", menu.max)
+    if !menu.placeholder.is_empty() { obj.put("placeholder", menu.placeholder) }
+    if modal {
+        if menu.disabled { fail .InvalidComponent }
+        obj.put("required", menu.min > 0)
+    } else if menu.disabled { obj.put("disabled", true) }
+    if menu.kind is .String {
+        if menu.options.len() < menu.max || menu.options.len() > 25 { fail .InvalidComponent }
+        obj.array("options", select_options(menu.options, menu.max)?)
+    } else if !menu.options.is_empty() { fail .InvalidComponent }
+    obj.finish()
+}
+
+priv enum Row { Buttons(Vec<Button>), Select(SelectMenu) }
+
+priv fn row_json(row: Row, mut ids: Set<str>) -> str fails { sanguicord.rest.BuildError } {
+    let items: Vec<str> = []
+    match row {
+        .Buttons(buttons) => {
+            if buttons.is_empty() || buttons.len() > 5 { fail .InvalidComponent }
+            for button in buttons { items.push(button_json(button, mut ids)?) }
+        },
+        .Select(menu) => items.push(menu_json(menu, mut ids, false)?),
+    }
+    let obj = object()
+    obj.put("type", 1u64)
+    obj.array("components", items)
+    obj.finish()
+}
+
+priv fn rows_json(rows: Vec<Row>) -> str fails { sanguicord.rest.BuildError } {
+    if rows.len() > 5 { fail .InvalidComponent }
+    let ids = Set.new<str>()
+    let encoded: Vec<str> = []
+    for row in rows { encoded.push(row_json(row, mut ids)?) }
+    json_array(encoded)
+}

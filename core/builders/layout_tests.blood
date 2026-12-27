@@ -1,0 +1,41 @@
+namespace sanguicord
+
+test "components v2 renders containers, sections and accessible media with a single flag" {
+    let details = Layout.new().text("## Plants")
+        .section(["Add an herb"], .Button(Button.success("add", "Add")))
+        .separator(true, .Small)
+        .gallery([Media { url: "https://example.org/mint.png", description: "Mint leaves" }])
+        .file("list.txt", false)
+    let layout = Layout.new().container(move details, .Some(0x33aa11), false)
+    let msg = Message.layout(move layout).upload(Upload.new("list.txt", std.bytes.of_str("Mint")))
+    let body = msg.json()?
+    let root = std.json.Cursor.new(body)
+    assert root.field("flags")?.as_u64()? == 32768
+    assert root.get_field("content")? is .None && root.get_field("embeds")? is .None
+    let container = root.field("components")?.index(0)?
+    assert container.field("type")?.as_u64()? == 17
+    let children = container.field("components")?
+    assert children.index(1)?.field("accessory")?.field("custom_id")?.as_str()? == "add"
+    assert children.index(3)?.field("items")?.index(0)?.field("description")?.as_str()? == "Mint leaves"
+    assert children.index(4)?.field("file")?.field("url")?.as_str()? == "attachment://list.txt"
+    let webhook = WebhookId { value: 10 }
+    let request = webhook.execute("fake.key", move msg, false)?
+    assert request.path.ends_with("?wait=false&with_components=true")
+}
+
+test "component budgets are shared across nested controls and incompatible message fields fail" {
+    let mixed = Message.layout(Layout.new().text("hello")).content("classic")
+    assert (try mixed.json()) is .Err(.InvalidComponent)
+    let nested = Layout.new().container(Layout.new().text("A"), .None, false)
+    let invalid = Layout.new().container(move nested, .None, false)
+    assert (try invalid.json()) is .Err(.InvalidComponent)
+    let buttons = Layout.new().buttons([Button.danger("dup", "B")])
+    let duplicate = Layout.new().section(["Hello"], .Button(Button.primary("dup", "A")))
+        .container(move buttons, .None, false)
+    assert (try duplicate.json()) is .Err(.Duplicate)
+    let layout = Layout.new()
+    for _ in 0..40 { layout = layout.text("Hello") }
+    assert (try layout.json()) is .Ok(_)
+    layout = layout.text("41")
+    assert (try layout.json()) is .Err(.InvalidComponent)
+}

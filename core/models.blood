@@ -1,0 +1,298 @@
+namespace sanguicord
+
+/// Snowflakes travel as decimal strings in Discord JSON. A channel can never
+/// accidentally occupy the user slot of a REST method.
+@derive(Copy, Eq, Hash)
+pub struct ChannelId { pub value: u64 }
+
+@derive(Copy, Eq, Hash)
+pub struct MessageId { pub value: u64 }
+
+@derive(Copy, Eq, Hash)
+pub struct GuildId { pub value: u64 }
+
+@derive(Copy, Eq, Hash)
+pub struct UserId { pub value: u64 }
+
+@derive(Copy, Eq, Hash)
+pub struct RoleId { pub value: u64 }
+
+@derive(Copy, Eq, Hash)
+pub struct ApplicationId { pub value: u64 }
+
+@derive(Copy, Eq, Hash)
+pub struct InteractionId { pub value: u64 }
+
+@derive(Copy, Eq, Hash)
+pub struct CommandId { pub value: u64 }
+
+@derive(Copy, Eq, Hash)
+pub struct AttachmentId { pub value: u64 }
+
+@derive(Copy, Eq, Hash)
+pub struct EmojiId { pub value: u64 }
+
+@derive(Copy, Eq, Hash)
+pub struct WebhookId { pub value: u64 }
+
+@derive(Copy, Eq, Hash)
+pub struct StickerId { pub value: u64 }
+
+@derive(Copy, Eq, Hash)
+pub struct ScheduledEventId { pub value: u64 }
+
+@derive(Copy, Eq, Hash)
+pub struct IntegrationId { pub value: u64 }
+
+@derive(Copy, Eq, Hash)
+pub struct AuditEntryId { pub value: u64 }
+
+@derive(Copy, Eq, Hash)
+pub struct RuleId { pub value: u64 }
+
+@derive(Copy, Eq, Hash)
+pub struct SkuId { pub value: u64 }
+
+@derive(Copy, Eq, Hash)
+pub struct EntitlementId { pub value: u64 }
+
+@derive(Copy, Eq, Hash)
+pub struct LobbyId { pub value: u64 }
+
+@derive(Copy, Eq, Hash)
+pub struct SoundId { pub value: u64 }
+
+@derive(Copy, Eq, Hash)
+pub struct SubscriptionId { pub value: u64 }
+
+@derive(Copy, Eq, Hash)
+pub struct StickerPackId { pub value: u64 }
+
+@derive(Copy, Eq, Hash)
+pub struct EventExceptionId { pub value: u64 }
+
+@derive(Copy, Eq, Hash)
+pub struct JoinRequestId { pub value: u64 }
+
+@derive(Copy, Eq, Hash)
+pub struct OverwriteId { pub value: u64 }
+
+pub fn UserId.mention(id: UserId) -> str { "<@${id.value}>" }
+pub fn ChannelId.mention(id: ChannelId) -> str { "<#${id.value}>" }
+pub fn RoleId.mention(id: RoleId) -> str { "<@&${id.value}>" }
+
+/// UTC milliseconds since the Unix epoch, using Discord's snowflake epoch.
+pub fn created_at_ms(snowflake: u64) -> u64 { (snowflake >> 22) + 1_420_070_400_000 }
+
+pub struct User {
+    pub id: UserId,
+    pub username: str,
+    pub bot: bool,
+    pub global_name: Option<str> = .None,
+    pub avatar: Option<str> = .None,
+}
+
+pub fn User.display_name(user: User) -> str {
+    if user.global_name is .Some(name) { return name.clone() }
+    user.username.clone()
+}
+
+pub struct Ready {
+    pub user: User,
+    pub application_id: Option<ApplicationId> = .None,
+    pub guild_ids: Vec<GuildId> = [],
+}
+
+pub struct Attachment {
+    pub id: AttachmentId,
+    pub filename: str,
+    pub url: str,
+    pub size: u64,
+    pub content_type: Option<str>,
+}
+
+pub struct MessageCreate {
+    pub id: MessageId,
+    pub channel_id: ChannelId,
+    pub guild_id: Option<GuildId>,
+    pub author: User,
+    pub content: str,
+    pub kind: u64 = 0,
+    pub pinned: bool = false,
+    pub webhook_id: Option<WebhookId> = .None,
+    pub reference: Option<MessageId> = .None,
+    pub mentions: Vec<User> = [],
+    pub attachments: Vec<Attachment> = [],
+    pub member_roles: Vec<RoleId> = [],
+}
+
+pub fn MessageCreate.is_dm(m: MessageCreate) -> bool { m.guild_id is .None }
+pub fn MessageCreate.is_bot(m: MessageCreate) -> bool { m.author.bot || m.webhook_id is .Some(_) }
+
+/// An edit is a patch. An absent field must not overwrite previously cached data.
+pub struct MessageUpdate {
+    pub id: MessageId,
+    pub channel_id: ChannelId,
+    pub guild_id: Option<GuildId>,
+    pub content: Option<str>,
+    pub author: Option<User>,
+    pub pinned: Option<bool>,
+    pub attachments: Option<Vec<Attachment>>,
+    pub mentions: Option<Vec<User>>,
+}
+
+@derive(Copy, Eq)
+pub struct MessageDelete {
+    pub id: MessageId,
+    pub channel_id: ChannelId,
+    pub guild_id: Option<GuildId>,
+}
+
+pub struct MessageDeleteBulk {
+    pub ids: Vec<MessageId>,
+    pub channel_id: ChannelId,
+    pub guild_id: Option<GuildId>,
+}
+
+pub struct Channel {
+    pub id: ChannelId,
+    pub guild_id: Option<GuildId> = .None,
+    pub kind: u64 = 0,
+    pub name: Option<str> = .None,
+    pub topic: Option<str> = .None,
+    pub parent_id: Option<ChannelId> = .None,
+    pub nsfw: bool = false,
+    pub overwrites: Vec<Overwrite> = [],
+    pub position: i64 = 0,
+}
+
+pub fn Channel.is_thread(c: Channel) -> bool { c.kind >= 10 && c.kind <= 12 }
+
+pub struct Role {
+    pub id: RoleId,
+    pub guild_id: GuildId,
+    pub name: str,
+    pub permissions: u64,
+    pub color: u64,
+    pub position: i64,
+    pub managed: bool,
+}
+
+@derive(Copy, Eq)
+pub struct RoleDelete { pub guild_id: GuildId, pub role_id: RoleId }
+
+pub struct Member {
+    pub guild_id: GuildId,
+    pub user: User,
+    pub nick: Option<str> = .None,
+    pub roles: Vec<RoleId> = [],
+    pub joined_at: Option<str> = .None,
+    pub communication_disabled_until: Option<str> = .None,
+}
+
+pub fn Member.display_name(m: Member) -> str {
+    if m.nick is .Some(nick) { return nick.clone() }
+    m.user.display_name()
+}
+
+pub struct GuildUser { pub guild_id: GuildId, pub user: User }
+
+pub struct Guild {
+    pub id: GuildId,
+    pub name: str = "",
+    pub owner_id: Option<UserId> = .None,
+    pub unavailable: bool = false,
+    pub member_count: Option<u64> = .None,
+    pub channels: Vec<Channel> = [],
+    pub roles: Vec<Role> = [],
+    pub members: Vec<Member> = [],
+    pub voice_states: Vec<VoiceState> = [],
+    pub presences: Vec<Presence> = [],
+}
+
+@derive(Copy, Eq)
+pub struct GuildDelete { pub id: GuildId, pub unavailable: bool }
+
+pub struct Emoji {
+    pub id: Option<EmojiId>,
+    pub name: Option<str>,
+    pub animated: bool = false,
+}
+
+pub struct Reaction {
+    pub channel_id: ChannelId,
+    pub guild_id: Option<GuildId>,
+    pub message_id: MessageId,
+    pub user_id: UserId,
+    pub emoji: Emoji,
+    pub burst: bool,
+}
+
+pub struct ReactionsCleared {
+    pub channel_id: ChannelId,
+    pub guild_id: Option<GuildId>,
+    pub message_id: MessageId,
+    pub emoji: Option<Emoji>,
+}
+
+@derive(Copy, Eq)
+pub struct Typing {
+    pub channel_id: ChannelId,
+    pub user_id: UserId,
+    pub guild_id: Option<GuildId>,
+    pub timestamp: u64,
+}
+
+pub struct Presence {
+    pub user_id: UserId,
+    pub guild_id: Option<GuildId>,
+    pub status: str,
+    pub activities: Vec<str>,
+}
+
+@derive(Copy, Eq)
+pub struct VoiceState {
+    pub guild_id: Option<GuildId>,
+    pub user_id: UserId,
+    pub channel_id: Option<ChannelId>,
+    pub mute: bool,
+    pub deaf: bool,
+    pub self_mute: bool,
+    pub self_deaf: bool,
+}
+
+pub struct Pins {
+    pub channel_id: ChannelId,
+    pub guild_id: Option<GuildId>,
+    pub last_pin_timestamp: Option<str>,
+}
+
+pub struct Invite {
+    pub code: str,
+    pub channel_id: ChannelId,
+    pub guild_id: Option<GuildId>,
+    pub inviter: Option<User>,
+}
+
+@derive(Copy, Eq)
+pub struct PollVote {
+    pub guild_id: Option<GuildId>,
+    pub channel_id: ChannelId,
+    pub message_id: MessageId,
+    pub user_id: UserId,
+    pub answer_id: u64,
+}
+
+pub struct MembersChunk {
+    pub guild_id: GuildId,
+    pub members: Vec<Member>,
+    pub presences: Vec<Presence> = [],
+    pub nonce: Option<str> = .None,
+    pub index: u64,
+    pub count: u64,
+}
+
+@derive(Copy, Eq)
+pub struct WebhooksUpdate { pub guild_id: GuildId, pub channel_id: ChannelId }
+@derive(Copy, Eq)
+pub struct Resumed { pub sequence: u64 }

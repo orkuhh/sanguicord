@@ -1,0 +1,191 @@
+namespace sanguicord
+
+pub struct TextInput {
+    priv id: str,
+    priv label: str,
+    priv style: u64,
+    priv required: bool = true,
+    priv min: u64 = 0,
+    priv max: u64 = 4000,
+    priv placeholder: str = "",
+    priv value: str = "",
+}
+
+pub fn TextInput.short(id: str, label: str) -> TextInput {
+    TextInput { id: id.clone(), label: label.clone(), style: 1 }
+}
+
+pub fn TextInput.paragraph(id: str, label: str) -> TextInput {
+    TextInput { id: id.clone(), label: label.clone(), style: 2 }
+}
+
+pub fn TextInput.optional(move input: TextInput) -> TextInput {
+    input.required = false
+    input
+}
+
+pub fn TextInput.length(move input: TextInput, min: u64, max: u64) -> TextInput {
+    input.min = min
+    input.max = max
+    input
+}
+
+pub fn TextInput.placeholder(move input: TextInput, value: str) -> TextInput {
+    input.placeholder = value.clone()
+    input
+}
+
+pub fn TextInput.value(move input: TextInput, value: str) -> TextInput {
+    input.value = value.clone()
+    input
+}
+
+priv enum FormControl {
+    Input(TextInput),
+    Select(SelectMenu),
+    Files { id: str, min: u64, max: u64 },
+    Radio { id: str, choices: Vec<SelectOption>, required: bool },
+    Checks { id: str, choices: Vec<SelectOption>, min: u64, max: u64 },
+    Checkbox { id: str, checked: bool },
+    Color { id: str, initial: Option<u64>, required: bool },
+    Text(str),
+}
+
+priv struct FormField { label: str, control: FormControl }
+
+pub struct Modal { priv id: str, priv title: str, priv fields: Vec<FormField> = [] }
+
+pub fn Modal.new(id: str, title: str) -> Modal { Modal { id: id.clone(), title: title.clone() } }
+
+priv fn add_field(move modal: Modal, label: str, move control: FormControl) -> Modal {
+    modal.fields.push(FormField { label: label.clone(), control })
+    modal
+}
+
+pub fn Modal.input(move modal: Modal, move field: TextInput) -> Modal {
+    let label = field.label.clone()
+    add_field(move modal, label, .Input(move field))
+}
+
+pub fn Modal.text(move modal: Modal, text: str) -> Modal {
+    add_field(move modal, "", .Text(text.clone()))
+}
+
+pub fn Modal.select(move modal: Modal, label: str, move menu: SelectMenu) -> Modal {
+    add_field(move modal, label, .Select(move menu))
+}
+
+pub fn Modal.file_upload(move modal: Modal, id: str, label: str, min: u64, max: u64) -> Modal {
+    add_field(move modal, label, .Files { id: id.clone(), min, max })
+}
+
+pub fn Modal.radio(move modal: Modal, id: str, label: str, move choices: Vec<SelectOption>, required: bool) -> Modal {
+    add_field(move modal, label, .Radio { id: id.clone(), choices, required })
+}
+
+pub fn Modal.checkboxes(move modal: Modal, id: str, label: str, move choices: Vec<SelectOption>,
+    min: u64, max: u64) -> Modal {
+    add_field(move modal, label, .Checks { id: id.clone(), choices, min, max })
+}
+
+pub fn Modal.checkbox(move modal: Modal, id: str, label: str, checked: bool) -> Modal {
+    add_field(move modal, label, .Checkbox { id: id.clone(), checked })
+}
+
+pub fn Modal.color_picker(move modal: Modal, id: str, label: str, initial: Option<u64>, required: bool) -> Modal {
+    add_field(move modal, label, .Color { id: id.clone(), initial, required })
+}
+
+priv fn form_input(kind: u64, id: str, mut ids: Set<str>) -> sanguicord.internal.Object
+    fails { sanguicord.rest.BuildError } {
+    custom_id(mut ids, id)?
+    let input = object()
+    input.put("type", kind)
+    input.put("custom_id", id)
+    input
+}
+
+priv fn form_range(mut input: sanguicord.internal.Object, min: u64, max: u64)
+    fails { sanguicord.rest.BuildError } {
+    if min > max || max == 0 || max > 10 { fail .InvalidComponent }
+    input.put("min_values", min)
+    input.put("max_values", max)
+    input.put("required", min > 0)
+}
+
+priv fn form_control(control: FormControl, mut ids: Set<str>) -> str fails { sanguicord.rest.BuildError } {
+    match control {
+        .Input(field) => {
+            if field.max > 4000 || field.max == 0 || field.min > field.max ||
+                units(field.placeholder) > 100 || units(field.value) > field.max { fail .InvalidComponent }
+            let input = form_input(4, field.id, mut ids)?
+            input.put("style", field.style)
+            input.put("required", field.required)
+            input.put("min_length", field.min)
+            input.put("max_length", field.max)
+            if !field.placeholder.is_empty() { input.put("placeholder", field.placeholder) }
+            if !field.value.is_empty() { input.put("value", field.value) }
+            input.finish()
+        },
+        .Files { id, min, max } => {
+            let input = form_input(19, id, mut ids)?
+            form_range(mut input, min, max)?
+            input.finish()
+        },
+        .Select(menu) => menu_json(menu, mut ids, true)?,
+        .Radio { id, choices, required } => {
+            if choices.len() < 2 || choices.len() > 10 { fail .InvalidComponent }
+            let input = form_input(21, id, mut ids)?
+            input.put("required", required)
+            input.array("options", select_options(choices, 1)?)
+            input.finish()
+        },
+        .Checks { id, choices, min, max } => {
+            if choices.len() < max || choices.len() > 10 { fail .InvalidComponent }
+            let input = form_input(22, id, mut ids)?
+            form_range(mut input, min, max)?
+            input.array("options", select_options(choices, max)?)
+            input.finish()
+        },
+        .Checkbox { id, checked } => {
+            let input = form_input(23, id, mut ids)?
+            input.put("default", checked)
+            input.finish()
+        },
+        .Color { id, initial, required } => {
+            let input = form_input(28, id, mut ids)?
+            input.put("required", required)
+            if initial is .Some(color) {
+                if color > 0xffffff { fail .InvalidComponent }
+                input.put("default", color)
+            }
+            input.finish()
+        },
+        .Text(text) => text_display(text)?,
+    }
+}
+
+pub fn Modal.json(modal: Modal) -> str fails { sanguicord.rest.BuildError } {
+    if !fits(modal.id, 100) || !fits(modal.title, 45) ||
+        modal.fields.is_empty() || modal.fields.len() > 5 { fail .InvalidComponent }
+    let ids = Set.new<str>()
+    let rows: Vec<str> = []
+    for field in modal.fields {
+        let data = form_control(field.control, mut ids)?
+        if field.control is .Text(_) {
+            rows.push(move data)
+            continue
+        }
+        if !fits(field.label, 45) { fail .InvalidComponent }
+        let label = object()
+        label.put("type", 18u64)
+        label.put("label", field.label)
+        label.node("component", data)
+        rows.push(label.finish())
+    }
+    let modal_data = object()
+    modal_data.put("custom_id", modal.id)
+    modal_data.put("title", modal.title)
+    modal_data.array("components", rows)
+    modal_data.finish()
+}

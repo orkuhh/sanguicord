@@ -1,0 +1,123 @@
+namespace sanguicord
+
+/// The optional resolved objects travel with one interaction. Look up only
+/// requested values. Partial snapshots never replace full cache entries.
+pub struct Resolved {
+    priv data: str = "",
+    priv guild_id: Option<GuildId> = .None,
+}
+
+priv fn read_resolved(input: std.json.Cursor, guild_id: Option<GuildId>) -> Resolved
+    fails { sanguicord.gateway.Error, std.json.Bad } {
+    let .Some(raw) = input.opt_field("resolved")? else { return Resolved {} }
+    let data = std.text.from_utf8_slice(raw.raw()?) ?? fail .InvalidPayload
+    Resolved { data, guild_id }
+}
+
+pub fn Resolved.user(r: Resolved, id: UserId) -> Option<User> {
+    let fields = std.json.Cursor.new(r.data).field("users") ?? return .None
+    let data = fields.field("${id.value}") ?? return .None
+    let account = sanguicord.gateway.user(data) ?? return .None
+    if account.id != id { return .None }
+    .Some(move account)
+}
+
+pub fn Resolved.member(r: Resolved, id: UserId) -> Option<Member> {
+    let .Some(guild) = r.guild_id else { return .None }
+    let .Some(account) = r.user(id) else { return .None }
+    let fields = std.json.Cursor.new(r.data).field("members") ?? return .None
+    let data = fields.field("${id.value}") ?? return .None
+    let m = sanguicord.gateway.member_for(data, guild, move account) ?? return .None
+    .Some(move m)
+}
+
+pub fn Resolved.role(r: Resolved, id: RoleId) -> Option<Role> {
+    let .Some(guild) = r.guild_id else { return .None }
+    let fields = std.json.Cursor.new(r.data).field("roles") ?? return .None
+    let data = fields.field("${id.value}") ?? return .None
+    let role = sanguicord.gateway.role(data, guild) ?? return .None
+    if role.id != id { return .None }
+    .Some(move role)
+}
+
+pub fn Resolved.channel(r: Resolved, id: ChannelId) -> Option<Channel> {
+    let fields = std.json.Cursor.new(r.data).field("channels") ?? return .None
+    let data = fields.field("${id.value}") ?? return .None
+    let channel = sanguicord.gateway.channel(data, .None) ?? return .None
+    if channel.id != id { return .None }
+    if channel.guild_id is .None { channel.guild_id = r.guild_id }
+    if r.guild_id is .Some(_) && channel.guild_id != r.guild_id { return .None }
+    .Some(move channel)
+}
+
+pub fn Resolved.message(r: Resolved, id: MessageId) -> Option<MessageCreate> {
+    let fields = std.json.Cursor.new(r.data).field("messages") ?? return .None
+    let data = fields.field("${id.value}") ?? return .None
+    let message = sanguicord.gateway.message(data) ?? return .None
+    if message.id != id { return .None }
+    if message.guild_id is .None { message.guild_id = r.guild_id }
+    if r.guild_id is .Some(_) && message.guild_id != r.guild_id { return .None }
+    .Some(move message)
+}
+
+pub fn Resolved.attachment(r: Resolved, id: AttachmentId) -> Option<Attachment> {
+    let fields = std.json.Cursor.new(r.data).field("attachments") ?? return .None
+    let data = fields.field("${id.value}") ?? return .None
+    let attachment = sanguicord.gateway.attachment(data) ?? return .None
+    if attachment.id != id { return .None }
+    .Some(move attachment)
+}
+
+priv fn option_user(i: Interaction, name: str) -> Option<UserId> {
+    match i.option(name) {
+        .Some(.User(id)) => .Some(id),
+        .Some(.Mentionable(value)) => .Some(UserId { value }),
+        _ => .None,
+    }
+}
+
+pub fn Interaction.user_option(i: Interaction, name: str) -> Option<User> {
+    let .Some(id) = option_user(i, name) else { return .None }
+    i.resolved.user(id)
+}
+
+pub fn Interaction.member_option(i: Interaction, name: str) -> Option<Member> {
+    let .Some(id) = option_user(i, name) else { return .None }
+    i.resolved.member(id)
+}
+
+pub fn Interaction.role_option(i: Interaction, name: str) -> Option<Role> {
+    match i.option(name) {
+        .Some(.Role(id)) => i.resolved.role(id),
+        .Some(.Mentionable(value)) => i.resolved.role(RoleId { value }),
+        _ => .None,
+    }
+}
+
+pub fn Interaction.channel_option(i: Interaction, name: str) -> Option<Channel> {
+    let .Some(.Channel(id)) = i.option(name) else { return .None }
+    i.resolved.channel(id)
+}
+
+pub fn Interaction.attachment_option(i: Interaction, name: str) -> Option<Attachment> {
+    let .Some(.Attachment(id)) = i.option(name) else { return .None }
+    i.resolved.attachment(id)
+}
+
+pub fn Interaction.target_user(i: Interaction) -> Option<User> {
+    if i.command_type != 2 { return .None }
+    let .Some(value) = i.target_id else { return .None }
+    i.resolved.user(UserId { value })
+}
+
+pub fn Interaction.target_member(i: Interaction) -> Option<Member> {
+    if i.command_type != 2 { return .None }
+    let .Some(value) = i.target_id else { return .None }
+    i.resolved.member(UserId { value })
+}
+
+pub fn Interaction.target_message(i: Interaction) -> Option<MessageCreate> {
+    if i.command_type != 3 { return .None }
+    let .Some(value) = i.target_id else { return .None }
+    i.resolved.message(MessageId { value })
+}

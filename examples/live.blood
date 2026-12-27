@@ -1,0 +1,30 @@
+namespace sanguicord.examples.live
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let client = sanguicord.examples.ping_client()
+        let token = sanguicord.live.Token.from_env() catch {
+            sanguicord.live.TokenError.MissingToken => {
+                std.sys.Stdio.eprintln("Set DISCORD_TOKEN to run the live bot. Use blood run for the offline demo.")
+                return 2
+            },
+            sanguicord.live.TokenError.InvalidToken => {
+                std.sys.Stdio.eprintln("Invalid DISCORD_TOKEN. Supply the raw bot token without spaces or a Bot prefix.")
+                return 2
+            },
+        }
+        try {
+            sanguicord.live.login(client, move token)?
+            0
+        } catch {
+            sanguicord.live.Error.GatewayClosed { code: 4014 } => {
+                std.sys.Stdio.eprintln("Discord denied an intent (4014). Enable Message Content Intent in the Developer Portal.")
+                1
+            },
+            e => {
+                std.sys.Stdio.eprintln("Sanguicord stopped: $e")
+                1
+            },
+        }
+    }
+}

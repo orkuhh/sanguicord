@@ -1,0 +1,47 @@
+namespace sanguicord.examples.board
+
+/// This application uses interaction payloads only. Reading arbitrary chat
+/// messages and enabling privileged Message Content are unnecessary.
+pub fn client() -> sanguicord.Client {
+    let bot = sanguicord.Client.new(guilds: true)
+    bot.cache = sanguicord.CacheConfig { guilds: 20, channels: 200, users: 100 }
+    bot.gateway.presence = .Some(sanguicord.Status.playing("/idea"))
+    bot.on_ready { move ready => .Log("Ready as ${ready.user.username}") }
+    bot.on_event { mut ctx, event =>
+        if event is .InteractionCreate(i) {
+            let count = ctx.state.increment("interactions")
+            return .Log("Interaction $count, ${i.name}")
+        }
+        .Ignore
+    }
+
+    let idea = sanguicord.Command.slash("idea", "Make an idea card")
+        .option(sanguicord.CommandOption.text("title", "A short proposal").required().length(1, 100))
+    bot.command(move idea) { move i =>
+        let .Some(title) = i.text("title") else { return i.ephemeral("Enter a title.") }
+        let card = sanguicord.Embed.new().title(title).color(0x287a61)
+            .author(i.user.display_name()).description("Pick a priority or leave a private note.")
+        let menu = sanguicord.SelectMenu.new("priority").placeholder("Choose a priority")
+            .option("Today", "today").option("This week", "week").option("Someday", "later")
+        let message = sanguicord.Message.new().embed(move card).select(move menu)
+            .buttons([sanguicord.Button.primary("note", "Leave a note")])
+        i.respond(move message, .Public)
+    }
+    bot.on_select("priority") { move i =>
+        if i.values.is_empty() { return i.ephemeral("Choose a priority.") }
+        i.ephemeral("Your selection was ${i.values[0]}.")
+    }
+    bot.on_button("note") { move i =>
+        let modal = sanguicord.Modal.new("save", "Private note")
+            .input(sanguicord.TextInput.paragraph("note", "Write your note").length(1, 500))
+        i.show_modal(modal)
+    }
+    bot.on_modal("save") { move i =>
+        let note = i.text("note") ?? ""
+        i.ephemeral("Only you can see this preview.\n$note")
+    }
+    bot.command(sanguicord.Command.slash("help", "How to use the board")) { move i =>
+        i.ephemeral("Use /idea to post a card. Selections and notes are private previews.")
+    }
+    bot
+}

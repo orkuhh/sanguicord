@@ -1,0 +1,210 @@
+namespace sanguicord.live
+
+@derive(std.Json)
+priv struct Properties {
+    os: str,
+    browser: str,
+    device: str,
+}
+
+@derive(std.Json)
+priv struct Login {
+    token: str,
+    intents: u64,
+    properties: Properties,
+    @std.Json(omit_empty) shard: Vec<u64>,
+    @std.Json(omit_empty) presence: Option<std.json.Value>,
+}
+
+@derive(std.Json)
+priv struct Identify {
+    op: u64,
+    d: Login,
+}
+
+priv fn identify(token: Token, intents: sanguicord.Intents, settings: sanguicord.GatewayConfig)
+    -> str fails { Error } {
+    let shard: Vec<u64> = []
+    if settings.shard is .Some(selection) {
+        if selection.index >= selection.count { fail .InvalidShard }
+        shard = [selection.index, selection.count]
+    }
+    let presence: Option<std.json.Value> = .None
+    if settings.presence is .Some(status) {
+        let data = status.json() catch { e => fail .Build(e) }
+        presence = .Some(std.json.Value.parse(data) ?? fail .Build(.InvalidPayload))
+    }
+    let os = match std.os.target() {
+        .Windows => "windows",
+        .Linux => "linux",
+        .MacOs => "macos",
+        .Wasm => "wasm",
+    }
+    let payload = Identify {
+        op: 2,
+        d: Login {
+            token: token.raw.clone(),
+            intents: intents.bits(), shard, presence,
+            properties: Properties { os, browser: "Sanguicord", device: "Sanguicord" },
+        },
+    }
+    defer std.text.zeroize(mut payload.d.token)
+    std.json.encode(payload)
+}
+
+priv fn write_frame(mut ws: http.WsConn, frame: str)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    if frame.len() > 4096 { fail .Build(.TooLong) }
+    let deadline = http.read_deadline(std.sys.Clock.now(), 5000)
+    ws.send_text(frame, deadline) ?? fail .GatewayWrite
+}
+
+priv fn read_frame(mut ws: http.WsConn, deadline: u64) -> Option<str>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let event = ws.next_event(deadline) catch {
+        http.WsConnError.Transport(.Timeout { .. }) => {
+            if ws.phase() is .Open { return .None }
+            fail .GatewayRead
+        },
+        _ => fail .GatewayRead,
+    }
+    match move event {
+        .Some(.Message(.Text(frame))) => .Some(move frame),
+        .Some(.Message(.Binary(_))) => fail .UnexpectedBinary,
+        .Some(.Closed(.Clean(.Status { code, .. }))) => fail .GatewayClosed { code },
+        .Some(.Closed(.Clean(.NoStatus))) => fail .GatewayClosed { code: 1005 },
+        .Some(.Closed(.Abnormal)) | .None => fail .GatewayClosed { code: 1006 },
+        .Some(.Opened { .. }) | .Some(.Ping(_)) | .Some(.Pong(_)) => .None,
+    }
+}
+
+@derive(std.Json)
+priv struct ResumeData { token: str, session_id: str, seq: u64 }
+
+@derive(std.Json)
+priv struct ResumeFrame { op: u64, d: ResumeData }
+
+priv fn resume_frame(token: Token, session: sanguicord.gateway.Session) -> str fails { Error } {
+    let .Some(ticket) = session.ticket() else { fail .InvalidDiscovery }
+    let .Some(seq) = session.sequence() else { fail .InvalidDiscovery }
+    let frame = ResumeFrame {
+        op: 6,
+        d: ResumeData { token: token.raw.clone(), session_id: ticket.session_id.clone(), seq },
+    }
+    defer std.text.zeroize(mut frame.d.token)
+    defer std.text.zeroize(mut frame.d.session_id)
+    std.json.encode(frame)
+}
+
+priv fn apply_action(move action: sanguicord.Action, mut ctx: sanguicord.Context, mut ws: http.WsConn,
+    mut session: sanguicord.gateway.Session, queue: std.sync.Channel<sanguicord.rest.Request>,
+    callbacks: std.sync.Channel<sanguicord.rest.Request>, mut pending: u64) -> bool
+    needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let batch = action.prepare_in(mut ctx) catch { e => fail .Build(e) }
+    for line in batch.logs { std.sys.Stdio.eprintln(line) }
+    if batch.stop { return true }
+    for command in batch.gateway {
+        let payload = command.json() catch { e => fail .Build(e) }
+        session.reserve_command(command, now_ms()) catch { e => fail .Gateway(e) }
+        write_frame(mut ws, payload)?
+    }
+    for request in move batch.requests {
+        if request.wants_result() { pending += 1 }
+        if request.requires_auth() {
+            if queue.try_send(move request) is .Err(_) { fail .QueueFull }
+        } else {
+            if callbacks.try_send(move request) is .Err(_) { fail .QueueFull }
+        }
+    }
+    false
+}
+
+priv fn now_ms() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() / 1_000_000
+}
+
+priv fn new_session() -> sanguicord.gateway.Session
+    needs { std.sys.Clock, std.sys.Random } fails { Error } {
+    let jitter = std.rand.below(1000) ?? fail .RandomUnavailable
+    sanguicord.gateway.Session.new(now_ms(), jitter)
+}
+
+priv fn next_dispatch(mut ws: http.WsConn, mut session: sanguicord.gateway.Session,
+    token: Token, intents: sanguicord.Intents, settings: sanguicord.GatewayConfig, until: u64) -> sanguicord.Event
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    loop {
+        if std.tasks.scope_cancelled() { fail .Cancelled }
+        if std.sys.Clock.now() >= until { fail .ReadyTimeout }
+        let due = session.tick(now_ms()) catch { e => fail .Gateway(e) }
+        if due is .Some(payload) { write_frame(mut ws, payload)? }
+        let deadline = std.num.min(until, session.deadline() * 1_000_000)
+        let .Some(frame) = read_frame(mut ws, deadline)? else { continue }
+        let step = session.receive(frame, now_ms()) catch { e => fail .Gateway(e) }
+        match move step {
+            .None => (),
+            .Identify => {
+                let payload = identify(token, intents, settings)?
+                defer std.text.zeroize(mut payload)
+                write_frame(mut ws, payload)?
+            },
+            .Heartbeat(payload) => write_frame(mut ws, payload)?,
+            .Resume => {
+                let payload = resume_frame(token, session)?
+                defer std.text.zeroize(mut payload)
+                write_frame(mut ws, payload)?
+            },
+            .Dispatch(event) => return event,
+        }
+    }
+}
+
+priv fn listen(client: sanguicord.Client, token: Token, move ws: http.WsConn,
+    mut session: sanguicord.gateway.Session, mut ctx: sanguicord.Context,
+    queue: std.sync.Channel<sanguicord.rest.Request>, callbacks: std.sync.Channel<sanguicord.rest.Request>,
+    completed: std.sync.Channel<sanguicord.rest.Completion>, mut pending: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+    fails { Error } {
+    let result = try drive(client, token, mut ws, mut session, mut ctx, queue, callbacks, completed, mut pending)
+    if result is .Ok(_) { ws.close(http.WsClose.normal(), 1500) }
+    else { ws.abort() }
+    result?
+}
+
+priv fn drive(client: sanguicord.Client, token: Token, mut ws: http.WsConn,
+    mut session: sanguicord.gateway.Session, mut ctx: sanguicord.Context,
+    queue: std.sync.Channel<sanguicord.rest.Request>, callbacks: std.sync.Channel<sanguicord.rest.Request>,
+    completed: std.sync.Channel<sanguicord.rest.Completion>, mut pending: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+    fails { Error } {
+    let handshake = http.read_deadline(std.sys.Clock.now(), 30000)
+    while true {
+        if std.tasks.scope_cancelled() { fail .Cancelled }
+        let ready = session.is_ready()
+        if ready && pending > 0 {
+            // Drain a bounded group so bursts don't cost a poll per result,
+            // but also cannot starve the Gateway or its heartbeat timer.
+            ctx.sync_session(session)
+            for _ in 0..16 {
+                let received = completed.try_recv()
+                let .Ok(done) = move received else { break }
+                pending -= 1
+                let event = sanguicord.Event.Rest(move done)
+                let continuation = client.dispatch_in(mut ctx, move event)
+                if apply_action(move continuation, mut ctx, mut ws, mut session, queue, callbacks, mut pending)? { return }
+                if pending == 0 { break }
+            }
+        }
+        // While a tracked request is outstanding, wake on short deadlines.
+        // Idle sessions still sleep until the next real heartbeat.
+        let until = if !ready { handshake } else if pending > 0 {
+            http.read_deadline(std.sys.Clock.now(), 100)
+        } else { std.u64.MAX }
+        let event = next_dispatch(mut ws, mut session, token, client.intents, client.gateway, until) catch {
+            Error.ReadyTimeout if ready => continue,
+            _ => ?,
+        }
+        ctx.sync_session(session)
+        let action = client.dispatch_in(mut ctx, move event)
+        if apply_action(move action, mut ctx, mut ws, mut session, queue, callbacks, mut pending)? { return }
+    }
+}

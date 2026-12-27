@@ -1,0 +1,93 @@
+namespace sanguicord
+
+@derive(Copy, Eq)
+pub enum CommandScope { Global, Guild(GuildId) }
+
+pub struct Command {
+    pub name: str,
+    priv kind: u64,
+    priv description: str = "",
+    priv options: Vec<CommandOption> = [],
+    priv permissions: Option<u64> = .None,
+    priv nsfw: bool = false,
+}
+
+pub fn Command.slash(name: str, description: str) -> Command {
+    Command { name: name.clone(), description: description.clone(), kind: 1 }
+}
+
+pub fn Command.user(name: str) -> Command { Command { name: name.clone(), kind: 2 } }
+
+pub fn Command.message(name: str) -> Command { Command { name: name.clone(), kind: 3 } }
+
+pub fn Command.option(move cmd: Command, move opt: CommandOption) -> Command {
+    cmd.options.push(move opt)
+    cmd
+}
+
+pub fn Command.permissions(move cmd: Command, required: u64) -> Command {
+    cmd.permissions = .Some(required)
+    cmd
+}
+
+pub fn Command.nsfw(move cmd: Command) -> Command {
+    cmd.nsfw = true
+    cmd
+}
+
+pub fn Command.json(cmd: Command) -> str fails { sanguicord.rest.BuildError } {
+    let obj = object()
+    obj.put("type", cmd.kind)
+    obj.put("name", cmd.name)
+    if cmd.kind == 1 {
+        if !command_name(cmd.name) || !fits(cmd.description, 100) { fail .InvalidCommand }
+        obj.put("description", cmd.description)
+        if !cmd.options.is_empty() { obj.node("options", options_json(cmd.options, 0)?) }
+    } else if !fits(cmd.name, 32) || !cmd.options.is_empty() {
+        fail .InvalidCommand
+    }
+    if cmd.permissions is .Some(permissions) { obj.put("default_member_permissions", "$permissions") }
+    if cmd.nsfw { obj.put("nsfw", true) }
+    obj.finish()
+}
+
+priv fn command_path(app: ApplicationId, target: CommandScope) -> str fails { sanguicord.rest.BuildError } {
+    check_id(app.value)?
+    match target {
+        .Global => "/applications/${app.value}/commands",
+        .Guild(guild) => {
+            check_id(guild.value)?
+            "/applications/${app.value}/guilds/${guild.value}/commands"
+        },
+    }
+}
+
+/// Create or update one command. Other commands in this scope are untouched.
+pub fn Command.register(cmd: Command, app: ApplicationId, target: CommandScope)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.Request.post(command_path(app, target)?, cmd.json()?)
+}
+
+pub fn ApplicationId.commands(app: ApplicationId, target: CommandScope)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.Request.get(command_path(app, target)?)
+}
+
+pub fn ApplicationId.delete_command(app: ApplicationId, target: CommandScope, id: CommandId)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    check_id(id.value)?
+    let path = command_path(app, target)?
+    sanguicord.rest.Request.delete("$path/${id.value}")
+}
+
+/// Bulk overwrite deletes omitted commands. An empty list clears the entire scope.
+pub fn ApplicationId.replace_commands(app: ApplicationId, target: CommandScope, commands: Vec<Command>)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    let items: Vec<str> = []
+    let names = Set.new<str>()
+    for cmd in commands {
+        if !names.insert("${cmd.kind}:${cmd.name}") { fail .Duplicate }
+        items.push(cmd.json()?)
+    }
+    sanguicord.rest.Request.put(command_path(app, target)?, json_array(items))
+}

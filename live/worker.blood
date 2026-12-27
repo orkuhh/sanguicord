@@ -1,0 +1,79 @@
+namespace sanguicord.live
+
+priv struct Pending {
+    request: sanguicord.rest.Request,
+    key: sanguicord.rest.RouteKey,
+    retries: u64 = 0,
+}
+
+priv fn scheduled(move request: sanguicord.rest.Request) -> Pending {
+    let key = request.rate_key()
+    Pending { request, key }
+}
+
+// Pick the first eligible item, preserving FIFO within a route. While a
+// bucket is blocked, a new request can wake this worker before the reset.
+priv fn next_request(mut pending: Vec<Pending>, queue: std.sync.Channel<sanguicord.rest.Request>,
+    limits: sanguicord.rest.RateLimits, capacity: u64) -> Pending
+    needs { std.tasks.Tasks, std.sys.Clock } fails { Error } {
+    loop {
+        if std.tasks.scope_cancelled() { fail .Cancelled }
+        if pending.is_empty() {
+            let item = queue.recv() ?? fail .Cancelled
+            pending.push(scheduled(move item))
+        }
+        let now = now_ms()
+        let wait: u64 = 86_400_000
+        for index in 0..pending.len() {
+            let ms = limits.wait_ms(pending[index].key, now)
+            if ms == 0 { return pending.remove(index) ?? fail .Cancelled }
+            wait = std.num.min(wait, ms)
+        }
+        if pending.len() >= capacity {
+            pause(wait)?
+            continue
+        }
+        let incoming = queue.recv_timeout(wait * 1_000_000)
+        if incoming is .Err(.Closed) { fail .Cancelled }
+        let .Ok(item) = move incoming else { continue }
+        pending.push(scheduled(move item))
+    }
+}
+
+priv fn rest_worker(auth: str, origin: str, strict: bool, capacity: u64,
+    queue: std.sync.Channel<sanguicord.rest.Request>, completed: std.sync.Channel<sanguicord.rest.Completion>)
+    needs { http.Client, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { Error } {
+    let pending: Vec<Pending> = []
+    let limits = sanguicord.rest.RateLimits.new()
+    while true {
+        let work = next_request(mut pending, queue, limits, capacity)?
+        let response = send_once(auth, origin, work.request)?
+        let decision = limits.observe(work.key, response, work.retries, now_ms()) catch {
+            sanguicord.rest.Error.Rejected { status, code } => {
+                let error = sanguicord.rest.Error.Rejected { status, code }
+                if work.request.requires_auth() && status == 401 { fail .Rest(error) }
+                if !work.request.wants_result() {
+                    if strict { fail .Rest(error) }
+                    std.sys.Stdio.eprintln("Sanguicord REST rejected request (HTTP $status, code $code)")
+                } else {
+                    let result = work.request.complete(.Err(error))
+                    if completed.try_send(move result) is .Err(_) { fail .QueueFull }
+                }
+                continue
+            },
+            e => fail .Rest(e),
+        }
+        match decision {
+            .Sent { .. } => {
+                if work.request.wants_result() {
+                    let result = work.request.complete(.Ok(move response))
+                    if completed.try_send(move result) is .Err(_) { fail .QueueFull }
+                }
+            },
+            .Retry { .. } => {
+                work.retries += 1
+                pending.insert(0, move work) ?? fail .QueueFull
+            },
+        }
+    }
+}

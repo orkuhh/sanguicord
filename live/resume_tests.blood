@@ -1,0 +1,44 @@
+namespace sanguicord.live
+
+test "resume hosts do not let an untrusted URL choose where credentials go" {
+    let base = "wss://gateway.discord.gg/?v=10&encoding=json"
+    assert resume_url("wss://gateway.discord.gg/", base)? == base
+    let regional = "wss://gateway-us-east1-b.discord.gg"
+    assert resume_url(regional, base)? == "$regional/?v=10&encoding=json"
+    for other in ["wss://gateway.discord.gg.example", "wss://gateway-a@other.discord.gg",
+        "wss://gateway-evil/path.discord.gg", "ws://gateway.discord.gg",
+        "wss://gateway-other.discord.gg:443", "wss://gateway-x.discord.gg?x=1",
+        "wss://gateway-x.example.discord.gg", "wss://gateway-discord.gg"] {
+        assert (try resume_url(other, base)) is .Err(.InvalidDiscovery)
+    }
+    assert recovery(.GatewayClosed { code: 4004 }) is .Stop
+    assert recovery(.GatewayClosed { code: 4009 }) is .Identify
+    assert recovery(.GatewayClosed { code: 4014 }) is .Stop
+    assert recovery(.GatewayRead) is .Resume
+    assert recovery(.Rest(.MissingRetryDelay)) is .Stop
+}
+
+test "shard discovery and wire Identify match the selected partition and presence" {
+    let token = Token { raw: "dummy.shard" }
+    defer token.clear()
+    let shard = sanguicord.Shard { index: 1, count: 2 }
+    let body = INFO.replace("\"shards\":1", "\"shards\":2")
+    let info = discovery(body, .Some(shard))?
+    assert info.session_start_limit.remaining == 29
+    assert (try discovery(body, .None)) is .Err(.ShardsRequired)
+    let invalid = sanguicord.Shard { index: 2, count: 2 }
+    assert (try discovery(body, .Some(invalid))) is .Err(.InvalidShard)
+    let initial = identify(token, .{}, .{})?
+    let defaults = std.json.Cursor.new(initial).field("d")?
+    assert defaults.get_field("shard")? is .None
+    assert defaults.get_field("presence")? is .None
+    let cfg = sanguicord.GatewayConfig {
+        shard: .Some(shard), presence: .Some(sanguicord.Status.playing("Chess")),
+    }
+    let frame = identify(token, .{}, cfg)?
+    let data = std.json.Cursor.new(frame).field("d")?
+    let ids = data.field("shard")?.decode<Vec<u64>>()?
+    assert ids == [1, 2]
+    let activity = data.field("presence")?.field("activities")?.index(0)?
+    assert activity.field("name")?.as_str()? == "Chess"
+}

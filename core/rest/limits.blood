@@ -1,0 +1,81 @@
+namespace sanguicord.rest
+
+/// Only the status, timing headers and body are needed to decide what to do.
+/// Keep server-provided strings out of Error (they may echo request data).
+pub struct Response {
+    pub status: u16,
+    pub bucket: Option<str> = .None,
+    pub global_limit: bool = false,
+    pub binary: Vec<u8> = [],
+    pub remaining: Option<str> = .None,
+    pub reset_after: Option<str> = .None,
+    pub retry_after: Option<str> = .None,
+    pub body: str = "",
+}
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    Rejected { status: u16, code: Option<u64> },
+    MissingRetryDelay,
+    InvalidRetryDelay,
+    RetryExhausted { after_ms: u64 },
+}
+
+@derive(Copy, Eq, Show)
+pub enum Outcome {
+    Sent { wait_ms: u64 },
+    Retry { after_ms: u64 },
+}
+
+// Conservative global pace for one bot-token worker. Standalone callers also
+// receive this minimum delay when Discord hasn't depleted a bucket.
+priv const GAP_MS: u64 = 21
+priv const MAX_RETRIES: u64 = 3
+
+priv fn milliseconds(seconds: f64) -> u64 fails { Error } {
+    if !(seconds >= 0.0 && seconds <= 86400.0) { fail .InvalidRetryDelay }
+    let exact = seconds * 1000.0
+    let ms = exact.to_u64()
+    if ms.to_f64() < exact { ms += 1 }
+    std.num.max(GAP_MS, ms)
+}
+
+priv fn header_seconds(header: Option<str>) -> Option<f64> {
+    let .Some(s) = header else { return .None }
+    let seconds = std.num.parse_f64(s.trim()) ?? return .None
+    .Some(seconds)
+}
+
+priv fn json_delay(body: str) -> Option<f64> fails { std.json.Bad } {
+    let doc = std.json.Cursor.new(body)
+    doc.opt_f64("retry_after")?
+}
+
+priv fn error_code(body: str) -> Option<u64> fails { std.json.Bad } {
+    let doc = std.json.Cursor.new(body)
+    doc.opt_u64("code")?
+}
+
+/// One decision per HTTP response. Only explicit rate-limit responses are
+/// retried. Retrying an ambiguous POST failure could create a second message.
+pub fn Response.outcome(response: Response, retries: u64) -> Outcome fails { Error } {
+    if response.status == 429 {
+        let header = header_seconds(response.retry_after)
+        let body = json_delay(response.body) ?? Option.None
+        if header is .None && body is .None { fail .MissingRetryDelay }
+        let wait = std.num.max(milliseconds(header ?? 0.0)?, milliseconds(body ?? 0.0)?)
+        if retries >= MAX_RETRIES { fail .RetryExhausted { after_ms: wait } }
+        return .Retry { after_ms: wait }
+    }
+    if response.status < 200 || response.status >= 300 {
+        let code = error_code(response.body) ?? Option.None
+        fail .Rejected { status: response.status, code }
+    }
+    if response.remaining is .Some(left) {
+        if left.trim() == "0" {
+            let seconds = header_seconds(response.reset_after) ?? fail .MissingRetryDelay
+            return .Sent { wait_ms: milliseconds(seconds)? }
+        }
+    }
+    .Sent { wait_ms: GAP_MS }
+}

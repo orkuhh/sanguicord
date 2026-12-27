@@ -1,0 +1,120 @@
+namespace sanguicord
+
+/// Each panel can be opened independently. A collapsible belongs at the
+/// top level and cannot contain another collapsible or a container.
+pub struct Panel {
+    pub label: str,
+    pub children: Layout,
+    pub description: str = "",
+    pub expanded: bool = false,
+}
+
+pub fn Layout.collapsible(move layout: Layout, move panels: Vec<Panel>) -> Layout {
+    layout.blocks.push(.Collapsible(move panels))
+    layout
+}
+
+pub struct MenuGroup {
+    pub label: str = "",
+    pub items: Vec<MenuAction>,
+}
+
+@derive(Copy, Eq)
+pub enum MenuStyle { Default, Danger, Link }
+
+pub struct MenuAction {
+    priv style: MenuStyle,
+    priv target: str,
+    priv label: str,
+    priv description: str = "",
+    priv disabled: bool = false,
+}
+
+pub fn MenuAction.new(id: str, label: str) -> MenuAction {
+    MenuAction { style: .Default, target: id.clone(), label: label.clone() }
+}
+
+pub fn MenuAction.danger(id: str, label: str) -> MenuAction {
+    MenuAction { style: .Danger, target: id.clone(), label: label.clone() }
+}
+
+pub fn MenuAction.link(url: str, label: str) -> MenuAction {
+    MenuAction { style: .Link, target: url.clone(), label: label.clone() }
+}
+
+pub fn MenuAction.description(move item: MenuAction, text: str) -> MenuAction {
+    item.description = text.clone()
+    item
+}
+
+pub fn MenuAction.disabled(move item: MenuAction) -> MenuAction {
+    item.disabled = true
+    item
+}
+
+pub enum RowItem { Button(Button), Overflow(Vec<MenuGroup>) }
+
+pub fn Layout.actions(move layout: Layout, move items: Vec<RowItem>) -> Layout {
+    layout.blocks.push(.Actions(move items))
+    layout
+}
+
+priv fn action_item(item: MenuAction, mut ids: Set<str>) -> str fails { sanguicord.rest.BuildError } {
+    if !fits(item.label, 80) || units(item.description) > 100 { fail .InvalidComponent }
+    let obj = object()
+    obj.put("type", 26u64)
+    obj.put("label", item.label)
+    if !item.description.is_empty() { obj.put("description", item.description) }
+    if item.disabled { obj.put("disabled", true) }
+    if item.style is .Link {
+        if !web_url(item.target) || units(item.target) > 512 { fail .InvalidUrl }
+        obj.put("style", 3u64)
+        obj.put("url", item.target)
+    } else {
+        custom_id(mut ids, item.target)?
+        obj.put("custom_id", item.target)
+        obj.put("style", if item.style is .Danger { 2u64 } else { 1u64 })
+    }
+    obj.finish()
+}
+
+priv fn overflow_json(groups: Vec<MenuGroup>, mut budget: ComponentBudget) -> str
+    fails { sanguicord.rest.BuildError } {
+    if groups.is_empty() || groups.len() > 8 { fail .InvalidComponent }
+    let count: u64 = 0
+    let list: Vec<str> = []
+    for group in groups {
+        if group.items.is_empty() || group.items.len() > 8 - count || units(group.label) > 80 {
+            fail .InvalidComponent
+        }
+        count += group.items.len()
+        spend(mut budget, group.items.len())?
+        let section = object()
+        if !group.label.is_empty() { section.put("label", group.label) }
+        let items: Vec<str> = []
+        for item in group.items { items.push(action_item(item, mut budget.ids)?) }
+        section.array("components", items)
+        list.push(section.finish())
+    }
+    let menu = object()
+    menu.put("type", 25u64)
+    menu.array("groups", list)
+    menu.finish()
+}
+
+priv fn actions_json(items: Vec<RowItem>, mut budget: ComponentBudget) -> str
+    fails { sanguicord.rest.BuildError } {
+    if items.is_empty() || items.len() > 5 { fail .InvalidComponent }
+    spend(mut budget, items.len())?
+    let controls: Vec<str> = []
+    for item in items {
+        match item {
+            .Button(button) => controls.push(button_json(button, mut budget.ids)?),
+            .Overflow(groups) => controls.push(overflow_json(groups, mut budget)?),
+        }
+    }
+    let row = object()
+    row.put("type", 1u64)
+    row.array("components", controls)
+    row.finish()
+}

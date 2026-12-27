@@ -1,0 +1,34 @@
+namespace sanguicord.rest
+
+test "exhausted buckets are shared across known routes but independent across channels" {
+    let limits = RateLimits.new()
+    let post = Request.post("/channels/7/messages", "{}").rate_key()
+    let edit = Request.patch("/channels/7/messages/18", "{}").rate_key()
+    let other = Request.post("/channels/8/messages", "{}").rate_key()
+    let fresh = Response { status: 201, bucket: .Some("message"), remaining: .Some("2") }
+    let spent = Response {
+        status: 200, bucket: .Some("message"), remaining: .Some("0"), reset_after: .Some("1.5"),
+    }
+    let _ = limits.observe(post, fresh, 0, 0)?
+    let _ = limits.observe(edit, spent, 0, 50)?
+    assert limits.wait_ms(other, 50) == 21
+    assert limits.wait_ms(other, 71) == 0
+    assert limits.wait_ms(post, 71) == 1479
+    let edit2 = Request.patch("/channels/7/messages/44", "{}").rate_key()
+    assert limits.wait_ms(edit2, 1549) == 1
+    assert limits.wait_ms(post, 1550) == 0
+}
+
+test "route and global 429 decisions use absolute monotonic deadlines" {
+    let limits = RateLimits.new()
+    let one = Request.get("/guilds/2/members?limit=1").rate_key()
+    let page = Request.get("/guilds/2/members?limit=1000&after=50").rate_key()
+    let two = Request.get("/guilds/3/members").rate_key()
+    let delay = Response { status: 429, body: r#"{"retry_after":1.25}"# }
+    let _ = limits.observe(one, delay, 0, 20)?
+    assert limits.wait_ms(page, 50) == 1220 && limits.wait_ms(two, 50) == 0
+    let global = Response { status: 429, body: r#"{"retry_after":2,"global":true}"# }
+    let _ = limits.observe(two, global, 1, 50)?
+    assert limits.wait_ms(one, 55) == 1995 && limits.wait_ms(two, 55) == 1995
+    assert limits.wait_ms(one, 2050) == 0
+}

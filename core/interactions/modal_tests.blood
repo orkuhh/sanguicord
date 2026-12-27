@@ -1,0 +1,50 @@
+namespace sanguicord
+
+test "modal serializes typed choices, uploads, checkboxes and colors with matching bounds" {
+    let choices: Vec<SelectOption> = [SelectOption.new("Mint", "mint"), SelectOption.new("Lemon", "lemon")]
+    let form = Modal.new("options", "Preferences")
+        .radio("main", "Main flavor", choices.clone(), true)
+        .checkboxes("extras", "Other options", move choices, 0, 2)
+        .checkbox("ok", "Confirm?", false)
+        .file_upload("photos", "Photos", 0, 3)
+        .color_picker("theme", "Color", .Some(0x298d42), false)
+    let body = form.json()?
+    let controls = std.json.Cursor.new(body).field("components")?
+    let radio = controls.index(0)?.field("component")?
+    assert radio.field("type")?.as_u64()? == 21 && radio.field("required")?.as_bool()?
+    assert radio.field("options")?.index(1)?.field("value")?.as_str()? == "lemon"
+    let checks = controls.index(1)?.field("component")?
+    assert checks.field("type")?.as_u64()? == 22 && !checks.field("required")?.as_bool()?
+    assert controls.index(2)?.field("component")?.field("type")?.as_u64()? == 23
+    let upload = controls.index(3)?.field("component")?
+    assert upload.field("max_values")?.as_u64()? == 3 && !upload.field("required")?.as_bool()?
+    assert controls.index(4)?.field("component")?.field("default")?.as_u64()? == 0x298d42
+    let too_many = form.text("another")
+    assert (try too_many.json()) is .Err(.InvalidComponent)
+}
+
+test "modal submit keeps multi selections, optional nulls, colors and resolved uploads" {
+    let submit = interaction(5, r#"{"custom_id":"options","components":[{"type":18,"component":{"type":21,"custom_id":"main","value":null}},{"type":18,"component":{"type":22,"custom_id":"extras","values":["mint","lemon"]}},{"type":18,"component":{"type":23,"custom_id":"ok","value":false}},{"type":18,"component":{"type":28,"custom_id":"theme","value":16777215}},{"type":18,"component":{"type":19,"custom_id":"photos","values":["123"]}}],"resolved":{"attachments":{"123":{"id":"123","filename":"my.png","size":12,"url":"https://example.org/my.png"}}}}"#)?
+    assert submit.text("main") is .None && submit.boolean("ok") == .Some(false)
+    assert submit.integer("theme") == .Some(16777215)
+    assert submit.input_values("extras") == ["mint","lemon"]
+    let id = sanguicord.gateway.snowflake(submit.input_values("photos")[0])?
+    let .Some(photo) = submit.resolved.attachment(AttachmentId { value: id }) else { fail std.Malformed { at: 1 } }
+    assert photo.filename == "my.png"
+}
+
+test "form inputs validate cross-control custom IDs, defaults, required selects and ranges" {
+    let f = Modal.new("preferences", "Preferences")
+    let menu = SelectMenu.entities("friends", .User).range(0, 3)
+    let body = f.clone().text("Please select").select("Friends", menu.clone()).json()?
+    assert body.contains("\"type\":10") && body.contains("\"type\":5")
+    assert body.contains("\"required\":false") && !body.contains("disabled")
+    let dup = f.clone().select("Friends", move menu).input(TextInput.short("friends", "Who?"))
+    assert (try dup.json()) is .Err(.Duplicate)
+    let disabled = f.clone().select("Users", SelectMenu.entities("x", .User).disabled())
+    assert (try disabled.json()) is .Err(.InvalidComponent)
+    assert (try f.clone().file_upload("x", "File", 0, 11).json()) is .Err(.InvalidComponent)
+    assert (try f.clone().color_picker("x", "Color", .Some(0x1000000), true).json()) is .Err(.InvalidComponent)
+    let radio = f.radio("x", "Size", [SelectOption.new("Small", "s")], true)
+    assert (try radio.json()) is .Err(.InvalidComponent)
+}

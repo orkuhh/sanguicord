@@ -1,0 +1,178 @@
+namespace sanguicord.live
+
+priv const API_ORIGIN: str = "https://discord.com"
+priv const USER_AGENT: str = "DiscordBot (https://blood-lang.org/, 0.1.0) Sanguicord/0.1.0"
+
+/// Errors intentionally carry no URLs, credentials, response bodies, or
+/// WebSocket close reasons. HTTP status and Discord error codes are safe.
+@derive(Copy, Eq, Show)
+pub enum Error {
+    InvalidHeader,
+    Dns,
+    Tls,
+    HttpTimeout,
+    HttpTransport,
+    Rest(sanguicord.rest.Error),
+    Build(sanguicord.rest.BuildError),
+    Decode(sanguicord.rest.DecodeError),
+    InvalidDiscovery,
+    NoSessions,
+    ShardsRequired,
+    InvalidShard,
+    InvalidConfig,
+    Gateway(sanguicord.gateway.Error),
+    GatewayConnect,
+    ReadyTimeout,
+    GatewayRead,
+    GatewayWrite,
+    GatewayClosed { code: u16 },
+    UnexpectedBinary,
+    RandomUnavailable,
+    QueueFull,
+    Cancelled,
+}
+
+priv fn request_error(err: http.ClientError) -> Error {
+    match err {
+        .Request { kind: .Dns { .. }, .. } => .Dns,
+        .Request { kind: .Tls { .. }, .. } => .Tls,
+        .Request { kind: .Timeout { .. }, .. } => .HttpTimeout,
+        .Request { kind: .Cancelled, .. } => .Cancelled,
+        _ => .HttpTransport,
+    }
+}
+
+priv fn authorize(auth: str, move request: http.ClientRequest) -> http.ClientRequest
+    fails { Error } {
+    let agent = request.with_header("User-Agent", USER_AGENT) ?? fail .InvalidHeader
+    if auth.is_empty() { return agent.with_max_response_bytes(8_388_608) }
+    let signed = agent.with_header("Authorization", auth) ?? fail .InvalidHeader
+    signed.with_max_response_bytes(8_388_608)
+}
+
+priv fn send(request: http.ClientRequest) -> sanguicord.rest.Response
+    needs { http.Client } fails { Error } {
+    let r = http.Client.execute(request) catch { e => fail request_error(e) }
+    defer http.internal.zeroize_client_response(mut r)
+    let body = std.text.from_utf8_slice(r.bytes()) ?? ""
+    let binary: Vec<u8> = if body.is_empty() { r.bytes().to_vec() } else { [] }
+    sanguicord.rest.Response {
+        status: r.status,
+        bucket: r.header("X-RateLimit-Bucket"),
+        global_limit: r.header("X-RateLimit-Global") == .Some("true") ||
+            r.header("X-RateLimit-Scope") == .Some("global"),
+        binary,
+        remaining: r.header("X-RateLimit-Remaining"),
+        reset_after: r.header("X-RateLimit-Reset-After"),
+        retry_after: r.header("Retry-After"),
+        body,
+    }
+}
+
+priv fn pause(ms: u64) needs { std.tasks.Tasks } fails { Error } {
+    std.tasks.sleep(std.time.millis(ms.to_i64())) ?? fail .Cancelled
+}
+
+// Use a single-hop client. Never replay a credential to a redirect target.
+priv fn execute(auth: str, move unsigned: http.ClientRequest) -> sanguicord.rest.Response
+    needs { http.Client, std.tasks.Tasks } fails { Error } {
+    let request = authorize(auth, move unsigned)?
+    defer http.internal.zeroize_client_request(mut request)
+    let retries: u64 = 0
+    loop {
+        let response = send(request)?
+        let outcome = response.outcome(retries) catch { e => fail .Rest(e) }
+        match outcome {
+            .Sent { wait_ms } => {
+                pause(wait_ms)?
+                return response
+            },
+            .Retry { after_ms } => {
+                pause(after_ms)?
+                retries += 1
+            },
+        }
+    }
+}
+
+@derive(Copy, std.Json)
+priv struct StartLimit { remaining: u64 }
+
+@derive(std.Json)
+priv struct Discovery {
+    url: str,
+    shards: u64,
+    session_start_limit: StartLimit,
+}
+
+priv fn discovery(body: str, shard: Option<sanguicord.Shard>) -> Discovery fails { Error } {
+    let response = std.json.decode<Discovery>(body) ?? fail .InvalidDiscovery
+    if response.url != "wss://gateway.discord.gg" && response.url != "wss://gateway.discord.gg/" {
+        fail .InvalidDiscovery
+    }
+    if response.session_start_limit.remaining == 0 { fail .NoSessions }
+    if response.shards == 0 { fail .InvalidDiscovery }
+    if shard is .Some(selection) {
+        if selection.index >= selection.count { fail .InvalidShard }
+        if selection.count < response.shards { fail .ShardsRequired }
+    } else if response.shards > 1 { fail .ShardsRequired }
+    response.url = "wss://gateway.discord.gg/?v=10&encoding=json"
+    response
+}
+
+priv fn gateway_url(body: str) -> str fails { Error } { discovery(body, .None)?.url }
+
+priv fn discovery_body(token: Token, origin: str) -> str
+    needs { http.Client, std.tasks.Tasks } fails { Error } {
+    let request = http.ClientRequest.get("$origin/api/v10/gateway/bot")
+    let auth = "Bot ${token.raw}"
+    defer std.text.zeroize(mut auth)
+    let response = execute(auth, move request)?
+    response.body
+}
+
+priv fn discover(token: Token, origin: str) -> str
+    needs { http.Client, std.tasks.Tasks } fails { Error } {
+    gateway_url(discovery_body(token, origin)?)?
+}
+
+priv fn build_http(origin: str, request: sanguicord.rest.Request) -> http.ClientRequest fails { Error } {
+    let path = request.wire_path() catch { e => fail .Build(e) }
+    defer std.text.zeroize(mut path)
+    let url = "$origin$path"
+    defer std.text.zeroize(mut url)
+    let unsigned = match request.method {
+        .Get => http.ClientRequest.get(url),
+        .Post => http.ClientRequest.post(url),
+        .Patch => http.ClientRequest.patch(url),
+        .Put => http.ClientRequest.put(url),
+        .Delete => http.ClientRequest.delete(url),
+    }
+    if request.has_files() {
+        let form = request.multipart() catch { e => fail .Build(e) }
+        let body = unsigned.with_header("Content-Type", form.content_type) ?? fail .InvalidHeader
+        unsigned = body.with_bytes_body(move form.bytes)
+    } else if !request.body.is_empty() { unsigned = unsigned.with_json_body(request.body) }
+    if request.audit_reason() is .Some(reason) {
+        unsigned = unsigned.with_header("X-Audit-Log-Reason", reason) ?? fail .InvalidHeader
+    }
+    unsigned
+}
+
+priv fn perform(auth: str, origin: str, request: sanguicord.rest.Request) -> sanguicord.rest.Response
+    needs { http.Client, std.tasks.Tasks } fails { Error } {
+    let unsigned = build_http(origin, request)?
+    if request.requires_auth() { return execute(auth, move unsigned)? }
+    execute("", move unsigned)?
+}
+
+priv fn send_once(auth: str, origin: str, request: sanguicord.rest.Request) -> sanguicord.rest.Response
+    needs { http.Client } fails { Error } {
+    let unsigned = build_http(origin, request)?
+    let req = if request.requires_auth() {
+        if auth.is_empty() { fail .InvalidHeader }
+        authorize(auth, move unsigned)?
+    } else { authorize("", move unsigned)? }
+    defer http.internal.zeroize_client_request(mut req)
+    send(req)?
+}

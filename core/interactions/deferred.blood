@@ -1,0 +1,37 @@
+namespace sanguicord
+
+/// The original interaction has already been acknowledged. Only edits,
+/// deletion and follow-ups are exposed here. Its credential stays private.
+pub struct DeferredReply { priv source: Interaction }
+
+/// Return a deferred acknowledgement now. The REST worker must confirm it
+/// before the supplied request is issued. Complete the original response
+/// in the handler, which is called on the serial Gateway event owner.
+pub fn Interaction.defer_for(move i: Interaction, visibility: Visibility, move request: sanguicord.rest.Request,
+    handler: fn(move DeferredReply, move Result<sanguicord.rest.Response, sanguicord.rest.Error>) -> Action)
+    -> Action {
+    let response = i.defer_reply(visibility)
+    let .Request(ack) = move response else { return .Invalid(.InvalidInteraction) }
+    ack.defer_work(move request, DeferredReply { source: move i }, handler)
+}
+
+pub fn DeferredReply.id(reply: DeferredReply) -> InteractionId { reply.source.id }
+pub fn DeferredReply.user_id(reply: DeferredReply) -> UserId { reply.source.user.id }
+pub fn DeferredReply.channel_id(reply: DeferredReply) -> Option<ChannelId> { reply.source.channel_id }
+pub fn DeferredReply.guild_id(reply: DeferredReply) -> Option<GuildId> { reply.source.guild_id }
+
+pub fn DeferredReply.text(reply: DeferredReply, text: str) -> Action {
+    reply.source.edit_original(Message.text(text))
+}
+
+pub fn DeferredReply.edit(reply: DeferredReply, move message: Message) -> Action {
+    reply.source.edit_original(move message)
+}
+
+pub fn DeferredReply.delete(reply: DeferredReply) -> Action {
+    reply.source.delete_original()
+}
+
+pub fn DeferredReply.follow_up(reply: DeferredReply, move message: Message, visibility: Visibility) -> Action {
+    reply.source.follow_up(move message, visibility)
+}
