@@ -15,7 +15,8 @@ priv fn read_command_permissions_event(d: std.json.Cursor) -> sanguicord.Command
     }
 }
 
-priv fn read_auto_rule_event(d: std.json.Cursor) -> sanguicord.AutoRule
+/// Decode an AutoModeration rule from a JSON cursor.
+pub fn auto_rule(d: std.json.Cursor) -> sanguicord.AutoRule
     fails { Error, std.json.Bad } {
     sanguicord.AutoRule {
         id: sanguicord.RuleId { value: id_at(d, "id")? },
@@ -106,8 +107,8 @@ pub fn entitlement(d: std.json.Cursor) -> sanguicord.Entitlement
         application_id: sanguicord.ApplicationId { value: id_at(d, "application_id")? },
         guild_id: optional_guild(d, "guild_id")?,
         user_id: optional_user(d, "user_id")?,
-        kind: d.u64_or("type", 0)?,
-        deleted: d.bool_or("deleted", false)?,
+        kind: d.field("type")?.as_u64()?,
+        deleted: d.field("deleted")?.as_bool()?,
         consumed: d.bool_or("consumed", false)?,
         ends_at: d.opt_str("ends_at")?,
     }
@@ -148,7 +149,8 @@ priv fn read_guild_integrations_event(d: std.json.Cursor) -> sanguicord.GuildInt
     }
 }
 
-priv fn read_scheduled_event_event(d: std.json.Cursor) -> sanguicord.ScheduledEvent
+/// Decode a guild scheduled event from a JSON cursor.
+pub fn scheduled_event(d: std.json.Cursor) -> sanguicord.ScheduledEvent
     fails { Error, std.json.Bad } {
     sanguicord.ScheduledEvent {
         id: sanguicord.ScheduledEventId { value: id_at(d, "id")? },
@@ -158,7 +160,7 @@ priv fn read_scheduled_event_event(d: std.json.Cursor) -> sanguicord.ScheduledEv
         description: d.opt_str("description")?,
         scheduled_start_time: d.opt_str("scheduled_start_time")?,
         scheduled_end_time: d.opt_str("scheduled_end_time")?,
-        status: d.u64_or("status", 0)?,
+        status: d.field("status")?.as_u64()?,
         entity_type: d.u64_or("entity_type", 0)?,
         creator_id: optional_user(d, "creator_id")?,
     }
@@ -173,7 +175,8 @@ priv fn read_scheduled_event_user_event(d: std.json.Cursor) -> sanguicord.Schedu
     }
 }
 
-priv fn read_sound_event(d: std.json.Cursor) -> sanguicord.Sound
+/// Decode a soundboard sound from a JSON cursor.
+pub fn sound(d: std.json.Cursor) -> sanguicord.Sound
     fails { Error, std.json.Bad } {
     sanguicord.Sound {
         guild_id: optional_guild(d, "guild_id")?,
@@ -196,7 +199,7 @@ priv fn read_sounds_event(d: std.json.Cursor) -> sanguicord.Sounds
     fails { Error, std.json.Bad } {
     sanguicord.Sounds {
         guild_id: sanguicord.GuildId { value: id_at(d, "guild_id")? },
-        soundboard_sounds: read_list(d, "soundboard_sounds") { item => read_sound_event(item)? }?,
+        soundboard_sounds: read_list(d, "soundboard_sounds") { item => sound(item)? }?,
     }
 }
 
@@ -238,7 +241,8 @@ priv fn read_voice_server_event(d: std.json.Cursor) -> sanguicord.VoiceServer
     )
 }
 
-priv fn read_stage_event(d: std.json.Cursor) -> sanguicord.Stage
+/// Decode a stage instance from a JSON cursor.
+pub fn stage(d: std.json.Cursor) -> sanguicord.Stage
     fails { Error, std.json.Bad } {
     sanguicord.Stage {
         id: sanguicord.StageId { value: id_at(d, "id")? },
@@ -252,7 +256,8 @@ priv fn read_stage_event(d: std.json.Cursor) -> sanguicord.Stage
     }
 }
 
-priv fn read_subscription_event(d: std.json.Cursor) -> sanguicord.Subscription
+/// Decode a subscription object from a JSON cursor.
+pub fn subscription(d: std.json.Cursor) -> sanguicord.Subscription
     fails { Error, std.json.Bad } {
     sanguicord.Subscription {
         id: sanguicord.SubscriptionId { value: id_at(d, "id")? },
@@ -260,7 +265,7 @@ priv fn read_subscription_event(d: std.json.Cursor) -> sanguicord.Subscription
         sku_ids: read_list(d, "sku_ids") { item =>
             sanguicord.SkuId { value: snowflake(item.as_str()?)? }
         }?,
-        status: d.u64_or("status", 0)?,
+        status: d.field("status")?.as_u64()?,
         current_period_end: d.opt_str("current_period_end")?,
     }
 }
@@ -268,8 +273,8 @@ priv fn read_subscription_event(d: std.json.Cursor) -> sanguicord.Subscription
 priv fn read_rate_limited_event(d: std.json.Cursor) -> sanguicord.RateLimited
     fails { Error, std.json.Bad } {
     sanguicord.RateLimited {
-        opcode: d.u64_or("opcode", 0)?,
-        retry_after: d.f64_or("retry_after", 0.0)?,
+        opcode: d.field("opcode")?.as_u64()?,
+        retry_after: d.field("retry_after")?.as_f64()?,
         guild_id: if d.opt_field("meta")? is .Some(meta) { optional_guild(meta, "guild_id")? } else { .None },
         nonce: if d.opt_field("meta")? is .Some(meta) { meta.opt_str("nonce")? } else { .None },
     }

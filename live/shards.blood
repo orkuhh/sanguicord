@@ -53,12 +53,6 @@ pub fn plan_shards(plan: ShardPlan, recommended: u64, max_concurrency: u64)
     out
 }
 
-@derive(Copy)
-priv struct ShardWork {
-    assignment: ShardAssignment,
-    budget: u64,
-}
-
 priv fn shard_budget(total_remaining: u64, shard_count: u64, ordinal: u64) -> u64 {
     let base = total_remaining / shard_count
     let extra = total_remaining % shard_count
@@ -67,7 +61,8 @@ priv fn shard_budget(total_remaining: u64, shard_count: u64, ordinal: u64) -> u6
 
 priv fn run_queued_shard(
     build: |sanguicord.Shard| -> sanguicord.Client from {},
-    workers: std.sync.Channel<ShardWork>,
+    assignment: ShardAssignment,
+    budget: u64,
     raw_token: str,
     url: str,
     config: http.WsDialConfig,
@@ -76,26 +71,25 @@ priv fn run_queued_shard(
 ) -> Result<(), Error>
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
         std.sys.Stdio, std.tasks.Tasks, http.HostLookup, http.Client } {
-    let work = workers.try_recv()
-    let .Ok(item) = work else { return .Ok(()) }
     let token = Token { raw: raw_token.clone() }
     defer token.clear()
-    let shard = sanguicord.Shard { index: item.assignment.index, count: item.assignment.count }
+    let shard = sanguicord.Shard { index: assignment.index, count: assignment.count }
     let local = build(shard)
     local.gateway.shard = .Some(shard)
     let shard_url = "$url${gateway_query(local.gateway.compression)}"
     try {
-        if item.assignment.wave > 0 && wave_delay_ms > 0 {
-            pause(item.assignment.wave * wave_delay_ms)?
+        if assignment.wave > 0 && wave_delay_ms > 0 {
+            pause(assignment.wave * wave_delay_ms)?
         }
-        run_session(local, token, shard_url, config, origin, item.budget)?
+        run_session(local, token, shard_url, config, origin, budget)?
     }
 }
 
 priv fn spawn_shards(
     remaining_forks: u64,
     build: |sanguicord.Shard| -> sanguicord.Client from {},
-    workers: std.sync.Channel<ShardWork>,
+    assignments: Vec<ShardAssignment>,
+    remaining: u64,
     raw_token: str,
     url: str,
     config: http.WsDialConfig,
@@ -103,14 +97,18 @@ priv fn spawn_shards(
     wave_delay_ms: u64,
 ) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
         std.sys.Stdio, std.tasks.Tasks, http.HostLookup, http.Client } fails { Error } {
+    let count = assignments.len()
+    let ordinal = count - 1 - remaining_forks
+    let assignment = assignments[ordinal]
+    let budget = shard_budget(remaining, count, ordinal)
     if remaining_forks == 0 {
-        run_queued_shard(build, workers, raw_token, url, config, origin, wave_delay_ms)?
+        run_queued_shard(build, assignment, budget, raw_token, url, config, origin, wave_delay_ms)?
         return
     }
     scope {
         let stop = std.tasks.scope_token()
         let task = fork {
-            let res = run_queued_shard(build, workers, raw_token, url, config, origin, wave_delay_ms)
+            let res = run_queued_shard(build, assignment, budget, raw_token, url, config, origin, wave_delay_ms)
             match res {
                 .Ok(()) => Result<(), Error>.Ok(()),
                 .Err(.Cancelled) => if stop.is_cancelled() {
@@ -125,7 +123,7 @@ priv fn spawn_shards(
             }
         }
         let rest = try spawn_shards(
-            remaining_forks - 1, build, workers, raw_token, url, config, origin, wave_delay_ms,
+            remaining_forks - 1, build, assignments, remaining, raw_token, url, config, origin, wave_delay_ms,
         )
         if rest is .Err(_) { stop.cancel() }
         let mine = std.tasks.Task.join_ok(move task)
@@ -142,17 +140,7 @@ priv fn run_sharded_sessions(build: |sanguicord.Shard| -> sanguicord.Client from
         std.sys.Stdio, std.tasks.Tasks, http.HostLookup, http.Client } fails { Error } {
     if assignments.is_empty() { fail .InvalidShard }
     if remaining < assignments.len() { fail .NoSessions }
-    let count = assignments.len()
-    let workers = std.sync.Channel.new<ShardWork>(count)
-    defer std.sync.Channel.release(move workers)
-    for i in 0..count {
-        let work = ShardWork {
-            assignment: assignments[i],
-            budget: shard_budget(remaining, count, i),
-        }
-        if workers.try_send(work) is .Err(_) { fail .QueueFull }
-    }
-    spawn_shards(count - 1, build, workers, token.raw, url, config, origin, wave_delay_ms)?
+    spawn_shards(assignments.len() - 1, build, assignments, remaining, token.raw, url, config, origin, wave_delay_ms)?
 }
 
 /// Discover Discord Gateway sharding limits and run every shard in the plan concurrently with Identify wave pacing.

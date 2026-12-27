@@ -136,21 +136,24 @@ pub fn dave_encrypt_frame(key: [u8; 16], truncated_nonce: u32, frame: [u8],
     out
 }
 
-/// Authenticate and decrypt a DAVE E2EE media frame, verifying the 8-byte truncated AES-128-GCM tag in constant time.
-pub fn dave_decrypt_frame(key: [u8; 16], frame: [u8]) -> (Vec<u8>, u32) fails { VoiceError } {
-    if is_opus_silence(frame) { return (opus_silence(), 0u32) }
+priv fn parse_dave_footer_nonce(frame: [u8]) -> (u64, u64, u32, u64) fails { VoiceError } {
     if !is_dave_frame(frame) { fail .InvalidPacket }
     let total = frame.len()
     let supp_size = frame[total - 3].to_u64()
     let media_len = total - supp_size
-    let footer_start = media_len
     let footer_end = total - 3
-    let tag8: [u8; 8] = [0u8; 8]
-    for i in 0..8 { tag8[i] = frame[footer_start + i] }
-    let footer_slice = frame[0..footer_end]
-    let (nonce_u64, cursor) = decode_uleb128(footer_slice, footer_start + 8)?
+    let (nonce_u64, cursor) = decode_uleb128(frame[0..footer_end], media_len + 8)?
     if nonce_u64 > 0xFFFF_FFFF { fail .InvalidPacket }
-    let truncated_nonce = nonce_u64.to_u32()
+    (media_len, footer_end, nonce_u64.to_u32(), cursor)
+}
+
+/// Authenticate and decrypt a DAVE E2EE media frame, verifying the 8-byte truncated AES-128-GCM tag in constant time.
+pub fn dave_decrypt_frame(key: [u8; 16], frame: [u8]) -> (Vec<u8>, u32) fails { VoiceError } {
+    if is_opus_silence(frame) { return (opus_silence(), 0u32) }
+    let (media_len, footer_end, truncated_nonce, cursor) = parse_dave_footer_nonce(frame)?
+    let tag8: [u8; 8] = [0u8; 8]
+    for i in 0..8 { tag8[i] = frame[media_len + i] }
+    let footer_slice = frame[0..footer_end]
     let ranges: Vec<UnencryptedRange> = []
     let pos = cursor
     while pos < footer_end {
@@ -402,15 +405,7 @@ pub fn DaveSession.decrypt_opus(mut session: DaveSession, user_id: sanguicord.Us
         if session.peers[i].user_id == user_id { idx = .Some(i); break }
     }
     let .Some(pos) = idx else { fail .AuthenticationFailed }
-    if !is_dave_frame(frame) { fail .InvalidPacket }
-    let total = frame.len()
-    let supp_size = frame[total - 3].to_u64()
-    let footer_start = total - supp_size
-    let footer_end = total - 3
-    if footer_end < footer_start + 9 { fail .InvalidPacket }
-    let (nonce_u64, _) = decode_uleb128(frame[0..footer_end], footer_start + 8)?
-    if nonce_u64 > 0xFFFF_FFFF { fail .InvalidPacket }
-    let nonce = nonce_u64.to_u32()
+    let (_, _, nonce, _) = parse_dave_footer_nonce(frame)?
     if session.peers[pos].highest_nonce is .Some(prev) && nonce <= prev {
         let diff = (prev - nonce).to_u64()
         if diff >= 64 || (session.peers[pos].replay_window & (1u64 << diff)) != 0 {

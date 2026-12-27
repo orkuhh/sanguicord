@@ -33,19 +33,15 @@ pub layer NoopCacheSync: CacheSync {
     fn on_delta(delta: CacheDelta) { let _ = delta }
 }
 
-priv fn push_guild_deltas(mut out: Vec<CacheDelta>, g: Guild) {
-    let summary = Guild {
-        id: g.id, name: g.name.clone(), owner_id: g.owner_id, unavailable: g.unavailable,
-        member_count: g.member_count, icon: g.icon.clone(), banner: g.banner.clone(),
-        description: g.description.clone(), vanity_url_code: g.vanity_url_code.clone(),
-        preferred_locale: g.preferred_locale.clone(), premium_tier: g.premium_tier,
-        premium_subscription_count: g.premium_subscription_count,
-        verification_level: g.verification_level,
-        approximate_member_count: g.approximate_member_count,
-        approximate_presence_count: g.approximate_presence_count,
-        features: g.features.clone(),
+priv fn push_voice_delta(mut out: Vec<CacheDelta>, v: VoiceState) {
+    if v.guild_id is .Some(guild_id) {
+        if v.channel_id is .Some(_) { out.push(.UpsertVoiceState(v.clone())) }
+        else { out.push(.RemoveVoiceState(MemberKey { guild_id, user_id: v.user_id })) }
     }
-    out.push(.UpsertGuild(move summary))
+}
+
+priv fn push_guild_deltas(mut out: Vec<CacheDelta>, g: Guild) {
+    out.push(.UpsertGuild(guild_summary(g, g.member_count)))
     for ch in g.channels { out.push(.UpsertChannel(ch.clone())) }
     for r in g.roles { out.push(.UpsertRole(r.clone())) }
     for m in g.members {
@@ -55,14 +51,7 @@ priv fn push_guild_deltas(mut out: Vec<CacheDelta>, g: Guild) {
     for p in g.presences {
         if p.guild_id is .Some(_) { out.push(.UpsertPresence(p.clone())) }
     }
-    for v in g.voice_states {
-        if v.guild_id is .Some(guild_id) {
-            if v.channel_id is .Some(_) { out.push(.UpsertVoiceState(v.clone())) }
-            else {
-                out.push(.RemoveVoiceState(MemberKey { guild_id, user_id: v.user_id }))
-            }
-        }
-    }
+    for v in g.voice_states { push_voice_delta(mut out, v) }
 }
 
 /// Convert a Gateway event into the ordered list of typed `CacheDelta` mutations it implies.
@@ -122,14 +111,7 @@ pub fn cache_deltas(event: Event) -> Vec<CacheDelta> {
         .GuildRoleCreate(role) | .GuildRoleUpdate(role) => out.push(.UpsertRole(role.clone())),
         .GuildRoleDelete(del) => out.push(.RemoveRole(del)),
         .UserUpdate(user) => out.push(.UpsertUser(user.clone())),
-        .VoiceStateUpdate(v) => {
-            if v.guild_id is .Some(guild_id) {
-                if v.channel_id is .Some(_) { out.push(.UpsertVoiceState(v.clone())) }
-                else {
-                    out.push(.RemoveVoiceState(MemberKey { guild_id, user_id: v.user_id }))
-                }
-            }
-        },
+        .VoiceStateUpdate(v) => push_voice_delta(mut out, v),
         .PresenceUpdate(p) => {
             if p.guild_id is .Some(_) { out.push(.UpsertPresence(p.clone())) }
         },
@@ -145,8 +127,7 @@ pub fn Cache.apply_delta(mut c: Cache, delta: CacheDelta) {
         .UpsertGuild(g) => remember_guild(mut c, g, false),
         .RemoveGuild { guild_id, unavailable } => {
             if unavailable {
-                if c.guilds.get_cloned(guild_id) is .Some(previous) {
-                    let old = previous.clone()
+                if c.guilds.get_cloned(guild_id) is .Some(old) {
                     old.unavailable = true
                     c.guilds.insert(guild_id, move old)
                 }
@@ -172,10 +153,7 @@ pub fn Cache.apply_delta(mut c: Cache, delta: CacheDelta) {
             let _ = c.voices.remove(key)
             let _ = c.presences.remove(key)
         },
-        .UpsertMessage(m) => {
-            remember_user(mut c, m.author)
-            remember(mut c.messages, c.limits.messages, m.id, m)
-        },
+        .UpsertMessage(m) => remember(mut c.messages, c.limits.messages, m.id, m),
         .PatchMessage(patch) => patch_message(mut c, patch),
         .RemoveMessage(id) => { let _ = c.messages.remove(id) },
         .UpsertVoiceState(v) => remember_voice(mut c, v),

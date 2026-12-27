@@ -83,11 +83,40 @@ test "paced REST client tracks rate-limit buckets and retries 429 cleanly" {
         std.sys.Clock.Live,
         std.tasks.Tasks.Deterministic,
     } {
-        http.ClientStubCtrl.on_get("/api/v10/users/@me", 200, r#"{"id":"4","username":"Ada","bot":true}"#)
+        let retry_headers = http.ClientHeaders.new()
+        retry_headers.set("Retry-After", "0.025")?
+        http.ClientStubCtrl.add_route(http.StubRoute {
+            method: .Some(.Get),
+            matcher: .Exact { path: "/api/v10/users/@me" },
+            reply: .Ok { status: 429, headers: retry_headers, body: std.bytes.of_str(r#"{"retry_after":0.025}"#) },
+        })
+        let err = try client.execute_paced_with(sanguicord.rest.routes.get_my_user()?)
+        assert err is .Err(.Rest(.RetryExhausted { after_ms: 25 }))
+        assert http.ClientStubCtrl.request_count() == 4
+
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.clear_requests()
+        let bucket_headers = http.ClientHeaders.new()
+        bucket_headers.set("X-RateLimit-Bucket", "user-me")?
+        bucket_headers.set("X-RateLimit-Remaining", "0")?
+        bucket_headers.set("X-RateLimit-Reset-After", "0.04")?
+        http.ClientStubCtrl.add_route(http.StubRoute {
+            method: .Some(.Get),
+            matcher: .Exact { path: "/api/v10/users/@me" },
+            reply: .Ok { status: 200, headers: bucket_headers, body: std.bytes.of_str(r#"{"id":"4","username":"Ada","bot":true}"#) },
+        })
+        http.ClientStubCtrl.on_get("/api/v10/users/9", 200, r#"{"id":"9","username":"Lin","bot":false}"#)
         let first = client.execute_paced_with(sanguicord.rest.routes.get_my_user()?)?
         assert first.user()?.username == "Ada"
+        let start = std.sys.Clock.now()
+        let other = client.execute_paced_with(sanguicord.rest.routes.get_user(sanguicord.UserId { value: 9 })?)?
+        assert other.user()?.username == "Lin"
+        let other_ms = std.u64.saturating_sub(std.sys.Clock.now(), start) / 1_000_000
+        assert other_ms < 35
         let second = client.execute_paced_with(sanguicord.rest.routes.get_my_user()?)?
         assert second.user()?.username == "Ada"
-        assert http.ClientStubCtrl.request_count() == 2
+        let waited_ms = std.u64.saturating_sub(std.sys.Clock.now(), start) / 1_000_000
+        assert waited_ms >= 35
+        assert http.ClientStubCtrl.request_count() == 3
     }
 }

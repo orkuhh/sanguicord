@@ -1,18 +1,18 @@
 namespace sanguicord.live
 
 priv fn post_signed(port: u16, seed: [u8; 32], path: str, ts: str, body: str, tamper: bool)
-    -> http.ClientResponse needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    -> http.ClientResponse needs { http.Client } fails { Error } {
     let payload = std.bytes.Bytes.new()
     payload.push_str(ts)
     payload.push_str(body)
     let sig = std.crypto.ed25519_sign_bytes(seed, payload.view_of())
     if tamper { sig[0] = sig[0] ^ 0xff }
     let sig_hex = std.enc.hex_str(sig)
-    let req = http.ClientRequest.post("http://127.0.0.1:$port$path")
-        .with_header("X-Signature-Timestamp", ts)?
-        .with_header("X-Signature-Ed25519", sig_hex)?
-        .with_json_body(body)
-    http.Client.execute(req)?
+    let r0 = http.ClientRequest.post("http://127.0.0.1:$port$path")
+    let r1 = r0.with_header("X-Signature-Timestamp", ts) ?? fail .InvalidHeader
+    let r2 = r1.with_header("X-Signature-Ed25519", sig_hex) ?? fail .InvalidHeader
+    let req = r2.with_json_body(body)
+    http.Client.execute(req) catch { e => fail request_error(e) }
 }
 
 test "interactions http server verifies ed25519 answers ping and dispatches slash commands over loopback" {
@@ -40,10 +40,10 @@ test "interactions http server verifies ed25519 answers ping and dispatches slas
                         { move h => h.release() },
                     )
                 }
-                let check: Option<()> = try {
+                let check = try {
                     let ping = post_signed(port, seed, "/interactions", "1700000100", r#"{"type":1}"#, false)?
                     assert ping.status == 200
-                    assert std.text.from_utf8_slice(ping.bytes())? == r#"{"type":1}"#
+                    assert (std.text.from_utf8_slice(ping.bytes()) ?? fail Error.Decode(.InvalidResponse)) == r#"{"type":1}"#
 
                     let bad = post_signed(port, seed, "/interactions", "1700000101", r#"{"type":1}"#, true)?
                     assert bad.status == 401
@@ -51,14 +51,14 @@ test "interactions http server verifies ed25519 answers ping and dispatches slas
                     let cmd = r#"{"id":"19","application_id":"123","token":"tok.live","user":{"id":"7","username":"Ada"},"type":2,"data":{"type":1,"id":"11","name":"hello"}}"#
                     let ok = post_signed(port, seed, "/interactions", "1700000102", cmd, false)?
                     assert ok.status == 200
-                    assert std.text.from_utf8_slice(ok.bytes())?.contains("Hi Ada!")
+                    assert (std.text.from_utf8_slice(ok.bytes()) ?? fail Error.Decode(.InvalidResponse)).contains("Hi Ada!")
 
                     let not_found = post_signed(port, seed, "/other", "1700000103", r#"{"type":1}"#, false)?
                     assert not_found.status == 404
                 }
                 stop.store(true, .Release)
-                let _ = std.tasks.Task.join_ok(move server)
-                assert check is .Some(_)
+                assert std.tasks.Task.join_ok(move server) == .Ok(())
+                check?
             }
         }
     }

@@ -58,26 +58,6 @@ pub fn registered_command(d: std.json.Cursor) -> sanguicord.RegisteredCommand fa
     }
 }
 
-/// Decode an AutoModeration rule from a JSON cursor.
-pub fn auto_rule(d: std.json.Cursor) -> sanguicord.AutoRule fails { Error, std.json.Bad } {
-    read_auto_rule_event(d)?
-}
-
-/// Decode a guild scheduled event from a JSON cursor.
-pub fn scheduled_event(d: std.json.Cursor) -> sanguicord.ScheduledEvent fails { Error, std.json.Bad } {
-    read_scheduled_event_event(d)?
-}
-
-/// Decode a stage instance from a JSON cursor.
-pub fn stage(d: std.json.Cursor) -> sanguicord.Stage fails { Error, std.json.Bad } {
-    read_stage_event(d)?
-}
-
-/// Decode a soundboard sound from a JSON cursor.
-pub fn sound(d: std.json.Cursor) -> sanguicord.Sound fails { Error, std.json.Bad } {
-    read_sound_event(d)?
-}
-
 /// Decode a sticker object from a JSON cursor.
 pub fn sticker(d: std.json.Cursor) -> sanguicord.Sticker fails { Error, std.json.Bad } {
     sanguicord.Sticker {
@@ -90,11 +70,6 @@ pub fn sticker(d: std.json.Cursor) -> sanguicord.Sticker fails { Error, std.json
 /// Decode an emoji object from a JSON cursor.
 pub fn emoji_item(d: std.json.Cursor) -> sanguicord.Emoji fails { Error, std.json.Bad } {
     emoji(d)?
-}
-
-/// Decode a subscription object from a JSON cursor.
-pub fn subscription(d: std.json.Cursor) -> sanguicord.Subscription fails { Error, std.json.Bad } {
-    read_subscription_event(d)?
 }
 
 /// Decode a monetization SKU object from a JSON cursor.
@@ -168,11 +143,11 @@ pub fn audit_log(d: std.json.Cursor, guild_id: sanguicord.GuildId) -> sanguicord
         let items = list
         while items.next_elem()? is .Some(item) {
             if (try item.as_null()) is .Ok(_) { continue }
-            auto_moderation_rules.push(read_auto_rule_event(item)?)
+            auto_moderation_rules.push(auto_rule(item)?)
         }
     }
     let guild_scheduled_events = read_opt_list(d, "guild_scheduled_events") { item =>
-        read_scheduled_event_event(item)?
+        scheduled_event(item)?
     }? ?? []
     sanguicord.AuditLog { entries, users, webhooks, threads, auto_moderation_rules, guild_scheduled_events }
 }

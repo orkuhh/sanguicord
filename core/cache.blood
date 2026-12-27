@@ -234,23 +234,27 @@ priv fn update_member_count(mut c: Cache, guild: GuildId, joined: bool) {
     c.guilds.insert(guild, move summary)
 }
 
+priv fn guild_summary(g: Guild, member_count: Option<u64>) -> Guild {
+    Guild {
+        id: g.id, name: g.name.clone(), owner_id: g.owner_id, unavailable: g.unavailable,
+        member_count,
+        icon: g.icon.clone(), banner: g.banner.clone(), description: g.description.clone(),
+        vanity_url_code: g.vanity_url_code.clone(), preferred_locale: g.preferred_locale.clone(),
+        premium_tier: g.premium_tier, premium_subscription_count: g.premium_subscription_count,
+        verification_level: g.verification_level,
+        approximate_member_count: g.approximate_member_count,
+        approximate_presence_count: g.approximate_presence_count,
+        features: g.features.clone(),
+    }
+}
+
 priv fn remember_guild(mut c: Cache, g: Guild, authoritative: bool) {
     if c.limits.guilds > 0 {
         let previous_count = if c.guilds.get_view(g.id) is .Some(old) {
             old.member_count
         } else { Option<u64>.None }
-        let summary = Guild {
-            id: g.id, name: g.name.clone(), owner_id: g.owner_id, unavailable: g.unavailable,
-            member_count: if g.member_count is .None { previous_count } else { g.member_count },
-            icon: g.icon.clone(), banner: g.banner.clone(), description: g.description.clone(),
-            vanity_url_code: g.vanity_url_code.clone(), preferred_locale: g.preferred_locale.clone(),
-            premium_tier: g.premium_tier, premium_subscription_count: g.premium_subscription_count,
-            verification_level: g.verification_level,
-            approximate_member_count: g.approximate_member_count,
-            approximate_presence_count: g.approximate_presence_count,
-            features: g.features.clone(),
-        }
-        remember(mut c.guilds, c.limits.guilds, g.id, summary)
+        let count = if g.member_count is .None { previous_count } else { g.member_count }
+        remember(mut c.guilds, c.limits.guilds, g.id, guild_summary(g, count))
     }
     if authoritative && !g.unavailable {
         let keep_channels = Set.new<ChannelId>()
