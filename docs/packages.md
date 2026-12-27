@@ -41,22 +41,22 @@ From the workspace root, run `blood pkg lock`, `blood check` and `blood build my
 
 ## Consume a Git revision
 
-In a separate project, pin both packages to the **same commit** of [Sanguicord](https://github.com/orkuhh/sanguicord). The example below uses [`c15939d`](https://github.com/orkuhh/sanguicord/commit/c15939d17900c156a7065d8aebfcd5d1e25aa8fd) with Blood 0.0.24. To update, replace both revisions with the full 40-character ID of the new commit. The `path` fields select the two members of the source workspace.
+In a separate project, pin both packages to the **same commit** of [Sanguicord](https://github.com/orkuhh/sanguicord). The example below uses [`0987c41`](https://github.com/orkuhh/sanguicord/commit/0987c41039e2740a11f11043ea822a8ffa0f9961) with Blood 0.0.25. To update, replace both revisions with the full 40-character ID of the new commit. The `path` fields select the two members of the source workspace.
 
 ```blood
 Package {
     name: "mybot"
     entry: "mybot.main"
-    toolchain: "0.0.24"
+    toolchain: "0.0.25"
     deps: [
         Dep {
             name: "sanguicord"
-            source: .Git { url: "https://github.com/orkuhh/sanguicord.git", rev: "c15939d17900c156a7065d8aebfcd5d1e25aa8fd", path: "core" }
+            source: .Git { url: "https://github.com/orkuhh/sanguicord.git", rev: "0987c41039e2740a11f11043ea822a8ffa0f9961", path: "core" }
             caps: []
         }
         Dep {
             name: "sanguicord.live"
-            source: .Git { url: "https://github.com/orkuhh/sanguicord.git", rev: "c15939d17900c156a7065d8aebfcd5d1e25aa8fd", path: "live" }
+            source: .Git { url: "https://github.com/orkuhh/sanguicord.git", rev: "0987c41039e2740a11f11043ea822a8ffa0f9961", path: "live" }
             caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
         }
     ]
@@ -69,7 +69,7 @@ Package {
 }
 ```
 
-Run `blood pkg lock` and keep the generated lockfile. In a larger workspace move the `toolchain` and `grants` fields to its `workspace.blood`. For a trusted local `file://` test repository only, Blood requires `BLOOD_PKG_ALLOW_LOCAL=1` in the test shell to resolve sibling dependencies. See `blood guide packages` for details.
+Run `blood pkg lock` and keep the generated lockfile. When upgrading the compiler in your own project, run `blood pkg update` to refresh Blood’s first-party packages, then `blood check --frozen` to verify the result. In a larger workspace move the `toolchain` and `grants` fields to its `workspace.blood`. For a trusted local `file://` test repository only, Blood requires `BLOOD_PKG_ALLOW_LOCAL=1` in the test shell to resolve sibling dependencies. See `blood guide packages` for details.
 
 ## Use only the protocol library
 

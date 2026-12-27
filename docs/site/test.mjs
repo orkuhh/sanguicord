@@ -56,6 +56,14 @@ try {
   assert.equal(data.files.LICENSE,read('LICENSE'))
   assert.ok(data.pages.find(p=>p.id==='about').html.includes('href="#/source/LICENSE"'))
   const install = data.pages.find(p=>p.id==='installation')
+  const version = read('workspace.blood').match(/toolchain: "([^"]+)"/)[1]
+  assert.equal(data.toolchain,version)
+  assert.ok(read('README.md').includes('Blood '+version+' '),'Update the README toolchain')
+  assert.ok(install.source.includes('https://github.com/anomalyco/blood/releases/tag/v'+version+')'),'Update the quickstart release link')
+  assert.ok(install.source.includes('toolchain: "'+version+'"'),'Update the standalone package toolchain')
+  const pins = [...install.source.matchAll(/url: "https:\/\/github\.com\/orkuhh\/sanguicord\.git", rev: "([a-f0-9]{40})", path: "(core|live)"/g)]
+  assert.deepEqual(pins.map(m=>m[2]).sort(),['core','live'])
+  assert.equal(pins[0][1],pins[1][1],'Pin both SDK packages to the same revision')
   assert.match(install.source,/git clone https:\/\/github\.com\/orkuhh\/sanguicord\.git\ncd sanguicord/)
   assert.doesNotMatch(install.source,/repository is private|url: "REPOSITORY"|rev: "COMMIT"/)
   if (hosted) assert.ok(data.pages.find(p=>p.id==='testing').html.includes('https://github.com/orkuhh/sanguicord/blob/main/live/loopback_tests.blood'))
