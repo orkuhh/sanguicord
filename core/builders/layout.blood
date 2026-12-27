@@ -70,15 +70,18 @@ pub fn Layout.container(move layout: Layout, move children: Layout, accent: Opti
     layout
 }
 
-priv struct ComponentBudget { count: u64 = 0, ids: Set<str> }
+priv struct ComponentBudget { count: u64 = 0, text_units: u64 = 0, ids: Set<str> }
 
 priv fn spend(mut budget: ComponentBudget, count: u64) fails { sanguicord.rest.BuildError } {
     if count > 40 - budget.count { fail .InvalidComponent }
     budget.count += count
 }
 
-priv fn text_display(text: str) -> str fails { sanguicord.rest.BuildError } {
+priv fn text_display(text: str, mut text_units: u64) -> str fails { sanguicord.rest.BuildError } {
     if !fits(text, 4000) { fail .InvalidComponent }
+    let u = units(text)
+    if u > 4000 - text_units { fail .InvalidComponent }
+    text_units += u
     let obj = object()
     obj.put("type", 10u64)
     obj.put("content", text)
@@ -98,12 +101,12 @@ priv fn media_json(media: Media, thumbnail: bool) -> str fails { sanguicord.rest
     obj.finish()
 }
 
-priv fn block_json(block: Block, mut budget: ComponentBudget, nested: bool)
+priv fn block_json(block: Block, mut budget: ComponentBudget, parent: u64)
     -> str fails { sanguicord.rest.BuildError } {
     spend(mut budget, 1)?
     let obj = object()
     match block {
-        .Text(text) => return text_display(text)?,
+        .Text(text) => return text_display(text, mut budget.text_units)?,
         .Controls(row) => {
             let count = match row { .Buttons(buttons) => buttons.len(), .Select(_) => 1u64 }
             spend(mut budget, count)?
@@ -111,7 +114,7 @@ priv fn block_json(block: Block, mut budget: ComponentBudget, nested: bool)
         },
         .Actions(items) => return actions_json(items, mut budget)?,
         .Collapsible(items) => {
-            if nested || items.is_empty() || items.len() > 10 { fail .InvalidComponent }
+            if parent == 2 || items.is_empty() || items.len() > 10 { fail .InvalidComponent }
             obj.put("type", 24u64)
             let panels: Vec<str> = []
             for item in items {
@@ -123,7 +126,7 @@ priv fn block_json(block: Block, mut budget: ComponentBudget, nested: bool)
                 if item.expanded { panel.put("expanded", true) }
                 let children: Vec<str> = []
                 for child in item.children.blocks {
-                    children.push(block_json(child, mut budget, true)?)
+                    children.push(block_json(child, mut budget, 2)?)
                 }
                 panel.array("components", children)
                 panels.push(panel.finish())
@@ -134,7 +137,7 @@ priv fn block_json(block: Block, mut budget: ComponentBudget, nested: bool)
             if text.is_empty() || text.len() > 3 { fail .InvalidComponent }
             spend(mut budget, text.len() + 1)?
             let parts: Vec<str> = []
-            for line in text { parts.push(text_display(line)?) }
+            for line in text { parts.push(text_display(line, mut budget.text_units)?) }
             obj.put("type", 9u64)
             obj.array("components", parts)
             let side = match accessory {
@@ -156,7 +159,7 @@ priv fn block_json(block: Block, mut budget: ComponentBudget, nested: bool)
             obj.array("items", media)
         },
         .File { name, spoiler } => {
-            if !fits(name, 255) || name.contains("/") || name.contains("\\") { fail .InvalidAttachment }
+            if !valid_filename(name) { fail .InvalidAttachment }
             let file = object()
             file.put("url", "attachment://$name")
             obj.put("type", 13u64)
@@ -164,7 +167,7 @@ priv fn block_json(block: Block, mut budget: ComponentBudget, nested: bool)
             obj.put("spoiler", spoiler)
         },
         .Container { accent, spoiler, children } => {
-            if nested || children.is_empty() { fail .InvalidComponent }
+            if parent != 0 || children.is_empty() { fail .InvalidComponent }
             obj.put("type", 17u64)
             if accent is .Some(color) {
                 if color > 0xffffff { fail .InvalidComponent }
@@ -172,7 +175,7 @@ priv fn block_json(block: Block, mut budget: ComponentBudget, nested: bool)
             }
             obj.put("spoiler", spoiler)
             let items: Vec<str> = []
-            for child in children { items.push(block_json(child, mut budget, true)?) }
+            for child in children { items.push(block_json(child, mut budget, 1)?) }
             obj.array("components", items)
         },
     }
@@ -183,6 +186,6 @@ pub fn Layout.json(layout: Layout) -> str fails { sanguicord.rest.BuildError } {
     if layout.blocks.is_empty() { fail .Empty }
     let budget = ComponentBudget { ids: Set.new() }
     let list: Vec<str> = []
-    for block in layout.blocks { list.push(block_json(block, mut budget, false)?) }
+    for block in layout.blocks { list.push(block_json(block, mut budget, 0)?) }
     json_array(list)
 }

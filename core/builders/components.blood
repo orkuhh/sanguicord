@@ -53,15 +53,17 @@ pub fn Button.disabled(move b: Button) -> Button {
     b
 }
 
-priv fn emoji_object_json(e: Emoji) -> str fails { sanguicord.rest.BuildError } {
+priv fn emoji_object_json(e: Emoji, require_name: bool) -> str fails { sanguicord.rest.BuildError } {
     if e.id is .None && e.name is .None { fail .InvalidEmoji }
+    if require_name && e.name is .None { fail .InvalidEmoji }
+    if e.animated && e.id is .None { fail .InvalidEmoji }
     let obj = object()
     if e.id is .Some(id) {
         check_id(id.value)?
         obj.put("id", "${id.value}")
     }
     if e.name is .Some(name) {
-        if !fits(name, 64) { fail .InvalidEmoji }
+        if !fits(name, 32) { fail .InvalidEmoji }
         obj.put("name", name)
     }
     if e.animated { obj.put("animated", true) }
@@ -92,7 +94,7 @@ priv fn button_json(button: Button, mut ids: Set<str>) -> str fails { sanguicord
         fail .InvalidComponent
     }
     if button.style is .Link {
-        if !web_url(button.target) { fail .InvalidUrl }
+        if !web_url(button.target) || units(button.target) > 512 { fail .InvalidUrl }
         obj.put("url", button.target)
     } else {
         custom_id(mut ids, button.target)?
@@ -100,7 +102,7 @@ priv fn button_json(button: Button, mut ids: Set<str>) -> str fails { sanguicord
     }
     if !button.label.is_empty() { obj.put("label", button.label) }
     if button.emoji is .Some(emoji) {
-        let encoded = emoji_object_json(emoji) catch { _ => fail .InvalidComponent }
+        let encoded = emoji_object_json(emoji, true) catch { _ => fail .InvalidComponent }
         obj.node("emoji", encoded)
     }
     if button.disabled { obj.put("disabled", true) }
@@ -204,7 +206,7 @@ pub fn SelectMenu.disabled(move menu: SelectMenu) -> SelectMenu {
     menu
 }
 
-priv fn select_options(options_in: Vec<SelectOption>, max: u64) -> Vec<str> fails { sanguicord.rest.BuildError } {
+priv fn select_options(options_in: Vec<SelectOption>, max: u64, allow_emoji: bool) -> Vec<str> fails { sanguicord.rest.BuildError } {
     let options: Vec<str> = []
     let values = Set.new<str>()
     let selected: u64 = 0
@@ -218,7 +220,8 @@ priv fn select_options(options_in: Vec<SelectOption>, max: u64) -> Vec<str> fail
         item.put("value", opt.value)
         if !opt.description.is_empty() { item.put("description", opt.description) }
         if opt.emoji is .Some(emoji) {
-            let encoded = emoji_object_json(emoji) catch { _ => fail .InvalidComponent }
+            if !allow_emoji { fail .InvalidComponent }
+            let encoded = emoji_object_json(emoji, true) catch { _ => fail .InvalidComponent }
             item.node("emoji", encoded)
         }
         if opt.selected {
@@ -261,6 +264,10 @@ priv fn menu_json(menu: SelectMenu, mut ids: Set<str>, modal: bool) -> str fails
     } else if menu.disabled { obj.put("disabled", true) }
     if !menu.channel_types.is_empty() {
         if !(menu.kind is .Channel) { fail .InvalidComponent }
+        let seen_types = Set.new<u64>()
+        for ct in menu.channel_types {
+            if !is_valid_channel_type(ct) || !seen_types.insert(ct) { fail .InvalidComponent }
+        }
         obj.put("channel_types", menu.channel_types)
     }
     if !menu.defaults.is_empty() {
@@ -278,7 +285,7 @@ priv fn menu_json(menu: SelectMenu, mut ids: Set<str>, modal: bool) -> str fails
     }
     if menu.kind is .String {
         if menu.options.len() < menu.max || menu.options.len() > 25 { fail .InvalidComponent }
-        obj.array("options", select_options(menu.options, menu.max)?)
+        obj.array("options", select_options(menu.options, menu.max, true)?)
     } else if !menu.options.is_empty() { fail .InvalidComponent }
     obj.finish()
 }

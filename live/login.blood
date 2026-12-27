@@ -104,7 +104,8 @@ pub fn check_login(intents: sanguicord.Intents, move token: Token) -> sanguicord
         let until = http.read_deadline(std.sys.Clock.now(), 30000)
         let decoder = new_frame_decoder(.None)
         let result = try next_dispatch(mut ws, mut decoder, mut session, token, intents, .{}, until)
-        ws.close(http.WsClose.normal(), 1500)
+        if result is .Ok(_) { ws.close(http.WsClose.normal(), 1500) }
+        else { ws.abort() }
         let event = result?
         let .Ready(ready) = move event else { fail .GatewayRead }
         ready
@@ -124,7 +125,7 @@ priv fn run_session(client: sanguicord.Client, token: Token, url: str,
     defer std.sync.Channel.release(move queue)
     let callbacks = std.sync.Channel.new<sanguicord.rest.Request>(capacity)
     defer std.sync.Channel.release(move callbacks)
-    let completed = std.sync.Channel.new<sanguicord.rest.Completion>(capacity * 2)
+    let completed = std.sync.Channel.new<sanguicord.rest.Completion>(capacity * 4)
     defer std.sync.Channel.release(move completed)
     let auth = "Bot ${token.raw}"
     defer std.text.zeroize(mut auth)
@@ -133,16 +134,26 @@ priv fn run_session(client: sanguicord.Client, token: Token, url: str,
         let stop = std.tasks.scope_token()
         let worker = fork {
             let result = try rest_worker(auth, origin, strict, capacity, queue, completed)
-            if stop.is_cancelled() { Result<(), Error>.Ok(()) } else {
-                stop.cancel()
-                result
+            match result {
+                .Ok(()) => Result<(), Error>.Ok(()),
+                .Err(.Cancelled) => if stop.is_cancelled() {
+                    Result<(), Error>.Ok(())
+                } else {
+                    Result<(), Error>.Err(.Cancelled)
+                },
+                .Err(e) => { stop.cancel(); Result<(), Error>.Err(e) },
             }
         }
         let fast = fork {
             let result = try rest_worker("", origin, strict, capacity, callbacks, completed)
-            if stop.is_cancelled() { Result<(), Error>.Ok(()) } else {
-                stop.cancel()
-                result
+            match result {
+                .Ok(()) => Result<(), Error>.Ok(()),
+                .Err(.Cancelled) => if stop.is_cancelled() {
+                    Result<(), Error>.Ok(())
+                } else {
+                    Result<(), Error>.Err(.Cancelled)
+                },
+                .Err(e) => { stop.cancel(); Result<(), Error>.Err(e) },
             }
         }
         let gateway = try gateway_worker(client, token, url, config, queue, callbacks, completed, budget)

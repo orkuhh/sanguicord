@@ -35,7 +35,7 @@ pub fn GuildId.members(guild: GuildId, limit: u64, after: Option<UserId>)
 
 pub fn GuildId.search_members(guild: GuildId, text: str, limit: u64)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
-    if text.trim().is_empty() || limit == 0 || limit > 1000 { fail .InvalidLimit }
+    if !fits(text, 100) || limit == 0 || limit > 1000 { fail .InvalidLimit }
     let req = sanguicord.rest.routes.search_guild_members(guild)?.query("limit", "$limit")?
     req.query("query", text)?
 }
@@ -131,7 +131,7 @@ pub fn GuildEdit.new() -> GuildEdit { GuildEdit {} }
 /// Set the guild name (2 to 100 UTF-16 units).
 pub fn GuildEdit.name(move p: GuildEdit, value: str) -> GuildEdit { p.name = .Some(value.clone()); p }
 
-/// Set the guild description (up to 120 UTF-16 units).
+/// Set the guild description (up to 300 UTF-16 units).
 pub fn GuildEdit.description(move p: GuildEdit, value: str) -> GuildEdit { p.description = .Some(value.clone()); p }
 
 /// Set the preferred locale code for a Community guild.
@@ -186,7 +186,7 @@ pub fn GuildEdit.json(p: GuildEdit) -> str fails { sanguicord.rest.BuildError } 
         changed = true
     }
     if p.description is .Some(desc) {
-        if units(desc) > 120 { fail .TooLong }
+        if units(desc) > 300 { fail .TooLong }
         obj.put("description", desc)
         changed = true
     }
@@ -396,8 +396,13 @@ pub fn MemberEdit.json(p: MemberEdit) -> str fails { sanguicord.rest.BuildError 
         changed = true
     }
     if p.roles is .Some(roles) {
+        if roles.len() > 350 { fail .InvalidLimit }
+        let seen = Set.new<RoleId>()
         let ids: Vec<str> = []
-        for id in roles { ids.push(sanguicord.rest.path_id(id.value)?) }
+        for id in roles {
+            if !seen.insert(id) { fail .Duplicate }
+            ids.push(sanguicord.rest.path_id(id.value)?)
+        }
         obj.put("roles", ids)
         changed = true
     }
@@ -443,6 +448,7 @@ pub fn GuildId.edit_self_nick(guild: GuildId, nick: Option<str>)
 pub fn GuildId.bans(guild: GuildId, limit: u64, before: Option<UserId>, after: Option<UserId>)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
     if limit == 0 || limit > 1000 { fail .InvalidLimit }
+    if before is .Some(_) && after is .Some(_) { fail .InvalidPayload }
     let req = sanguicord.rest.routes.list_guild_bans(guild)?.query("limit", "$limit")?
     if before is .Some(id) { req = req.query("before", sanguicord.rest.path_id(id.value)?)? }
     if after is .Some(id) { req = req.query("after", sanguicord.rest.path_id(id.value)?)? }
@@ -485,6 +491,7 @@ pub struct AuditLogQuery {
 pub fn GuildId.audit_logs(guild: GuildId, query: AuditLogQuery)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
     if query.limit == 0 || query.limit > 100 { fail .InvalidLimit }
+    if query.before is .Some(_) && query.after is .Some(_) { fail .InvalidPayload }
     let req = sanguicord.rest.routes.list_guild_audit_log_entries(guild)?.query("limit", "${query.limit}")?
     if query.user_id is .Some(uid) { req = req.query("user_id", sanguicord.rest.path_id(uid.value)?)? }
     if query.action_type is .Some(act) { req = req.query("action_type", "$act")? }
@@ -496,11 +503,15 @@ pub fn GuildId.audit_logs(guild: GuildId, query: AuditLogQuery)
 /// Estimate how many inactive members would be pruned after `days` (1 to 30).
 pub fn GuildId.prune_count(guild: GuildId, days: u64, include_roles: Vec<RoleId>)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
-    if days == 0 || days > 30 { fail .InvalidLimit }
+    if days == 0 || days > 30 || include_roles.len() > 100 { fail .InvalidLimit }
     let req = sanguicord.rest.routes.preview_prune_guild(guild)?.query("days", "$days")?
     if !include_roles.is_empty() {
+        let seen = Set.new<RoleId>()
         let ids: Vec<str> = []
-        for id in include_roles { ids.push(sanguicord.rest.path_id(id.value)?) }
+        for id in include_roles {
+            if !seen.insert(id) { fail .Duplicate }
+            ids.push(sanguicord.rest.path_id(id.value)?)
+        }
         req = req.query("include_roles", std.text.join(ids, ","))?
     }
     req
@@ -509,13 +520,17 @@ pub fn GuildId.prune_count(guild: GuildId, days: u64, include_roles: Vec<RoleId>
 /// Begin pruning members inactive for `days` (1 to 30), optionally including specific roles.
 pub fn GuildId.prune(guild: GuildId, days: u64, compute_prune_count: bool, include_roles: Vec<RoleId>)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
-    if days == 0 || days > 30 { fail .InvalidLimit }
+    if days == 0 || days > 30 || include_roles.len() > 100 { fail .InvalidLimit }
     let obj = object()
     obj.put("days", days)
     obj.put("compute_prune_count", compute_prune_count)
     if !include_roles.is_empty() {
+        let seen = Set.new<RoleId>()
         let ids: Vec<str> = []
-        for id in include_roles { ids.push(sanguicord.rest.path_id(id.value)?) }
+        for id in include_roles {
+            if !seen.insert(id) { fail .Duplicate }
+            ids.push(sanguicord.rest.path_id(id.value)?)
+        }
         obj.put("include_roles", ids)
     }
     sanguicord.rest.routes.prune_guild(guild)?.with_body(obj.finish())?

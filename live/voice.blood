@@ -70,14 +70,20 @@ priv fn udp_discover(udp: std.os.Fd, remote: std.sys.SocketAddr, ssrc: u32, dead
     -> sanguicord.voice.DiscoveredAddress needs { std.sys.Net, std.sys.Clock } fails { Error } {
     let req = sanguicord.voice.encode_ip_discovery(ssrc)
     let _ = std.sys.Net.send_to(udp, remote, req.view_of()) ?? fail .UdpTransport
+    let next_retry = std.u64.saturating_add(std.sys.Clock.now(), 250_000_000)
     let buf = std.bytes.Bytes.new()
     loop {
-        if std.sys.Clock.now() >= deadline { fail .ReadyTimeout }
+        let now = std.sys.Clock.now()
+        if now >= deadline { fail .ReadyTimeout }
+        if now >= next_retry {
+            let _ = std.sys.Net.send_to(udp, remote, req.view_of()) ?? fail .UdpTransport
+            next_retry = std.u64.saturating_add(now, 250_000_000)
+        }
         buf.clear()
         let received = try std.sys.Net.recv_from(udp, mut buf, 128)
         match received {
             .Ok(info) => {
-                if info.len >= 74 {
+                if info.addr == remote && info.len == 74 {
                     let disc = sanguicord.voice.decode_ip_discovery(buf.view_of()) catch {
                         sanguicord.voice.VoiceError.InvalidPacket => continue,
                         e => fail .Voice(e),

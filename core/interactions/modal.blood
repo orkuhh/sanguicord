@@ -128,7 +128,7 @@ priv fn form_range(mut input: sanguicord.internal.Object, min: u64, max: u64)
     input.put("required", min > 0)
 }
 
-priv fn form_control(control: FormControl, mut ids: Set<str>) -> str fails { sanguicord.rest.BuildError } {
+priv fn form_control(control: FormControl, mut ids: Set<str>, mut text_units: u64) -> str fails { sanguicord.rest.BuildError } {
     match control {
         .Input(field) => {
             if field.max > 4000 || field.max == 0 || field.min > field.max ||
@@ -152,14 +152,14 @@ priv fn form_control(control: FormControl, mut ids: Set<str>) -> str fails { san
             if choices.len() < 2 || choices.len() > 10 { fail .InvalidComponent }
             let input = form_input(21, id, mut ids)?
             input.put("required", required)
-            input.array("options", select_options(choices, 1)?)
+            input.array("options", select_options(choices, 1, false)?)
             input.finish()
         },
         .Checks { id, choices, min, max } => {
             if choices.len() < max || choices.len() > 10 { fail .InvalidComponent }
             let input = form_input(22, id, mut ids)?
             form_range(mut input, min, max)?
-            input.array("options", select_options(choices, max)?)
+            input.array("options", select_options(choices, max, false)?)
             input.finish()
         },
         .Checkbox { id, checked } => {
@@ -176,7 +176,7 @@ priv fn form_control(control: FormControl, mut ids: Set<str>) -> str fails { san
             }
             input.finish()
         },
-        .Text(text) => text_display(text)?,
+        .Text(text) => text_display(text, mut text_units)?,
     }
 }
 
@@ -184,9 +184,10 @@ pub fn Modal.json(modal: Modal) -> str fails { sanguicord.rest.BuildError } {
     if modal.bad_describe || !fits(modal.id, 100) || !fits(modal.title, 45) ||
         modal.fields.is_empty() || modal.fields.len() > 5 { fail .InvalidComponent }
     let ids = Set.new<str>()
+    let text_units: u64 = 0
     let rows: Vec<str> = []
     for field in modal.fields {
-        let data = form_control(field.control, mut ids)?
+        let data = form_control(field.control, mut ids, mut text_units)?
         if field.control is .Text(_) {
             rows.push(move data)
             continue

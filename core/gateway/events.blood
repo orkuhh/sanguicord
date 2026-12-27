@@ -41,9 +41,10 @@ priv fn read_auto_action_event(d: std.json.Cursor) -> sanguicord.AutoAction
 
 priv fn read_channel_info_event(d: std.json.Cursor) -> sanguicord.ChannelInfo
     fails { Error, std.json.Bad } {
+    let guild_id = sanguicord.GuildId { value: id_at(d, "guild_id")? }
     sanguicord.ChannelInfo {
-        guild_id: sanguicord.GuildId { value: id_at(d, "guild_id")? },
-        channels: read_voice_channels(d, "channels")?,
+        guild_id,
+        channels: read_voice_channels(d, "channels", guild_id)?,
     }
 }
 
@@ -59,11 +60,12 @@ priv fn read_voice_channel_status_event(d: std.json.Cursor) -> sanguicord.VoiceC
 
 priv fn read_thread_sync_event(d: std.json.Cursor) -> sanguicord.ThreadSync
     fails { Error, std.json.Bad } {
+    let guild_id = sanguicord.GuildId { value: id_at(d, "guild_id")? }
     sanguicord.ThreadSync {
-        guild_id: sanguicord.GuildId { value: id_at(d, "guild_id")? },
+        guild_id,
         channel_ids: read_channel_ids(d, "channel_ids")?,
-        threads: read_threads(d, "threads")?,
-        members: read_thread_members(d, "members")?,
+        threads: read_threads(d, "threads", .Some(guild_id))?,
+        members: read_thread_members(d, "members", guild_id)?,
     }
 }
 
@@ -80,11 +82,12 @@ priv fn read_thread_member_event(d: std.json.Cursor) -> sanguicord.ThreadMember
 
 priv fn read_thread_members_event(d: std.json.Cursor) -> sanguicord.ThreadMembers
     fails { Error, std.json.Bad } {
+    let guild_id = sanguicord.GuildId { value: id_at(d, "guild_id")? }
     sanguicord.ThreadMembers {
-        guild_id: sanguicord.GuildId { value: id_at(d, "guild_id")? },
+        guild_id,
         id: sanguicord.ChannelId { value: id_at(d, "id")? },
         member_count: d.u64_or("member_count", 0)?,
-        added_members: read_thread_members(d, "added_members")?,
+        added_members: read_thread_members(d, "added_members", guild_id)?,
         removed_member_ids: read_user_ids(d, "removed_member_ids")?,
     }
 }
@@ -199,12 +202,17 @@ priv fn read_sounds_event(d: std.json.Cursor) -> sanguicord.Sounds
 
 priv fn read_integration_event(d: std.json.Cursor) -> sanguicord.Integration
     fails { Error, std.json.Bad } {
+    let app_id = if d.opt_field("application")? is .Some(app) {
+        optional_application(app, "id")?
+    } else {
+        optional_application(d, "application_id")?
+    }
     sanguicord.Integration {
         id: d.field("id")?.as_str()?,
         guild_id: sanguicord.GuildId { value: id_at(d, "guild_id")? },
         name: d.opt_str("name")?,
         kind: d.opt_str("type")?,
-        application_id: optional_application(d, "application_id")?,
+        application_id: app_id,
         enabled: d.opt_bool("enabled")?,
     }
 }
@@ -278,38 +286,38 @@ priv fn read_permissions(d: std.json.Cursor, key: str) -> Vec<sanguicord.Command
     result
 }
 
-priv fn read_voice_channels(d: std.json.Cursor, key: str) -> Vec<sanguicord.VoiceChannelStatus>
+priv fn read_voice_channels(d: std.json.Cursor, key: str, guild_id: sanguicord.GuildId) -> Vec<sanguicord.VoiceChannelStatus>
     fails { Error, std.json.Bad } {
     let result: Vec<sanguicord.VoiceChannelStatus> = []
     let .Some(list) = d.opt_field(key)? else { return result }
     while list.next_elem()? is .Some(item) {
         result.push(sanguicord.VoiceChannelStatus {
             id: sanguicord.ChannelId { value: id_at(item, "id")? },
-            guild_id: sanguicord.GuildId { value: id_at(d, "guild_id")? },
+            guild_id,
             status: item.opt_str("status")?, voice_start_time: item.opt_u64("voice_start_time")?,
         })
     }
     result
 }
 
-priv fn read_threads(d: std.json.Cursor, key: str) -> Vec<sanguicord.Channel>
+priv fn read_threads(d: std.json.Cursor, key: str, guild_id: Option<sanguicord.GuildId>) -> Vec<sanguicord.Channel>
     fails { Error, std.json.Bad } {
     let result: Vec<sanguicord.Channel> = []
     let .Some(list) = d.opt_field(key)? else { return result }
     while list.next_elem()? is .Some(item) {
-        result.push(channel(item, optional_guild(d, "guild_id")?)?)
+        result.push(channel(item, guild_id)?)
     }
     result
 }
 
-priv fn read_thread_members(d: std.json.Cursor, key: str) -> Vec<sanguicord.ThreadMember>
+priv fn read_thread_members(d: std.json.Cursor, key: str, guild_id: sanguicord.GuildId) -> Vec<sanguicord.ThreadMember>
     fails { Error, std.json.Bad } {
     let result: Vec<sanguicord.ThreadMember> = []
     let .Some(list) = d.opt_field(key)? else { return result }
     while list.next_elem()? is .Some(item) {
         result.push(sanguicord.ThreadMember {
             id: optional_channel(item, "id")?,
-            guild_id: sanguicord.GuildId { value: id_at(d, "guild_id")? },
+            guild_id,
             user_id: optional_user(item, "user_id")?,
             join_timestamp: item.opt_str("join_timestamp")?,
             flags: item.u64_or("flags", 0)?,

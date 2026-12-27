@@ -24,17 +24,17 @@ priv fn cooldown_key(command: str, target: CooldownTarget) -> str {
     match target.scope {
         .Global => "cd:global:$command",
         .Guild => {
-            let g = if target.guild_id is .Some(id) { id.value } else { 0u64 }
-            "cd:guild:$command:$g"
+            if target.guild_id is .Some(id) { "cd:guild:$command:${id.value}" }
+            else { "cd:dm:$command:${target.user_id.value}" }
         },
         .Channel => {
-            let c = if target.channel_id is .Some(id) { id.value } else { 0u64 }
-            "cd:chan:$command:$c"
+            if target.channel_id is .Some(id) { "cd:chan:$command:${id.value}" }
+            else { "cd:dmchan:$command:${target.user_id.value}" }
         },
         .User => "cd:user:$command:${target.user_id.value}",
         .Member => {
-            let g = if target.guild_id is .Some(id) { id.value } else { 0u64 }
-            "cd:member:$command:$g:${target.user_id.value}"
+            if target.guild_id is .Some(id) { "cd:member:$command:${id.value}:${target.user_id.value}" }
+            else { "cd:dm:$command:${target.user_id.value}" }
         },
     }
 }
@@ -74,7 +74,24 @@ pub fn Context.reset_cooldown(mut ctx: Context, command: str, target: CooldownTa
     let _ = ctx.cooldowns.remove(cooldown_key(command, target))
 }
 
-/// Check and record a cooldown for an incoming interaction using its command name and context IDs.
+priv fn interaction_cooldown_name(interaction: Interaction) -> str {
+    let base = match interaction.kind {
+        .Command => "cmd:${interaction.command_type}:${interaction.name}",
+        .Button => "btn:${interaction.name}",
+        .MenuAction => "menu:${interaction.name}",
+        .Select => "sel:${interaction.name}",
+        .Modal => "mod:${interaction.name}",
+        .Autocomplete => "ac:${interaction.name}",
+        .Other => "other:${interaction.name}",
+    }
+    for sub in interaction.subcommands {
+        base.push("/")
+        base.push(sub)
+    }
+    base
+}
+
+/// Check and record a cooldown for an incoming interaction using its kind, command name, subcommands, and context IDs.
 pub fn Interaction.check_cooldown(interaction: Interaction, mut ctx: Context,
     scope: CooldownScope, duration_ms: u64, now_ms: u64) -> CooldownStatus {
     let target = CooldownTarget {
@@ -83,7 +100,7 @@ pub fn Interaction.check_cooldown(interaction: Interaction, mut ctx: Context,
         channel_id: interaction.channel_id,
         user_id: interaction.user.id,
     }
-    ctx.check_cooldown(interaction.name, target, duration_ms, now_ms)
+    ctx.check_cooldown(interaction_cooldown_name(interaction), target, duration_ms, now_ms)
 }
 
 /// Declarative access-control and rate-limit middleware evaluated before running a command handler.
@@ -124,7 +141,7 @@ pub fn GuardRejection.message(reason: GuardRejection) -> str {
         .NotAllowedUser => "You are not authorized to run this command.",
         .MissingRequiredRole => "You need a required role to use this command.",
         .OnCooldown { retry_after_ms } => {
-            let secs = (retry_after_ms + 999) / 1000
+            let secs = (retry_after_ms / 1000) + if (retry_after_ms % 1000) != 0 { 1u64 } else { 0u64 }
             "Please wait ${secs}s before using this command again."
         },
     }
@@ -151,7 +168,7 @@ pub fn Interaction.check_guard(interaction: Interaction, guard: CommandGuard,
         let has_role = false
         if interaction.member is .Some(mem) {
             for r in guard.allowed_roles {
-                if mem.roles.contains(r) { has_role = true; break }
+                if r.value == mem.guild_id.value || mem.roles.contains(r) { has_role = true; break }
             }
         }
         if !has_role { return .Denied(.MissingRequiredRole) }
@@ -198,19 +215,42 @@ pub fn CommandGroup.permissions(move g: CommandGroup, required: u64) -> CommandG
     g
 }
 
-/// Register a direct subcommand (`/parent <subcommand>`) and its handler.
+priv fn upsert_binding(mut g: CommandGroup, move binding: SubcommandBinding) {
+    let old = move g.bindings
+    let kept: Vec<SubcommandBinding> = []
+    for existing in move old {
+        let same_slot = match (existing.group, binding.group) {
+            (.None, .None) => existing.spec.name == binding.spec.name,
+            (.Some(eg), .Some(bg)) => eg == bg && existing.spec.name == binding.spec.name,
+            (.None, .Some(bg)) => existing.spec.name == bg,
+            (.Some(eg), .None) => eg == binding.spec.name,
+        }
+        if !same_slot {
+            let item = move existing
+            if item.group is .Some(eg) && binding.group is .Some(bg) && eg == bg &&
+                !binding.group_description.is_empty() {
+                item.group_description = binding.group_description.clone()
+            }
+            kept.push(move item)
+        }
+    }
+    kept.push(move binding)
+    g.bindings = move kept
+}
+
+/// Register a direct subcommand (`/parent <subcommand>`) and its handler, replacing any duplicate slot.
 pub fn CommandGroup.subcommand(move g: CommandGroup, move spec: SubcommandSpec,
     handler: fn(move Interaction) -> Action) -> CommandGroup {
-    g.bindings.push(SubcommandBinding {
+    upsert_binding(mut g, SubcommandBinding {
         group: .None, group_description: "", spec, handler,
     })
     g
 }
 
-/// Register a nested subcommand inside a group (`/parent <group> <subcommand>`) and its handler.
+/// Register a nested subcommand inside a group (`/parent <group> <subcommand>`) and its handler, replacing any duplicate slot.
 pub fn CommandGroup.grouped(move g: CommandGroup, group_name: str, group_description: str,
     move spec: SubcommandSpec, handler: fn(move Interaction) -> Action) -> CommandGroup {
-    g.bindings.push(SubcommandBinding {
+    upsert_binding(mut g, SubcommandBinding {
         group: .Some(group_name.clone()),
         group_description: group_description.clone(),
         spec,
@@ -254,7 +294,9 @@ pub fn CommandGroup.command(g: CommandGroup) -> Command {
 
 /// Route an incoming slash command interaction to the matching subcommand or grouped subcommand handler.
 pub fn CommandGroup.dispatch(g: CommandGroup, move interaction: Interaction) -> Action {
-    if interaction.kind != .Command || interaction.name != g.name { return .Ignore }
+    if interaction.kind != .Command || interaction.command_type != 1 || interaction.name != g.name {
+        return .Ignore
+    }
     for b in g.bindings {
         match b.group {
             .None => {

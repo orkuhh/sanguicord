@@ -12,6 +12,7 @@ pub enum CacheDelta {
     RemoveRole(RoleDelete),
     UpsertUser(User),
     UpsertMember(Member),
+    AdjustMemberCount { guild_id: GuildId, user_id: UserId, joined: bool },
     RemoveMember(MemberKey),
     UpsertMessage(MessageCreate),
     PatchMessage(MessageUpdate),
@@ -51,11 +52,15 @@ priv fn push_guild_deltas(mut out: Vec<CacheDelta>, g: Guild) {
         out.push(.UpsertUser(m.user.clone()))
         out.push(.UpsertMember(m.clone()))
     }
-    for p in g.presences { out.push(.UpsertPresence(p.clone())) }
+    for p in g.presences {
+        if p.guild_id is .Some(_) { out.push(.UpsertPresence(p.clone())) }
+    }
     for v in g.voice_states {
-        if v.channel_id is .Some(_) { out.push(.UpsertVoiceState(v.clone())) }
-        else if v.guild_id is .Some(guild_id) {
-            out.push(.RemoveVoiceState(MemberKey { guild_id, user_id: v.user_id }))
+        if v.guild_id is .Some(guild_id) {
+            if v.channel_id is .Some(_) { out.push(.UpsertVoiceState(v.clone())) }
+            else {
+                out.push(.RemoveVoiceState(MemberKey { guild_id, user_id: v.user_id }))
+            }
         }
     }
 }
@@ -90,7 +95,12 @@ pub fn cache_deltas(event: Event) -> Vec<CacheDelta> {
         .ChannelDelete(ch) | .ThreadDelete(ch) => out.push(.RemoveChannel(ch.id)),
         .GuildCreate(g) | .GuildUpdate(g) => push_guild_deltas(mut out, g),
         .GuildDelete(g) => out.push(.RemoveGuild { guild_id: g.id, unavailable: g.unavailable }),
-        .GuildMemberAdd(m) | .GuildMemberUpdate(m) => {
+        .GuildMemberAdd(m) => {
+            out.push(.UpsertUser(m.user.clone()))
+            out.push(.AdjustMemberCount { guild_id: m.guild_id, user_id: m.user.id, joined: true })
+            out.push(.UpsertMember(m.clone()))
+        },
+        .GuildMemberUpdate(m) => {
             out.push(.UpsertUser(m.user.clone()))
             out.push(.UpsertMember(m.clone()))
         },
@@ -99,7 +109,9 @@ pub fn cache_deltas(event: Event) -> Vec<CacheDelta> {
                 out.push(.UpsertUser(m.user.clone()))
                 out.push(.UpsertMember(m.clone()))
             }
-            for p in chunk.presences { out.push(.UpsertPresence(p.clone())) }
+            for p in chunk.presences {
+                if p.guild_id is .Some(_) { out.push(.UpsertPresence(p.clone())) }
+            }
         },
         .GuildMemberRemove(m) => {
             let key = MemberKey { guild_id: m.guild_id, user_id: m.user.id }
@@ -111,12 +123,16 @@ pub fn cache_deltas(event: Event) -> Vec<CacheDelta> {
         .GuildRoleDelete(del) => out.push(.RemoveRole(del)),
         .UserUpdate(user) => out.push(.UpsertUser(user.clone())),
         .VoiceStateUpdate(v) => {
-            if v.channel_id is .Some(_) { out.push(.UpsertVoiceState(v.clone())) }
-            else if v.guild_id is .Some(guild_id) {
-                out.push(.RemoveVoiceState(MemberKey { guild_id, user_id: v.user_id }))
+            if v.guild_id is .Some(guild_id) {
+                if v.channel_id is .Some(_) { out.push(.UpsertVoiceState(v.clone())) }
+                else {
+                    out.push(.RemoveVoiceState(MemberKey { guild_id, user_id: v.user_id }))
+                }
             }
         },
-        .PresenceUpdate(p) => out.push(.UpsertPresence(p.clone())),
+        .PresenceUpdate(p) => {
+            if p.guild_id is .Some(_) { out.push(.UpsertPresence(p.clone())) }
+        },
         _ => (),
     }
     out
@@ -126,7 +142,7 @@ pub fn cache_deltas(event: Event) -> Vec<CacheDelta> {
 pub fn Cache.apply_delta(mut c: Cache, delta: CacheDelta) {
     match delta {
         .ClearAll => c.clear(),
-        .UpsertGuild(g) => remember_guild(mut c, g),
+        .UpsertGuild(g) => remember_guild(mut c, g, false),
         .RemoveGuild { guild_id, unavailable } => {
             if unavailable {
                 if c.guilds.get_cloned(guild_id) is .Some(previous) {
@@ -137,17 +153,21 @@ pub fn Cache.apply_delta(mut c: Cache, delta: CacheDelta) {
             } else { forget_guild(mut c, guild_id) }
         },
         .UpsertChannel(ch) => remember(mut c.channels, c.limits.channels, ch.id, ch),
-        .RemoveChannel(id) => {
-            let _ = c.channels.remove(id)
-            forget_if(mut c.messages) { m => m.channel_id == id }
-            forget_if(mut c.voices) { v => v.channel_id == .Some(id) }
-        },
+        .RemoveChannel(id) => remove_channel(mut c, id),
         .PruneThreads { guild_id, channel_ids } => prune_threads(mut c, guild_id, channel_ids),
         .UpsertRole(role) => remember(mut c.roles, c.limits.roles, role.id, role),
         .RemoveRole(del) => { let _ = c.roles.remove(del.role_id) },
         .UpsertUser(user) => remember_user(mut c, user),
         .UpsertMember(member) => remember_member(mut c, member),
+        .AdjustMemberCount { guild_id, user_id, joined } => {
+            if joined {
+                if c.member(guild_id, user_id) is .None { update_member_count(mut c, guild_id, true) }
+            } else {
+                update_member_count(mut c, guild_id, false)
+            }
+        },
         .RemoveMember(key) => {
+            update_member_count(mut c, key.guild_id, false)
             let _ = c.members.remove(key)
             let _ = c.voices.remove(key)
             let _ = c.presences.remove(key)
@@ -414,13 +434,13 @@ priv fn to_snap_channel(ch: Channel) -> SnapChannel {
     }
 }
 
-priv fn from_snap_channel(ch: SnapChannel) -> Channel {
+priv fn from_snap_channel(ch: SnapChannel) -> Channel fails { sanguicord.rest.DecodeError } {
     let ows: Vec<Overwrite> = []
     for ow in ch.overwrites {
-        let target = if ow.kind == 1 {
-            OverwriteTarget.Member(UserId { value: ow.id })
-        } else {
-            OverwriteTarget.Role(RoleId { value: ow.id })
+        let target = match ow.kind {
+            0 => OverwriteTarget.Role(RoleId { value: ow.id }),
+            1 => OverwriteTarget.Member(UserId { value: ow.id }),
+            _ => fail .InvalidResponse,
         }
         ows.push(Overwrite { target, allow: ow.allow, deny: ow.deny })
     }
@@ -547,7 +567,7 @@ pub fn Cache.import_snapshot(mut cache: Cache, json: str) fails { sanguicord.res
         remember(mut cache.guilds, cache.limits.guilds, guild.id, guild)
     }
     for ch in snap.channels {
-        let channel = from_snap_channel(ch)
+        let channel = from_snap_channel(ch)?
         remember(mut cache.channels, cache.limits.channels, channel.id, channel)
     }
     for r in snap.roles {

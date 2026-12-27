@@ -27,6 +27,7 @@ pub fn AudioPlayer.new(config: AudioPlayerConfig) -> AudioPlayer {
 
 /// Append a playable `AudioTrack` to the player's queue.
 pub fn AudioPlayer.enqueue(mut p: AudioPlayer, move track: sanguicord.voice.AudioTrack) {
+    if p.state_val == .Stopped { p.state_val = .Idle }
     p.queue.push(move track)
 }
 

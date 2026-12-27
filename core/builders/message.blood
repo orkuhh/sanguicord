@@ -232,7 +232,9 @@ priv fn message_json(m: Message, reference: Option<Reference>, editing: bool, ep
     }
     if m.layout is .Some(layout) {
         if m.content is .Some(_) || !m.embeds.is_empty() || !m.rows.is_empty() ||
-            m.poll is .Some(_) || m.reset_embeds || m.reset_rows { fail .InvalidComponent }
+            !m.stickers.is_empty() || m.poll is .Some(_) || m.reset_embeds || m.reset_rows {
+            fail .InvalidComponent
+        }
         obj.node("components", layout.json()?)
     }
     let text = false

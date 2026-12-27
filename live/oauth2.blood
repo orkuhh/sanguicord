@@ -23,14 +23,18 @@ pub fn BearerToken.clear(move token: BearerToken) {
 /// Standalone REST client authenticated with an OAuth2 user `Bearer` token.
 pub linear struct BearerClient {
     priv token: BearerToken,
+    priv limits: std.sync.Mutex<sanguicord.rest.RateLimits>,
 }
 
 /// Create a user-scoped REST client owning a validated `BearerToken`.
-pub fn BearerClient.new(move token: BearerToken) -> BearerClient { BearerClient { token } }
+pub fn BearerClient.new(move token: BearerToken) -> BearerClient {
+    BearerClient { token, limits: std.sync.Mutex.new(sanguicord.rest.RateLimits.new()) }
+}
 
-/// Consume the client and zeroize its owned bearer token.
+/// Consume the client, release its rate-limit state, and zeroize its owned bearer token.
 pub fn BearerClient.close(move client: BearerClient) {
-    let BearerClient { token } = move client
+    let BearerClient { token, limits } = move client
+    let _ = std.sync.Mutex.into_inner(move limits)
     token.clear()
 }
 
@@ -42,13 +46,38 @@ pub fn BearerClient.execute_with(client: BearerClient, request: sanguicord.rest.
     perform(auth, API_ORIGIN, request)?
 }
 
-/// Execute a user-scoped request against `https://discord.com` with `Bearer` authorization.
+/// Execute a user-scoped request through a caller-provided HTTP client while tracking per-bucket and global rate limits.
+pub fn BearerClient.execute_paced_with(client: BearerClient, request: sanguicord.rest.Request)
+    -> sanguicord.rest.Response needs { http.Client, std.sys.Clock, std.tasks.Tasks } fails { Error } {
+    let key = request.rate_key()
+    let auth = if request.requires_auth() { "Bearer ${client.token.raw}" } else { "" }
+    defer std.text.zeroize(mut auth)
+    let retries: u64 = 0
+    loop {
+        let wait: u64 = client.limits.with { mut table => table.reserve_slot(key, now_ms()) }
+        if wait > 0 { pause(wait)?; continue }
+        let response = send_once(auth, API_ORIGIN, request)?
+        let outcome = client.limits.with { mut table =>
+            try table.observe(key, response, retries, now_ms())
+        }
+        let decision = match move outcome {
+            .Ok(v) => v,
+            .Err(e) => fail .Rest(e),
+        }
+        match decision {
+            .Sent { .. } => return response,
+            .Retry { .. } => { retries += 1 },
+        }
+    }
+}
+
+/// Execute a user-scoped request against `https://discord.com` with `Bearer` authorization and rate-limit pacing.
 pub fn BearerClient.execute(client: BearerClient, request: sanguicord.rest.Request)
     -> sanguicord.rest.Response
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
         std.sys.Dns, std.tasks.Tasks } fails { Error } {
     provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
-        client.execute_with(request)?
+        client.execute_paced_with(request)?
     }
 }
 
@@ -101,7 +130,9 @@ pub fn BearerClient.update_role_connection(client: BearerClient, app: sanguicord
 pub fn exchange_oauth2_code_with(spec: sanguicord.oauth2.CodeExchange)
     -> sanguicord.oauth2.TokenResponse needs { http.Client, std.tasks.Tasks } fails { Error } {
     let req = sanguicord.oauth2.exchange_code_request(spec) catch { e => fail .Build(e) }
+    defer req.clear_secrets()
     let resp = perform("", API_ORIGIN, req)?
+    defer std.text.zeroize(mut resp.body)
     sanguicord.oauth2.decode_token_response(resp) catch { e => fail .Decode(e) }
 }
 
@@ -119,7 +150,9 @@ pub fn exchange_oauth2_code(spec: sanguicord.oauth2.CodeExchange)
 pub fn refresh_oauth2_token_with(spec: sanguicord.oauth2.TokenRefresh)
     -> sanguicord.oauth2.TokenResponse needs { http.Client, std.tasks.Tasks } fails { Error } {
     let req = sanguicord.oauth2.refresh_token_request(spec) catch { e => fail .Build(e) }
+    defer req.clear_secrets()
     let resp = perform("", API_ORIGIN, req)?
+    defer std.text.zeroize(mut resp.body)
     sanguicord.oauth2.decode_token_response(resp) catch { e => fail .Decode(e) }
 }
 
@@ -137,7 +170,9 @@ pub fn refresh_oauth2_token(spec: sanguicord.oauth2.TokenRefresh)
 pub fn revoke_oauth2_token_with(spec: sanguicord.oauth2.TokenRevoke)
     needs { http.Client, std.tasks.Tasks } fails { Error } {
     let req = sanguicord.oauth2.revoke_token_request(spec) catch { e => fail .Build(e) }
-    let _ = perform("", API_ORIGIN, req)?
+    defer req.clear_secrets()
+    let resp = perform("", API_ORIGIN, req)?
+    std.text.zeroize(mut resp.body)
 }
 
 /// Revoke an OAuth2 access or refresh token against `https://discord.com/api/v10/oauth2/token/revoke`.

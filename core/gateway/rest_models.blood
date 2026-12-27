@@ -150,10 +150,10 @@ priv fn audit_changes(d: std.json.Cursor) -> Vec<sanguicord.AuditChange> fails {
     let .Some(list) = d.opt_field("changes")? else { return result }
     while list.next_elem()? is .Some(item) {
         let key = item.field("key")?.as_str()?
-        let new_val: Option<str> = if item.opt_field("new_value")? is .Some(v) {
+        let new_val: Option<str> = if item.get_field("new_value")? is .Some(v) {
             .Some(std.text.from_utf8_slice(v.raw()?) ?? fail .InvalidPayload)
         } else { .None }
-        let old_val: Option<str> = if item.opt_field("old_value")? is .Some(v) {
+        let old_val: Option<str> = if item.get_field("old_value")? is .Some(v) {
             .Some(std.text.from_utf8_slice(v.raw()?) ?? fail .InvalidPayload)
         } else { .None }
         result.push(sanguicord.AuditChange { key, new_value: move new_val, old_value: move old_val })
@@ -399,13 +399,19 @@ pub fn sticker_pack(d: std.json.Cursor) -> sanguicord.StickerPack fails { Error,
 
 /// Decode a guild membership join request object from a JSON cursor.
 pub fn join_request(d: std.json.Cursor) -> sanguicord.GuildJoinRequest fails { Error, std.json.Bad } {
+    let req_id = if d.opt_field("join_request_id")? is .Some(_) {
+        id_at(d, "join_request_id")?
+    } else {
+        id_at(d, "id")?
+    }
     sanguicord.GuildJoinRequest {
-        id: sanguicord.JoinRequestId { value: id_at(d, "join_request_id") ?? id_at(d, "id")? },
+        id: sanguicord.JoinRequestId { value: req_id },
         guild_id: sanguicord.GuildId { value: id_at(d, "guild_id")? },
         user_id: sanguicord.UserId { value: id_at(d, "user_id")? },
         application_status: d.str_or("application_status", "SUBMITTED")?,
         rejection_reason: d.opt_str("rejection_reason")?,
-        last_seen: d.opt_str("last_seen")?,
+        created_at: d.opt_str("created_at")?,
+        reviewed_at: d.opt_str("reviewed_at")?,
     }
 }
 

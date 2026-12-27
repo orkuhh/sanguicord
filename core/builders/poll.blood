@@ -43,7 +43,7 @@ pub fn Poll.json(poll: Poll) -> str fails { sanguicord.rest.BuildError } {
         let media = object()
         media.put("text", answer.text)
         if answer.emoji is .Some(emoji) {
-            let encoded = emoji_object_json(emoji) catch { _ => fail .InvalidPoll }
+            let encoded = emoji_object_json(emoji, false) catch { _ => fail .InvalidPoll }
             media.node("emoji", encoded)
         }
         let item = object()

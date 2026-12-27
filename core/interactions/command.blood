@@ -142,6 +142,9 @@ priv fn command_path(app: ApplicationId, target: CommandScope) -> str fails { sa
 /// Create or update one command. Other commands in this scope are untouched.
 pub fn Command.register(cmd: Command, app: ApplicationId, target: CommandScope)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if target is .Guild(_) && (!cmd.integration_types.is_empty() || !cmd.contexts.is_empty()) {
+        fail .InvalidCommand
+    }
     sanguicord.rest.Request.post(command_path(app, target)?, cmd.json()?)
 }
 
@@ -163,6 +166,9 @@ pub fn ApplicationId.replace_commands(app: ApplicationId, target: CommandScope, 
     let items: Vec<str> = []
     let names = Set.new<str>()
     for cmd in commands {
+        if target is .Guild(_) && (!cmd.integration_types.is_empty() || !cmd.contexts.is_empty()) {
+            fail .InvalidCommand
+        }
         if !names.insert("${cmd.kind}:${cmd.name}") { fail .Duplicate }
         items.push(cmd.json()?)
     }

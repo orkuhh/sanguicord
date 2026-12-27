@@ -285,7 +285,8 @@ pub struct GuildJoinRequest {
     pub user_id: UserId,
     pub application_status: str,
     pub rejection_reason: Option<str> = .None,
-    pub last_seen: Option<str> = .None,
+    pub created_at: Option<str> = .None,
+    pub reviewed_at: Option<str> = .None,
 }
 
 /// Override fields for creating or editing a recurring guild scheduled event exception.

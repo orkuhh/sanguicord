@@ -36,8 +36,14 @@ test "collapsible children participate in the message-wide ID and component limi
     let layout = Layout.new().collapsible([move panel])
     let dup = layout.clone().buttons([Button.primary("x","X")])
     assert (try dup.json()) is .Err(.Duplicate)
-    let nested = Layout.new().container(layout.clone(), .None, false)
-    assert (try nested.json()) is .Err(.InvalidComponent)
+    let in_container = Layout.new().container(layout.clone(), .None, false)
+    assert (try in_container.json()) is .Ok(_)
+    let deep_collapsible = Layout.new().collapsible([Panel { label: "Outer", children: layout.clone() }])
+    assert (try deep_collapsible.json()) is .Err(.InvalidComponent)
+    let container_in_collapsible = Layout.new().collapsible([Panel {
+        label: "Outer", children: Layout.new().container(Layout.new().text("Hi"), .None, false),
+    }])
+    assert (try container_in_collapsible.json()) is .Err(.InvalidComponent)
     for _ in 0..36 { layout = layout.text("OK") }
     assert (try layout.json()) is .Ok(_)
     assert (try layout.text("Extra").json()) is .Err(.InvalidComponent)

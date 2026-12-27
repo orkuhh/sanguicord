@@ -77,7 +77,9 @@ pub fn OpusEncoder.discord() -> OpusEncoder needs { OpusFfi } fails { OpusError 
 /// Encode interleaved 16-bit signed PCM samples (`frame_size * channels` elements, e.g. 960 * 2 = 1920 for 20 ms stereo).
 pub fn OpusEncoder.encode(enc: OpusEncoder, pcm: [i16], frame_size: u64)
     -> Vec<u8> needs { OpusFfi } fails { OpusError } {
-    if frame_size == 0 || pcm.len() < frame_size * enc.channels_val { fail .InvalidConfig }
+    if frame_size == 0 || frame_size > 65536 || pcm.len() < frame_size * enc.channels_val {
+        fail .InvalidConfig
+    }
     let buf: Vec<u8> = []
     for _ in 0..4000 { buf.push(0u8) }
     let written = OpusFfi.encode(enc.handle, pcm, frame_size.to_i32(), mut buf)
@@ -124,7 +126,7 @@ pub fn OpusDecoder.discord() -> OpusDecoder needs { OpusFfi } fails { OpusError 
 /// Decode one Opus packet into interleaved 16-bit signed PCM samples.
 pub fn OpusDecoder.decode(dec: OpusDecoder, packet: [u8], frame_size: u64)
     -> Vec<i16> needs { OpusFfi } fails { OpusError } {
-    if frame_size == 0 { fail .InvalidConfig }
+    if frame_size == 0 || frame_size > 65536 { fail .InvalidConfig }
     let needed = frame_size * dec.channels_val
     let buf: Vec<i16> = []
     for _ in 0..needed { buf.push(0i16) }

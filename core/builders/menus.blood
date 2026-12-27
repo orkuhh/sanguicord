@@ -1,7 +1,7 @@
 namespace sanguicord
 
-/// Each panel can be opened independently. A collapsible belongs at the
-/// top level and cannot contain another collapsible or a container.
+/// Each panel can be opened independently. A collapsible can sit at the
+/// top level or inside a container, and cannot contain another collapsible or a container.
 pub struct Panel {
     pub label: str,
     pub children: Layout,

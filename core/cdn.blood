@@ -118,11 +118,14 @@ pub fn emoji_url(emoji: sanguicord.EmojiId, animated: bool, size: Option<u64>)
     sized("/emojis/$id", format, size)?
 }
 
-/// Build the CDN URL for a sticker snowflake.
+/// Build the CDN URL for a sticker snowflake (PNG on `cdn.discordapp.com`, GIF on `media.discordapp.net`).
 pub fn sticker_url(sticker: sanguicord.StickerId, format: ImageFormat) -> str fails { sanguicord.rest.BuildError } {
     let id = sanguicord.rest.path_id(sticker.value)?
-    let ext = format.extension()
-    "$BASE/stickers/$id.$ext"
+    match format {
+        .Png => "$BASE/stickers/$id.png",
+        .Gif => "https://media.discordapp.net/stickers/$id.gif",
+        .Jpeg | .Webp | .Avif => fail .InvalidPath,
+    }
 }
 
 /// Build the CDN URL for an application's icon hash.

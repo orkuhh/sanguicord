@@ -375,6 +375,10 @@ pub fn RestClient.bulk_delete(client: RestClient, channel: sanguicord.ChannelId,
 pub fn RestClient.add_reaction(client: RestClient, channel: sanguicord.ChannelId, id: sanguicord.MessageId, emoji: str)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
         std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    if emoji.trim().is_empty() { fail .Build(.InvalidEmoji) }
+    let units: u64 = 0
+    for ch in emoji.chars() { units += if ch > 0xffff { 2 } else { 1 } }
+    if units > 96 { fail .Build(.InvalidEmoji) }
     let request = sanguicord.rest.routes.add_my_message_reaction(channel, id, emoji) catch { e => fail .Build(e) }
     let _ = client.execute(request)?
 }

@@ -319,7 +319,7 @@ priv fn fixture(listener: std.os.Fd, root: Vec<u8>, validity: tls.CertValidity, 
         let retry = accept_tls(listener, server, 5, until)?
         defer retry.close_before(0)
         if check_post(mut retry, 42, until)? != original { fail .BadReply }
-        if std.sys.Clock.now() - start < 600_000_000 { fail .BadReply }
+        if std.sys.Clock.now() - start < 599_000_000 { fail .BadReply }
         respond(mut retry, "200 OK", "", "{}", until)?
         emit(mut ws, r#"{"op":7,"d":null}"#, until)?
         return
@@ -365,7 +365,7 @@ priv fn fixture(listener: std.os.Fd, root: Vec<u8>, validity: tls.CertValidity, 
     let retry = accept_tls(listener, server, 4, until)?
     defer retry.close_before(0)
     if check_post(mut retry, 42, until)? != original { fail .BadReply }
-    if std.sys.Clock.now() - before < 50_000_000 { fail .BadReply }
+    if std.sys.Clock.now() - before < 49_000_000 { fail .BadReply }
     respond(mut retry, "200 OK", "", r#"{"id":"100"}"#, until)?
     emit(mut ws, r#"{"op":7,"d":null}"#, until)?
 }

@@ -71,10 +71,17 @@ test "automod scheduled events stages invites and monetization builders validate
             .action(.BlockInteraction))?
     assert !edit_req.body.contains("\"enabled\"") && edit_req.body.contains("\"exempt_roles\":[]")
 
-    let ev = ScheduledEventBuilder.external(ExternalEvent {
+    let ev_active = ScheduledEventBuilder.external(ExternalEvent {
         name: "Launch", location: "https://sanguicord.cc",
         start_time: "2026-12-30T18:00:00Z", end_time: "2026-12-30T20:00:00Z",
     }).description("Release stream").status(.Active)
+    assert (try g.create_scheduled_event(ev_active)) is .Err(.InvalidPayload)
+    let ev_edit = g.edit_scheduled_event(ScheduledEventId { value: 9 }, ev_active)?
+    assert std.json.Cursor.new(ev_edit.body).field("status")?.as_u64()? == 2
+    let ev = ScheduledEventBuilder.external(ExternalEvent {
+        name: "Launch", location: "https://sanguicord.cc",
+        start_time: "2026-12-30T18:00:00Z", end_time: "2026-12-30T20:00:00Z",
+    }).description("Release stream")
     let ereq = g.create_scheduled_event(ev)?
     let edoc = std.json.Cursor.new(ereq.body)
     assert edoc.field("entity_type")?.as_u64()? == 3

@@ -4,6 +4,7 @@ namespace sanguicord.rest
 pub enum DecodeError { Empty, InvalidResponse }
 
 priv fn document(response: Response) -> std.json.Cursor from { response } fails { DecodeError } {
+    if !response.binary.is_empty() { fail .InvalidResponse }
     if response.body.is_empty() { fail .Empty }
     let check = std.json.Cursor.new(response.body)
     check.skip_value() ?? fail .InvalidResponse
@@ -12,6 +13,7 @@ priv fn document(response: Response) -> std.json.Cursor from { response } fails 
 }
 
 pub fn Response.json<T: std.Json>(response: Response) -> T fails { DecodeError } {
+    if !response.binary.is_empty() { fail .InvalidResponse }
     if response.body.is_empty() { fail .Empty }
     std.json.decode<T>(response.body) ?? fail .InvalidResponse
 }
@@ -513,8 +515,14 @@ pub fn Response.join_request(response: Response) -> sanguicord.GuildJoinRequest 
 /// Decode guild join requests from `{ "guild_join_requests": [...] }` or a bare array.
 pub fn Response.join_requests(response: Response) -> Vec<sanguicord.GuildJoinRequest> fails { DecodeError } {
     let root = document(response)?
-    let items = if (try root.opt_field("guild_join_requests")) is .Ok(.Some(list)) { list }
-        else { document(response)? }
+    let items = match try root.get_field("guild_join_requests") {
+        .Ok(.Some(field)) => {
+            if (try field.as_null()) is .Ok(_) { return [] }
+            field
+        },
+        .Ok(.None) => return [],
+        .Err(_) => document(response)?,
+    }
     let result: Vec<sanguicord.GuildJoinRequest> = []
     loop {
         let next = items.next_elem() ?? fail .InvalidResponse

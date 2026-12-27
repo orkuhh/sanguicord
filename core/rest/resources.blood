@@ -28,7 +28,7 @@ pub fn GuildId.emojis(guild: GuildId) -> sanguicord.rest.Request fails { sanguic
 /// Rename a custom guild emoji or update its allowed role list.
 pub fn GuildId.edit_emoji(guild: GuildId, emoji: EmojiId, name: str, roles: Option<Vec<RoleId>>)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
-    if !fits(name, 32) { fail .InvalidEmoji }
+    if !fits(name, 32) || units(name) < 2 { fail .InvalidEmoji }
     let obj = object()
     obj.put("name", name)
     if roles is .Some(list) {

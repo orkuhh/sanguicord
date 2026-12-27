@@ -7,7 +7,7 @@ pub struct Ticket { pub session_id: str, pub url: str }
 priv fn read_ticket(data: std.json.Cursor) -> Option<Ticket> fails { std.json.Bad } {
     let .Some(session_id) = data.opt_str("session_id")? else { return .None }
     let .Some(url) = data.opt_str("resume_gateway_url")? else { return .None }
-    if session_id.is_empty() || session_id.len() > 512 || url.len() > 256 { return .None }
+    if session_id.is_empty() || session_id.len() > 512 || url.is_empty() || url.len() > 256 { return .None }
     .Some(Ticket { session_id, url })
 }
 
@@ -32,6 +32,7 @@ pub fn Session.reconnect(mut s: Session, now_ms: u64, jitter: u64, resume: bool)
     s.interval_ms = 0
     s.latency = .None
     s.sent = std.VecDeque.new()
+    s.presence_sent = std.VecDeque.new()
 }
 
 @derive(Copy, Eq, Show)

@@ -260,3 +260,25 @@ priv fn run_collectors(mut ctx: Context, event: Event) -> (Vec<Action>, bool) {
     }
     (move actions, consumed)
 }
+
+/// Return the earliest `expires_at_ms` across active message and interaction collectors, if any.
+pub fn Context.next_collector_deadline(ctx: Context) -> Option<u64> {
+    let earliest: Option<u64> = .None
+    for item in ctx.msg_collectors {
+        if item.config.expires_at_ms is .Some(ts) {
+            earliest = match earliest {
+                .Some(cur) => .Some(std.num.min(cur, ts)),
+                .None => .Some(ts),
+            }
+        }
+    }
+    for item in ctx.int_collectors {
+        if item.config.expires_at_ms is .Some(ts) {
+            earliest = match earliest {
+                .Some(cur) => .Some(std.num.min(cur, ts)),
+                .None => .Some(ts),
+            }
+        }
+    }
+    earliest
+}

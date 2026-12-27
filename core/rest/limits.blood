@@ -40,9 +40,9 @@ priv fn milliseconds(seconds: f64) -> u64 fails { Error } {
     std.num.max(GAP_MS, ms)
 }
 
-priv fn header_seconds(header: Option<str>) -> Option<f64> {
+priv fn header_seconds(header: Option<str>) -> Option<f64> fails { Error } {
     let .Some(s) = header else { return .None }
-    let seconds = std.num.parse_f64(s.trim()) ?? return .None
+    let seconds = std.num.parse_f64(s.trim()) ?? fail .InvalidRetryDelay
     .Some(seconds)
 }
 
@@ -60,7 +60,7 @@ priv fn error_code(body: str) -> Option<u64> fails { std.json.Bad } {
 /// retried. Retrying an ambiguous POST failure could create a second message.
 pub fn Response.outcome(response: Response, retries: u64) -> Outcome fails { Error } {
     if response.status == 429 {
-        let header = header_seconds(response.retry_after)
+        let header = header_seconds(response.retry_after)?
         let body = json_delay(response.body) ?? Option.None
         if header is .None && body is .None { fail .MissingRetryDelay }
         let wait = std.num.max(milliseconds(header ?? 0.0)?, milliseconds(body ?? 0.0)?)
@@ -73,8 +73,14 @@ pub fn Response.outcome(response: Response, retries: u64) -> Outcome fails { Err
     }
     if response.remaining is .Some(left) {
         if left.trim() == "0" {
-            let seconds = header_seconds(response.reset_after) ?? fail .MissingRetryDelay
-            return .Sent { wait_ms: milliseconds(seconds)? }
+            // Never discard a committed 2xx response if reset_after is absent, malformed, or slightly negative.
+            if (try header_seconds(response.reset_after)) is .Ok(.Some(seconds)) {
+                let clamped = if seconds < 0.0 && seconds >= -5.0 { 0.0 } else { seconds }
+                if (try milliseconds(clamped)) is .Ok(wait_ms) {
+                    return .Sent { wait_ms }
+                }
+            }
+            return .Sent { wait_ms: GAP_MS }
         }
     }
     .Sent { wait_ms: GAP_MS }

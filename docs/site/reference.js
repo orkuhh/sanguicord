@@ -37,7 +37,7 @@ function routeRow(item) {
     <span><strong>${escapeHTML(item.path)}</strong><small>${item.name.slice('rest.routes.'.length)}</small></span>${icon('chevron-right',16)}</a>`
 }
 function eventRow(item) {
-  return `<div class="event-row"><span>${item.name}</span>${symbolLink('Client.'+item.hook,item.hook)}${symbolLink(item.type)}</div>`
+  return `<div class="event-row" tabindex="-1"><span>${item.name}</span>${symbolLink('Client.'+item.hook,item.hook)}${symbolLink(item.type)}</div>`
 }
 
 function mountList(host,id,params) {

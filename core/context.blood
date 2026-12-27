@@ -73,6 +73,11 @@ pub fn Context.cancel_pending(mut ctx: Context) { ctx.callbacks.clear() }
 
 priv fn drop_callback(mut ctx: Context, id: u64) { let _ = ctx.callbacks.remove(id) }
 
+/// Remove a specific set of pending callback IDs (for example when a transport write fails before dispatch).
+pub fn Context.drop_callbacks(mut ctx: Context, ids: Vec<u64>) {
+    for id in ids { let _ = ctx.callbacks.remove(id) }
+}
+
 /// Stateful handlers run serially on the Gateway owner, in registration
 /// order. Return work to the HTTP queues instead of blocking the socket.
 pub fn Client.on_event(mut client: Client, handler: fn(mut Context, Event) -> Action) {

@@ -72,6 +72,17 @@ pub fn VoiceCredentials.from_server(user_id: sanguicord.UserId, session_id: str,
     }
 }
 
+priv fn valid_voice_port(port: str) -> bool {
+    if port.is_empty() || port.len() > 5 { return false }
+    let val: u64 = 0
+    for i in 0..port.len() {
+        let b = port.byte(i)
+        if b < '0' || b > '9' { return false }
+        val = val * 10 + (b - '0').to_u64()
+    }
+    val >= 1 && val <= 65535
+}
+
 /// Validate the voice server endpoint and construct the Voice Gateway v8 WebSocket URL (`wss://<host>/?v=8`).
 pub fn VoiceCredentials.gateway_url(creds: VoiceCredentials) -> str fails { VoiceError } {
     let raw = if creds.endpoint.starts_with("wss://") {
@@ -81,40 +92,80 @@ pub fn VoiceCredentials.gateway_url(creds: VoiceCredentials) -> str fails { Voic
     }
     let host = if raw.ends_with("/") { raw[0..raw.len() - 1].clone() } else { raw }
     if host.is_empty() || host.len() > 253 || host.contains("/") || host.contains("?") ||
-        host.contains("@") || host.contains("\\") { fail .InvalidEndpoint }
+        host.contains("@") || host.contains("\\") || host.contains("#") { fail .InvalidEndpoint }
+    if host.starts_with("[") {
+        let close: u64 = host.len()
+        for i in 1..host.len() {
+            if host.byte(i) == ']' { close = i; break }
+        }
+        if close <= 1 || close >= host.len() { fail .InvalidEndpoint }
+        let addr = host[1..close]
+        if !addr.contains(":") { fail .InvalidEndpoint }
+        for i in 0..addr.len() {
+            let b = addr.byte(i)
+            if !(b >= '0' && b <= '9' || b >= 'a' && b <= 'f' || b >= 'A' && b <= 'F' ||
+                b == ':' || b == '.') { fail .InvalidEndpoint }
+        }
+        if close + 1 < host.len() {
+            if host.byte(close + 1) != ':' || !valid_voice_port(host[close + 2..host.len()]) {
+                fail .InvalidEndpoint
+            }
+        }
+        return "wss://$host/?v=8"
+    }
+    let name = host.clone()
+    let colon_idx: u64 = host.len()
     for i in 0..host.len() {
-        let b = host.byte(i)
+        if host.byte(i) == ':' {
+            if colon_idx < host.len() { fail .InvalidEndpoint }
+            colon_idx = i
+        }
+    }
+    if colon_idx < host.len() {
+        name = host[0..colon_idx].clone()
+        if !valid_voice_port(host[colon_idx + 1..host.len()]) { fail .InvalidEndpoint }
+    }
+    if name.is_empty() || name.starts_with(".") || name.ends_with(".") || name.contains("..") {
+        fail .InvalidEndpoint
+    }
+    for i in 0..name.len() {
+        let b = name.byte(i)
         if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' ||
-            b == '.' || b == '-' || b == ':') { fail .InvalidEndpoint }
+            b == '.' || b == '-') { fail .InvalidEndpoint }
     }
     "wss://$host/?v=8"
 }
 
+priv fn push_json_field_secret(mut buf: std.bytes.Bytes, key: str, value: str) {
+    buf.push_str("\"$key\":")
+    let encoded = std.json.encode(value)
+    defer std.text.zeroize(mut encoded)
+    buf.push_str(encoded)
+}
+
 /// Encode Voice Gateway v8 Opcode 0 (Identify) JSON. Treat the returned string as sensitive.
 pub fn VoiceCredentials.identify_json(creds: VoiceCredentials, max_dave_version: u64) -> str {
-    let d = sanguicord.internal.Object.new()
-    d.put("server_id", "${creds.guild_id.value}")
-    d.put("user_id", "${creds.user_id.value}")
-    d.put("session_id", creds.session_id)
-    d.put("token", creds.token)
-    d.put("max_dave_protocol_version", max_dave_version)
-    let root = sanguicord.internal.Object.new()
-    root.put("op", 0u64)
-    root.node("d", d.finish())
-    root.finish()
+    let buf = std.bytes.Bytes.with_capacity(256 + creds.session_id.len() + creds.token.len())
+    defer buf.zeroize()
+    buf.push_str("{\"op\":0,\"d\":{\"server_id\":\"${creds.guild_id.value}\",\"user_id\":\"${creds.user_id.value}\",")
+    push_json_field_secret(mut buf, "session_id", creds.session_id)
+    buf.push_str(",")
+    push_json_field_secret(mut buf, "token", creds.token)
+    buf.push_str(",\"max_dave_protocol_version\":$max_dave_version}}")
+    buf.to_str() ?? ""
 }
 
 /// Encode Voice Gateway v8 Opcode 7 (Resume) JSON. Treat the returned string as sensitive.
 pub fn VoiceCredentials.resume_json(creds: VoiceCredentials, seq_ack: Option<u64>) -> str {
-    let d = sanguicord.internal.Object.new()
-    d.put("server_id", "${creds.guild_id.value}")
-    d.put("session_id", creds.session_id)
-    d.put("token", creds.token)
-    if seq_ack is .Some(seq) { d.put("seq_ack", seq) }
-    let root = sanguicord.internal.Object.new()
-    root.put("op", 7u64)
-    root.node("d", d.finish())
-    root.finish()
+    let buf = std.bytes.Bytes.with_capacity(256 + creds.session_id.len() + creds.token.len())
+    defer buf.zeroize()
+    buf.push_str("{\"op\":7,\"d\":{\"server_id\":\"${creds.guild_id.value}\",")
+    push_json_field_secret(mut buf, "session_id", creds.session_id)
+    buf.push_str(",")
+    push_json_field_secret(mut buf, "token", creds.token)
+    if seq_ack is .Some(seq) { buf.push_str(",\"seq_ack\":$seq") }
+    buf.push_str("}}")
+    buf.to_str() ?? ""
 }
 
 /// Zeroize the private voice token inside `creds`.
@@ -280,7 +331,8 @@ pub fn encode_mls_commit_welcome_frame(payload: [u8]) -> Vec<u8> {
 
 priv fn read_secret_key(d: std.json.Cursor) -> Vec<u8> fails { VoiceError } {
     let list = d.field("secret_key") ?? fail .InvalidPayload
-    let key: Vec<u8> = []
+    let key: Vec<u8> = std.Vec.with_capacity<u8>(32)
+    errdefer key.zeroize()
     loop {
         let next = list.next_elem() ?? fail .InvalidPayload
         let .Some(item) = next else { break }
@@ -305,7 +357,9 @@ pub fn VoiceSession.receive_text(mut s: VoiceSession, json: str) -> VoiceStep fa
     let root = std.json.Cursor.new(json)
     let op = (root.field("op") ?? fail .InvalidPayload).as_u64() ?? fail .InvalidPayload
     if (root.opt_u64("seq") ?? fail .InvalidPayload) is .Some(seq) {
-        s.seq_ack = .Some(seq)
+        if s.seq_ack is .None || (s.seq_ack is .Some(prev) && seq > prev) {
+            s.seq_ack = .Some(seq)
+        }
     }
     let d = root.field("d") ?? fail .InvalidPayload
     match op {
@@ -346,13 +400,14 @@ pub fn VoiceSession.receive_text(mut s: VoiceSession, json: str) -> VoiceStep fa
             let user_id: Option<sanguicord.UserId> = if (d.opt_str("user_id") ?? fail .InvalidPayload) is .Some(raw) {
                 .Some(sanguicord.UserId { value: parse_snowflake_u64(raw)? })
             } else { .None }
-            let ssrc_u64 = d.u64_or("ssrc", 0) ?? fail .InvalidPayload
-            let flags = d.u64_or("speaking", 0) ?? fail .InvalidPayload
+            let ssrc_u64 = (d.field("ssrc") ?? fail .InvalidPayload).as_u64() ?? fail .InvalidPayload
+            if ssrc_u64 > 0xFFFF_FFFF { fail .InvalidPayload }
+            let flags = (d.field("speaking") ?? fail .InvalidPayload).as_u64() ?? fail .InvalidPayload
             .Speaking { user_id, ssrc: ssrc_u64.to_u32(), flags }
         },
         6 => {
             let nonce: u64 = if (try d.as_u64()) is .Ok(v) { v }
-            else { d.u64_or("t", 0) ?? fail .InvalidPayload }
+            else { (d.field("t") ?? fail .InvalidPayload).as_u64() ?? fail .InvalidPayload }
             .HeartbeatAck { nonce }
         },
         9 => {
@@ -410,25 +465,34 @@ pub fn VoiceSession.receive_text(mut s: VoiceSession, json: str) -> VoiceStep fa
     }
 }
 
+priv fn record_binary_seq(mut s: VoiceSession, seq: u16) {
+    let val = seq.to_u64()
+    if s.seq_ack is .None || (s.seq_ack is .Some(prev) && val > prev) {
+        s.seq_ack = .Some(val)
+    }
+}
+
 /// Decode a Voice Gateway v8 binary frame (`[seq: u16 BE][opcode: u8][payload...]`) for DAVE MLS handshakes.
 pub fn VoiceSession.receive_binary(mut s: VoiceSession, data: [u8]) -> VoiceStep fails { VoiceError } {
     if data.len() < 3 { fail .InvalidPacket }
     let seq = ((data[0].to_u16() << 8) | data[1].to_u16())
-    s.seq_ack = .Some(seq.to_u64())
     let op = data[2]
     match op {
         25 => {
+            record_binary_seq(mut s, seq)
             let payload: Vec<u8> = []
             for i in 3..data.len() { payload.push(data[i]) }
             .DaveExternalSender { seq, payload }
         },
         27 => {
+            record_binary_seq(mut s, seq)
             let payload: Vec<u8> = []
             for i in 3..data.len() { payload.push(data[i]) }
             .DaveProposals { seq, payload }
         },
         29 => {
             if data.len() < 5 { fail .InvalidPacket }
+            record_binary_seq(mut s, seq)
             let transition_id = (data[3].to_u16() << 8) | data[4].to_u16()
             let commit: Vec<u8> = []
             for i in 5..data.len() { commit.push(data[i]) }
@@ -436,11 +500,15 @@ pub fn VoiceSession.receive_binary(mut s: VoiceSession, data: [u8]) -> VoiceStep
         },
         30 => {
             if data.len() < 5 { fail .InvalidPacket }
+            record_binary_seq(mut s, seq)
             let transition_id = (data[3].to_u16() << 8) | data[4].to_u16()
             let welcome: Vec<u8> = []
             for i in 5..data.len() { welcome.push(data[i]) }
             .DaveWelcome { seq, transition_id, welcome }
         },
-        _ => .None,
+        _ => {
+            record_binary_seq(mut s, seq)
+            .None
+        },
     }
 }

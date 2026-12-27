@@ -243,7 +243,10 @@ priv fn options_json(options: Vec<CommandOption>, parent: u64) -> str
             item.put("max_value", max)
         }
         if !opt.channel_types.is_empty() {
-            if opt.kind != 7 { fail .InvalidCommand }
+            if opt.kind != 7 || !unique_u64(opt.channel_types) { fail .InvalidCommand }
+            for ct in opt.channel_types {
+                if !is_valid_channel_type(ct) { fail .InvalidCommand }
+            }
             item.put("channel_types", opt.channel_types)
         }
         if !opt.name_localizations.is_empty() {

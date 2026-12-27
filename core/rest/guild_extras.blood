@@ -72,16 +72,18 @@ pub fn GuildId.welcome_screen(guild: GuildId) -> sanguicord.rest.Request fails {
 pub fn GuildId.edit_welcome_screen(guild: GuildId, enabled: Option<bool>, screen: WelcomeScreen)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
     if screen.welcome_channels.len() > 5 { fail .TooLong }
+    let changed = false
     let obj = sanguicord.internal.Object.new()
-    if enabled is .Some(v) { obj.put("enabled", v) }
+    if enabled is .Some(v) { obj.put("enabled", v); changed = true }
     if screen.description is .Some(desc) {
-        if desc.len() > 140 { fail .TooLong }
+        if units(desc) > 140 { fail .TooLong }
         obj.put("description", desc)
+        changed = true
     }
     if !screen.welcome_channels.is_empty() {
         let arr: Vec<str> = []
         for ch in screen.welcome_channels {
-            if ch.description.trim().is_empty() || ch.description.len() > 50 { fail .InvalidPayload }
+            if !fits(ch.description, 50) { fail .InvalidPayload }
             let item = sanguicord.internal.Object.new()
             item.put("channel_id", sanguicord.rest.path_id(ch.channel_id.value)?)
             item.put("description", ch.description)
@@ -90,7 +92,9 @@ pub fn GuildId.edit_welcome_screen(guild: GuildId, enabled: Option<bool>, screen
             arr.push(item.finish())
         }
         obj.array("welcome_channels", arr)
+        changed = true
     }
+    if !changed { fail .Empty }
     sanguicord.rest.routes.update_guild_welcome_screen(guild)?.with_body(obj.finish())?
 }
 
@@ -135,11 +139,11 @@ pub fn GuildId.templates(guild: GuildId) -> sanguicord.rest.Request fails { sang
 /// Create a reusable guild template via `POST /guilds/{guild}/templates`.
 pub fn GuildId.create_template(guild: GuildId, name: str, description: Option<str>)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
-    if name.trim().is_empty() || name.len() > 100 { fail .InvalidPayload }
+    if !fits(name, 100) { fail .InvalidPayload }
     let obj = sanguicord.internal.Object.new()
     obj.put("name", name)
     if description is .Some(desc) {
-        if desc.len() > 120 { fail .TooLong }
+        if units(desc) > 120 { fail .TooLong }
         obj.put("description", desc)
     }
     sanguicord.rest.routes.create_guild_template(guild)?.with_body(obj.finish())?
@@ -157,11 +161,11 @@ pub fn GuildId.edit_template(guild: GuildId, code: str, name: Option<str>, descr
     if name is .None && description is .None { fail .Empty }
     let obj = sanguicord.internal.Object.new()
     if name is .Some(n) {
-        if n.trim().is_empty() || n.len() > 100 { fail .InvalidPayload }
+        if !fits(n, 100) { fail .InvalidPayload }
         obj.put("name", n)
     }
     if description is .Some(d) {
-        if d.len() > 120 { fail .TooLong }
+        if units(d) > 120 { fail .TooLong }
         obj.put("description", d)
     }
     sanguicord.rest.routes.update_guild_template(guild, code)?.with_body(obj.finish())?
@@ -181,7 +185,10 @@ pub fn GuildId.reorder_channels(guild: GuildId, positions: Vec<ChannelPosition>)
     for p in positions {
         let item = sanguicord.internal.Object.new()
         item.put("id", sanguicord.rest.path_id(p.id.value)?)
-        if p.position is .Some(pos) { item.put("position", pos) }
+        if p.position is .Some(pos) {
+            if pos < 0 || pos > 2147483647 { fail .InvalidLimit }
+            item.put("position", pos)
+        }
         if p.lock_permissions is .Some(lock) { item.put("lock_permissions", lock) }
         if p.parent_id is .Some(pid) { item.put("parent_id", sanguicord.rest.path_id(pid.value)?) }
         arr.push(item.finish())
@@ -195,6 +202,7 @@ pub fn GuildId.reorder_roles(guild: GuildId, positions: Vec<RolePosition>)
     if positions.is_empty() { fail .Empty }
     let arr: Vec<str> = []
     for p in positions {
+        if p.position < -2147483648 || p.position > 2147483647 { fail .InvalidLimit }
         let item = sanguicord.internal.Object.new()
         item.put("id", sanguicord.rest.path_id(p.id.value)?)
         item.put("position", p.position)
@@ -218,11 +226,22 @@ pub fn ApplicationId.emojis(app: ApplicationId) -> sanguicord.rest.Request fails
     sanguicord.rest.routes.list_application_emojis(app)?
 }
 
+priv fn valid_app_emoji_name(name: str) -> bool {
+    if name.len() < 2 || name.len() > 32 { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !(b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '_') {
+            return false
+        }
+    }
+    true
+}
+
 /// Upload a new application-owned emoji (base64 data URI) via `POST /applications/{app}/emojis`.
 pub fn ApplicationId.create_emoji(app: ApplicationId, name: str, image_data_uri: str)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
-    if name.len() < 2 || name.len() > 32 { fail .InvalidEmoji }
-    if !image_data_uri.starts_with("data:image/") { fail .InvalidPayload }
+    if !valid_app_emoji_name(name) { fail .InvalidEmoji }
+    if !valid_data_image_uri(image_data_uri) { fail .InvalidPayload }
     let obj = sanguicord.internal.Object.new()
     obj.put("name", name)
     obj.put("image", image_data_uri)
@@ -232,7 +251,7 @@ pub fn ApplicationId.create_emoji(app: ApplicationId, name: str, image_data_uri:
 /// Rename an application-owned emoji via `PATCH /applications/{app}/emojis/{emoji}`.
 pub fn ApplicationId.edit_emoji(app: ApplicationId, emoji_id: EmojiId, name: str)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
-    if name.len() < 2 || name.len() > 32 { fail .InvalidEmoji }
+    if !valid_app_emoji_name(name) { fail .InvalidEmoji }
     let obj = sanguicord.internal.Object.new()
     obj.put("name", name)
     sanguicord.rest.routes.update_application_emoji(app, emoji_id)?.with_body(obj.finish())?
@@ -254,10 +273,13 @@ pub fn ApplicationId.role_connection_metadata(app: ApplicationId)
 pub fn ApplicationId.update_role_connection_metadata(app: ApplicationId, records: Vec<RoleConnectionMetadata>)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
     if records.len() > 5 { fail .TooLong }
+    let seen = Set.new<str>()
     let arr: Vec<str> = []
     for r in records {
-        if r.key.is_empty() || r.key.len() > 50 || r.name.is_empty() || r.name.len() > 100 ||
-            r.description.is_empty() || r.description.len() > 200 { fail .InvalidPayload }
+        if !valid_linked_role_key(r.key) || !fits(r.name, 100) || !fits(r.description, 200) {
+            fail .InvalidPayload
+        }
+        if !seen.insert(r.key.clone()) { fail .Duplicate }
         let obj = sanguicord.internal.Object.new()
         obj.put("type", r.kind.code())
         obj.put("key", r.key)

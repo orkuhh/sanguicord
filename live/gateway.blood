@@ -129,18 +129,41 @@ priv fn apply_action(move action: sanguicord.Action, mut ctx: sanguicord.Context
     let batch = action.prepare_in(mut ctx) catch { e => fail .Build(e) }
     for line in batch.logs { std.sys.Stdio.eprintln(line) }
     if batch.stop { return true }
-    for command in batch.gateway {
-        let payload = command.json() catch { e => fail .Build(e) }
-        session.reserve_command(command, now_ms()) catch { e => fail .Gateway(e) }
-        write_frame(mut ws, payload)?
+    let callback_ids: Vec<u64> = []
+    for request in batch.requests {
+        if request.callback_id != 0 { callback_ids.push(request.callback_id) }
     }
-    for request in move batch.requests {
-        if request.wants_result() { pending += 1 }
-        if request.requires_auth() {
-            if queue.try_send(move request) is .Err(_) { fail .QueueFull }
-        } else {
-            if callbacks.try_send(move request) is .Err(_) { fail .QueueFull }
+    let cmd_res = try {
+        for command in batch.gateway {
+            let payload = command.json() catch { e => fail Error.Build(e) }
+            session.reserve_command(command, now_ms()) catch { e => fail Error.Gateway(e) }
+            write_frame(mut ws, payload)?
         }
+    }
+    if cmd_res is .Err(e) {
+        ctx.drop_callbacks(callback_ids)
+        fail e
+    }
+    let sent_count: u64 = 0
+    for request in move batch.requests {
+        let wants = request.wants_result()
+        let cb = request.callback_id
+        let sent_ok = if request.requires_auth() {
+            queue.try_send(move request) is .Ok(_)
+        } else {
+            callbacks.try_send(move request) is .Ok(_)
+        }
+        if !sent_ok {
+            let unsent: Vec<u64> = []
+            if cb != 0 { unsent.push(cb) }
+            for idx in sent_count..callback_ids.len() {
+                if callback_ids[idx] != cb { unsent.push(callback_ids[idx]) }
+            }
+            ctx.drop_callbacks(unsent)
+            fail .QueueFull
+        }
+        if cb != 0 { sent_count += 1 }
+        if wants { pending += 1 }
     }
     false
 }
@@ -221,11 +244,19 @@ priv fn drive(client: sanguicord.Client, token: Token, mut ws: http.WsConn, mut 
                 if pending == 0 { break }
             }
         }
-        // While a tracked request is outstanding, wake on short deadlines.
+        let expired = ctx.sweep_collectors(now_ms())
+        if !(expired is .Ignore) {
+            if apply_action(move expired, mut ctx, mut ws, mut session, queue, callbacks, mut pending)? { return }
+        }
+        // While a tracked request or timed collector is active, wake on short/exact deadlines.
         // Idle sessions still sleep until the next real heartbeat.
         let until = if !ready { handshake } else if pending > 0 {
             http.read_deadline(std.sys.Clock.now(), 100)
         } else { std.u64.MAX }
+        if ready && ctx.next_collector_deadline() is .Some(exp_ms) {
+            let exp_ns = std.u64.saturating_mul(exp_ms, 1_000_000)
+            if exp_ns < until { until = exp_ns }
+        }
         let event = next_dispatch(mut ws, mut decoder, mut session, token, client.intents, client.gateway, until) catch {
             Error.ReadyTimeout if ready => continue,
             _ => ?,

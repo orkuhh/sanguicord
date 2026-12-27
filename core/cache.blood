@@ -247,7 +247,7 @@ priv fn update_member_count(mut c: Cache, guild: GuildId, joined: bool) {
     c.guilds.insert(guild, move summary)
 }
 
-priv fn remember_guild(mut c: Cache, g: Guild) {
+priv fn remember_guild(mut c: Cache, g: Guild, authoritative: bool) {
     if c.limits.guilds > 0 {
         let previous_count = if c.guilds.get_view(g.id) is .Some(old) {
             old.member_count
@@ -265,11 +265,43 @@ priv fn remember_guild(mut c: Cache, g: Guild) {
         }
         remember(mut c.guilds, c.limits.guilds, g.id, summary)
     }
+    if authoritative && !g.unavailable {
+        let keep_channels = Set.new<ChannelId>()
+        for channel in g.channels { let _ = keep_channels.insert(channel.id) }
+        forget_if(mut c.channels) { ch => ch.guild_id == .Some(g.id) && !keep_channels.contains(ch.id) }
+        let keep_roles = Set.new<RoleId>()
+        for role in g.roles { let _ = keep_roles.insert(role.id) }
+        forget_if(mut c.roles) { role => role.guild_id == g.id && !keep_roles.contains(role.id) }
+        let keep_voices = Set.new<UserId>()
+        for v in g.voice_states {
+            if v.channel_id is .Some(_) { let _ = keep_voices.insert(v.user_id) }
+        }
+        forget_if(mut c.voices) { v => v.guild_id == .Some(g.id) && !keep_voices.contains(v.user_id) }
+        let keep_presences = Set.new<UserId>()
+        for p in g.presences { let _ = keep_presences.insert(p.user_id) }
+        forget_if(mut c.presences) { p => p.guild_id == .Some(g.id) && !keep_presences.contains(p.user_id) }
+    }
     for channel in g.channels { remember(mut c.channels, c.limits.channels, channel.id, channel) }
     for role in g.roles { remember(mut c.roles, c.limits.roles, role.id, role) }
     for member in g.members { remember_member(mut c, member) }
     for p in g.presences { remember_presence(mut c, p) }
     for v in g.voice_states { remember_voice(mut c, v) }
+}
+
+priv fn remove_channel(mut c: Cache, id: ChannelId) {
+    let dropped = Set.new<ChannelId>()
+    let _ = dropped.insert(id)
+    let dropped_list: Vec<ChannelId> = [id]
+    c.channels.for_each { cid, ch =>
+        if ch.parent_id == .Some(id) && ch.is_thread() && dropped.insert(cid) {
+            dropped_list.push(cid)
+        }
+    }
+    for cid in dropped_list { let _ = c.channels.remove(cid) }
+    forget_if(mut c.messages) { m => dropped.contains(m.channel_id) }
+    forget_if(mut c.voices) { v =>
+        if v.channel_id is .Some(cid) { dropped.contains(cid) } else { false }
+    }
 }
 
 priv fn forget_guild(mut c: Cache, guild: GuildId) {
@@ -329,12 +361,9 @@ pub fn Cache.update(mut c: Cache, event: Event) {
             prune_threads(mut c, sync.guild_id, sync.channel_ids)
             for thread in sync.threads { remember(mut c.channels, c.limits.channels, thread.id, thread) }
         },
-        .ChannelDelete(ch) | .ThreadDelete(ch) => {
-            let _ = c.channels.remove(ch.id)
-            forget_if(mut c.messages) { m => m.channel_id == ch.id }
-            forget_if(mut c.voices) { v => v.channel_id == .Some(ch.id) }
-        },
-        .GuildCreate(g) | .GuildUpdate(g) => remember_guild(mut c, g),
+        .ChannelDelete(ch) | .ThreadDelete(ch) => remove_channel(mut c, ch.id),
+        .GuildCreate(g) => remember_guild(mut c, g, true),
+        .GuildUpdate(g) => remember_guild(mut c, g, false),
         .GuildDelete(g) => {
             if g.unavailable {
                 if c.guilds.get_cloned(g.id) is .Some(previous) {

@@ -101,18 +101,20 @@ pub fn Guild.permissions_for(g: Guild, member: Member) -> u64 fails { Permission
     let base: u64 = 0
     let everyone = false
     let found = Set.new<RoleId>()
+    let expected = Set.new<RoleId>()
+    for r in member.roles { let _ = expected.insert(r) }
     for role in g.roles {
         if role.guild_id != g.id { fail .WrongGuild }
         if role.id.value == g.id.value {
             everyone = true
             base |= role.permissions
         }
-        if member.roles.contains(role.id) {
+        if expected.contains(role.id) {
             let _ = found.insert(role.id)
             base |= role.permissions
         }
     }
-    if !everyone || found.len() != member.roles.len() { fail .MissingRoles }
+    if !everyone || found.len() != expected.len() { fail .MissingRoles }
     if (base & sanguicord.permissions.ADMINISTRATOR) != 0 { return std.u64.MAX }
     base
 }

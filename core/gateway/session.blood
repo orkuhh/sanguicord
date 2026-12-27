@@ -145,6 +145,8 @@ pub fn Session.receive(mut s: Session, frame: str, now_ms: u64) -> Step fails { 
                 s.phase = .Ready
             } else if event is .Some(_) && !(s.phase is .Ready | .Resuming) {
                 fail .UnexpectedPacket
+            } else if event is .None && !(s.phase is .Ready | .Resuming) {
+                return .None
             }
             // Unsubscribed/unknown dispatches still advance heartbeat state.
             s.sequence = .Some(sequence)

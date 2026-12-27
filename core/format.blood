@@ -38,22 +38,53 @@ pub fn emoji(name: str, id: sanguicord.EmojiId, animated: bool) -> str {
     "<:$name:${id.value}>"
 }
 
-/// Wrap text in Discord spoiler tags, escaping any embedded spoiler pipes.
+priv fn max_backtick_run(text: str) -> u64 {
+    let best: u64 = 0
+    let cur: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) == '`' {
+            cur += 1
+            if cur > best { best = cur }
+        } else {
+            cur = 0
+        }
+    }
+    best
+}
+
+priv fn repeat_backticks(count: u64) -> str {
+    let out = ""
+    for _ in 0..count { out.push("`") }
+    out
+}
+
+/// Wrap text in Discord spoiler tags, escaping backslashes and embedded spoiler pipes.
 pub fn spoiler(text: str) -> str {
-    let safe = text.replace("|", "\\|")
+    let safe = text.replace("\\", "\\\\").replace("|", "\\|")
     "||$safe||"
 }
 
-/// Wrap text in an inline Markdown code span, escaping backticks when needed.
+/// Wrap text in a CommonMark-safe inline Markdown code span using a dynamic backtick fence.
 pub fn inline_code(text: str) -> str {
-    let safe = text.replace("`", "\\`")
-    "`$safe`"
+    let fence = repeat_backticks(max_backtick_run(text) + 1)
+    let needs_pad = text.starts_with("`") || text.ends_with("`") ||
+        (text.starts_with(" ") && text.ends_with(" ") && !text.trim().is_empty())
+    if needs_pad { return "$fence $text $fence" }
+    "$fence$text$fence"
 }
 
-/// Wrap code in a fenced Discord Markdown code block with an optional language tag.
+/// Wrap code in a fenced Discord Markdown code block with a sanitized language tag and dynamic fence.
 pub fn code_block(language: str, code: str) -> str {
-    let safe = code.replace("```", "`\u{200b}``")
-    "```$language\n$safe\n```"
+    let clean = std.bytes.Bytes.new()
+    for i in 0..language.len() {
+        let ch = language.byte(i)
+        if ch == '\r' || ch == '\n' { break }
+        if ch != '`' && ch >= 32 && ch != 127 { clean.push_byte(ch) }
+    }
+    let lang = clean.to_str() ?? ""
+    let run = max_backtick_run(code)
+    let fence = repeat_backticks(if run >= 3 { run + 1 } else { 3 })
+    "$fence$lang\n$code\n$fence"
 }
 
 /// Format a single-line Discord Markdown quote.

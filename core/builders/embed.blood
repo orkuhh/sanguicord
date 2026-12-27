@@ -92,7 +92,10 @@ priv fn embed_len(text: str, max: u64) -> u64 fails { sanguicord.rest.BuildError
 }
 
 priv fn embed_url(url: str, media: bool) fails { sanguicord.rest.BuildError } {
-    if media && url.starts_with("attachment://") && url.len() > 13 { return }
+    if media && url.starts_with("attachment://") {
+        if url.len() > 2048 || !valid_filename(url[13..url.len()]) { fail .InvalidUrl }
+        return
+    }
     if !web_url(url) { fail .InvalidUrl }
 }
 
@@ -114,7 +117,10 @@ priv fn embed_json(e: Embed, mut total: u64) -> str fails { sanguicord.rest.Buil
         if color > 0xffffff { fail .InvalidEmbed }
         obj.put("color", color)
     }
-    if e.timestamp is .Some(value) { obj.put("timestamp", value) }
+    if e.timestamp is .Some(value) {
+        if !iso_timestamp(value) { fail .InvalidEmbed }
+        obj.put("timestamp", value)
+    }
     if e.thumbnail is .Some(value) {
         embed_url(value, true)?
         let media = object()

@@ -31,9 +31,37 @@ pub fn encode_ip_discovery(ssrc: u32) -> Vec<u8> {
     out
 }
 
+priv fn valid_ip_literal(ip: str) -> bool {
+    if ip.is_empty() || ip.len() > 45 { return false }
+    if ip.contains(":") {
+        let colons: u64 = 0
+        for i in 0..ip.len() {
+            let b = ip.byte(i)
+            if b == ':' { colons += 1 }
+            else if !(b >= '0' && b <= '9' || b >= 'a' && b <= 'f' || b >= 'A' && b <= 'F' || b == '.') {
+                return false
+            }
+        }
+        return colons >= 2 && colons <= 7
+    }
+    let parts = ip.split(".")
+    if parts.len() != 4 { return false }
+    for part in parts {
+        if part.is_empty() || part.len() > 3 { return false }
+        let val: u64 = 0
+        for i in 0..part.len() {
+            let b = part.byte(i)
+            if b < '0' || b > '9' { return false }
+            val = val * 10 + (b - '0').to_u64()
+        }
+        if val > 255 { return false }
+    }
+    true
+}
+
 /// Decode Discord's 74-byte UDP IP Discovery response packet into external IP and port.
 pub fn decode_ip_discovery(packet: [u8]) -> DiscoveredAddress fails { VoiceError } {
-    if packet.len() < 74 { fail .InvalidPacket }
+    if packet.len() != 74 { fail .InvalidPacket }
     let kind = (packet[0].to_u16() << 8) | packet[1].to_u16()
     let len = (packet[2].to_u16() << 8) | packet[3].to_u16()
     if kind != 2 || len != 70 { fail .InvalidPacket }
@@ -41,10 +69,11 @@ pub fn decode_ip_discovery(packet: [u8]) -> DiscoveredAddress fails { VoiceError
         (packet[6].to_u32() << 8) | packet[7].to_u32()
     let ip_end: u64 = 8
     while ip_end < 72 && packet[ip_end] != 0 { ip_end += 1 }
-    if ip_end == 8 { fail .InvalidPacket }
+    if ip_end == 8 || ip_end == 72 { fail .InvalidPacket }
     let ip_bytes: Vec<u8> = []
     for i in 8..ip_end { ip_bytes.push(packet[i]) }
     let ip = std.text.from_utf8(ip_bytes) ?? fail .InvalidPacket
+    if !valid_ip_literal(ip) { fail .InvalidPacket }
     let port = (packet[72].to_u16() << 8) | packet[73].to_u16()
     if port == 0 { fail .InvalidPacket }
     DiscoveredAddress { ssrc, ip, port }
@@ -117,7 +146,8 @@ pub struct DecodedRtpPacket {
     pub nonce: u32,
 }
 
-priv fn encode_rtp_header(h: RtpHeader) -> [u8; 12] {
+priv fn encode_rtp_header(h: RtpHeader) -> [u8; 12] fails { VoiceError } {
+    if h.has_extension || h.has_padding || h.csrc_count != 0 { fail .InvalidPacket }
     let out: [u8; 12] = [0u8; 12]
     out[0] = 0x80u8
     out[1] = h.payload_type & 0x7Fu8
@@ -137,7 +167,7 @@ priv fn encode_rtp_header(h: RtpHeader) -> [u8; 12] {
 /// Encrypt an Opus (or DAVE-encrypted) frame into a Discord Voice v8 AEAD `_rtpsize` UDP packet.
 pub fn seal_rtp_packet(mode: VoiceEncryptionMode, key: [u8; 32], header: RtpHeader,
     nonce_counter: u32, payload: [u8]) -> Vec<u8> fails { VoiceError } {
-    let aad = encode_rtp_header(header)
+    let aad = encode_rtp_header(header)?
     let n0 = ((nonce_counter >> 24) & 0xFF).to_u8()
     let n1 = ((nonce_counter >> 16) & 0xFF).to_u8()
     let n2 = ((nonce_counter >> 8) & 0xFF).to_u8()
@@ -244,6 +274,7 @@ pub struct RtpSender {
     pub timestamp: u32 = 0,
     pub nonce: u32 = 0,
     priv key: Vec<u8>,
+    priv exhausted: bool = false,
 }
 
 /// Create a new outbound RTP packetizer from a 32-byte transport secret key and assigned SSRC.
@@ -264,6 +295,7 @@ pub fn RtpSender.from_bytes(mode: VoiceEncryptionMode, ssrc: u32, key: [u8]) -> 
 /// Seal the next Opus audio frame and advance RTP sequence, timestamp, and 32-bit AEAD nonce.
 pub fn RtpSender.next_packet(mut sender: RtpSender, payload: [u8], samples: u32)
     -> Vec<u8> fails { VoiceError } {
+    if sender.exhausted { fail .InvalidPacket }
     let header = RtpHeader {
         payload_type: OPUS_PAYLOAD_TYPE,
         sequence: sender.sequence,
@@ -276,7 +308,11 @@ pub fn RtpSender.next_packet(mut sender: RtpSender, payload: [u8], samples: u32)
     let packet = seal_rtp_packet(sender.mode, key32, header, sender.nonce, payload)?
     sender.sequence = if sender.sequence == 65535 { 0 } else { sender.sequence + 1 }
     sender.timestamp = std.u32.wrapping_add(sender.timestamp, samples)
-    sender.nonce = std.u32.wrapping_add(sender.nonce, 1)
+    if sender.nonce == 0xFFFF_FFFFu32 {
+        sender.exhausted = true
+    } else {
+        sender.nonce = sender.nonce + 1
+    }
     packet
 }
 

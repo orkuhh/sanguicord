@@ -88,7 +88,7 @@ test "multi-shard supervisor connects concurrent shards with distinct shard part
             std.sys.Net.set_nonblocking(listener, true)?
             let port = std.sys.Net.local_port(listener)?
             let origin = "https://127.0.0.1:$port"
-            let url = "wss://127.0.0.1:$port/?v=10&encoding=json"
+            let url = "wss://127.0.0.1:$port/"
             let token = Token { raw: "loopback.dummy" }
             defer token.clear()
             let assignments = plan_shards(.Fixed(2), 2, 1)?

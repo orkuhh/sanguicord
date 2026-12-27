@@ -7,7 +7,7 @@ async function compilePlayground() {
   return WebAssembly.compile(await new Response(stream).arrayBuffer())
 }
 async function runBlood(frame) {
-  compiled ??= compilePlayground()
+  if (!compiled) compiled = compilePlayground().catch(err => { compiled = undefined; throw err })
   const module = await compiled
   let cursor = 0
   const input = new TextEncoder().encode(JSON.stringify(frame))
@@ -151,6 +151,7 @@ function mountPlayground(host,initialDemo) {
           $('.run',panel).focus({preventScroll:true})
         }
       } catch {
+        if (!form.isConnected) return
         reply.innerHTML = `<p>This browser couldn’t start the local Blood example. Use a current browser with WebAssembly and gzip support, or ${pageLink(guide,'read the guide')}.</p>`
       } finally { run.disabled = false }
       reply.hidden = false

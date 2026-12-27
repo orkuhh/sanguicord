@@ -9,7 +9,19 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 typedef HMODULE dyn_lib_t;
-static dyn_lib_t open_lib(const char* name) { return LoadLibraryA(name); }
+static dyn_lib_t open_lib(const char* name) {
+    int needed = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name, -1, NULL, 0);
+    if (needed <= 0) return NULL;
+    wchar_t* wpath = (wchar_t*)malloc((size_t)needed * sizeof(wchar_t));
+    if (!wpath) return NULL;
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name, -1, wpath, needed) <= 0) {
+        free(wpath);
+        return NULL;
+    }
+    dyn_lib_t lib = LoadLibraryW(wpath);
+    free(wpath);
+    return lib;
+}
 static void* find_sym(dyn_lib_t lib, const char* sym) { return (void*)GetProcAddress(lib, sym); }
 static void close_lib(dyn_lib_t lib) { if (lib) FreeLibrary(lib); }
 static SRWLOCK g_opus_lock = SRWLOCK_INIT;
@@ -132,6 +144,7 @@ static int32_t bind_symbols_locked(dyn_lib_t lib) {
 int32_t sanguicord_opus_load(const uint8_t* path, size_t path_len) {
     opus_lock();
     if (path && path_len > 0) {
+        if (memchr(path, '\0', path_len) != NULL) { opus_unlock(); return -1; }
         char* cpath = (char*)malloc(path_len + 1);
         if (!cpath) { opus_unlock(); return -1; }
         memcpy(cpath, path, path_len);
@@ -158,16 +171,18 @@ int32_t sanguicord_opus_load(const uint8_t* path, size_t path_len) {
 #else
     const char* candidates[] = { "libopus.so.0", "libopus.so", NULL };
 #endif
+    int32_t probe_rc = -1;
     for (int i = 0; candidates[i] != NULL; ++i) {
         dyn_lib_t lib = open_lib(candidates[i]);
         if (lib) {
             int32_t rc = bind_symbols_locked(lib);
             if (rc == 0) { opus_unlock(); return 0; }
+            if (rc == -2) probe_rc = -2;
             close_lib(lib);
         }
     }
     opus_unlock();
-    return -1;
+    return probe_rc;
 }
 
 int32_t sanguicord_opus_is_loaded(void) {

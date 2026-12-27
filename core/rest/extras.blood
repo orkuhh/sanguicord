@@ -5,15 +5,15 @@ pub fn User.edit_me(patch: UserProfileEdit) -> sanguicord.rest.Request fails { s
     if patch.username is .None && patch.avatar is .None && patch.banner is .None { fail .Empty }
     let obj = sanguicord.internal.Object.new()
     if patch.username is .Some(name) {
-        if name.len() < 2 || name.len() > 32 { fail .InvalidPayload }
+        if !fits(name, 32) || units(name) < 2 { fail .InvalidPayload }
         obj.put("username", name)
     }
     if patch.avatar is .Some(av) {
-        if !av.starts_with("data:image/") { fail .InvalidPayload }
+        if !valid_data_image_uri(av) { fail .InvalidPayload }
         obj.put("avatar", av)
     }
     if patch.banner is .Some(bn) {
-        if !bn.starts_with("data:image/") { fail .InvalidPayload }
+        if !valid_data_image_uri(bn) { fail .InvalidPayload }
         obj.put("banner", bn)
     }
     sanguicord.rest.routes.update_my_user()?.with_body(obj.finish())?
@@ -22,11 +22,15 @@ pub fn User.edit_me(patch: UserProfileEdit) -> sanguicord.rest.Request fails { s
 /// Add a user with a `gdm.join` OAuth2 access token to a group DM channel.
 pub fn ChannelId.add_group_dm_recipient(channel: ChannelId, user: UserId, access_token: str,
     nick: Option<str>) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
-    if access_token.is_empty() { fail .InvalidToken }
+    if access_token.trim().is_empty() { fail .InvalidToken }
+    for i in 0..access_token.len() {
+        let b = access_token.byte(i)
+        if b <= 32 || b >= 127 { fail .InvalidToken }
+    }
     let obj = sanguicord.internal.Object.new()
     obj.put("access_token", access_token)
     if nick is .Some(n) {
-        if n.trim().is_empty() || n.len() > 32 { fail .InvalidPayload }
+        if !fits(n, 32) { fail .InvalidPayload }
         obj.put("nick", n)
     }
     sanguicord.rest.routes.add_group_dm_user(channel, user)?.with_body(obj.finish())?
@@ -53,7 +57,9 @@ pub fn GuildId.join_requests(guild: GuildId, status: Option<str>, limit: Option<
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
     let req = sanguicord.rest.routes.get_guild_join_requests(guild)?
     if status is .Some(st) {
-        if st.is_empty() { fail .InvalidPayload }
+        if !(st == "STARTED" || st == "SUBMITTED" || st == "REJECTED" || st == "APPROVED") {
+            fail .InvalidPayload
+        }
         req = req.query("status", st)?
     }
     if limit is .Some(lim) {
@@ -71,7 +77,8 @@ pub fn GuildId.action_join_request(guild: GuildId, request_id: JoinRequestId,
     let action_str = match decision { .Approved => "APPROVED", .Rejected => "REJECTED" }
     obj.put("action", action_str)
     if rejection_reason is .Some(reason) {
-        if reason.len() > 160 { fail .TooLong }
+        if decision is .Approved { fail .InvalidPayload }
+        if units(reason) > 160 { fail .TooLong }
         obj.put("rejection_reason", reason)
     }
     sanguicord.rest.routes.action_guild_join_request(guild, request_id)?.with_body(obj.finish())?
@@ -81,11 +88,17 @@ pub fn GuildId.action_join_request(guild: GuildId, request_id: JoinRequestId,
 pub fn GuildId.create_event_exception(guild: GuildId, event_id: ScheduledEventId,
     original_scheduled_start_time: str, patch: EventExceptionPatch)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
-    if original_scheduled_start_time.trim().is_empty() { fail .InvalidPayload }
+    if !iso_timestamp(original_scheduled_start_time) { fail .InvalidPayload }
     let obj = sanguicord.internal.Object.new()
     obj.put("original_scheduled_start_time", original_scheduled_start_time)
-    if patch.scheduled_start_time is .Some(s) { obj.put("scheduled_start_time", s) }
-    if patch.scheduled_end_time is .Some(e) { obj.put("scheduled_end_time", e) }
+    if patch.scheduled_start_time is .Some(s) {
+        if !iso_timestamp(s) { fail .InvalidPayload }
+        obj.put("scheduled_start_time", s)
+    }
+    if patch.scheduled_end_time is .Some(e) {
+        if !iso_timestamp(e) { fail .InvalidPayload }
+        obj.put("scheduled_end_time", e)
+    }
     if patch.is_canceled is .Some(c) { obj.put("is_canceled", c) }
     sanguicord.rest.routes.create_guild_scheduled_event_exception(guild, event_id)?.with_body(obj.finish())?
 }
@@ -97,8 +110,14 @@ pub fn GuildId.edit_event_exception(guild: GuildId, event_id: ScheduledEventId,
     if patch.scheduled_start_time is .None && patch.scheduled_end_time is .None &&
         patch.is_canceled is .None { fail .Empty }
     let obj = sanguicord.internal.Object.new()
-    if patch.scheduled_start_time is .Some(s) { obj.put("scheduled_start_time", s) }
-    if patch.scheduled_end_time is .Some(e) { obj.put("scheduled_end_time", e) }
+    if patch.scheduled_start_time is .Some(s) {
+        if !iso_timestamp(s) { fail .InvalidPayload }
+        obj.put("scheduled_start_time", s)
+    }
+    if patch.scheduled_end_time is .Some(e) {
+        if !iso_timestamp(e) { fail .InvalidPayload }
+        obj.put("scheduled_end_time", e)
+    }
     if patch.is_canceled is .Some(c) { obj.put("is_canceled", c) }
     sanguicord.rest.routes.update_guild_scheduled_event_exception(guild, event_id, exception_id)?
         .with_body(obj.finish())?
@@ -199,7 +218,7 @@ pub fn Lobby.link_channel(id: LobbyId, channel_id: Option<ChannelId>)
 /// Send a message inside a Discord Social SDK lobby via `POST /lobbies/{lobby}/messages`.
 pub fn Lobby.send_message(id: LobbyId, content: str)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
-    if content.trim().is_empty() || content.len() > 2000 { fail .InvalidPayload }
+    if !fits(content, 4000) { fail .InvalidPayload }
     let obj = sanguicord.internal.Object.new()
     obj.put("content", content)
     sanguicord.rest.routes.create_lobby_message(id)?.with_body(obj.finish())?

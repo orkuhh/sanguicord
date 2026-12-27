@@ -13,6 +13,18 @@ priv fn decimal(text: str) -> bool {
     true
 }
 
+priv fn token_tag(secret: str) -> str {
+    let digest = std.crypto.sha256(std.bytes.of_str(secret).view_of())
+    let hex = "0123456789abcdef"
+    let out = std.bytes.Bytes.new()
+    for i in 0..8 {
+        let b = digest[i]
+        out.push_byte(hex.byte((b >> 4).to_u64()))
+        out.push_byte(hex.byte((b & 15u8).to_u64()))
+    }
+    out.to_str() ?? ""
+}
+
 pub fn Request.rate_key(r: Request) -> RouteKey {
     let path = r.path.split("?")
     let parts = path[0].split("/")
@@ -22,13 +34,19 @@ pub fn Request.rate_key(r: Request) -> RouteKey {
     for part in parts {
         if part.is_empty() { continue }
         route.push("/")
-        if decimal(part) {
-            if major.is_empty() && (previous == "channels" || previous == "guilds" || previous == "webhooks") {
-                major = "$previous/$part"
+        if previous == "reactions" || previous == "invites" || previous == "templates" ||
+            previous == "activity-instances" {
+            route.push(":value")
+        } else if decimal(part) {
+            if major.is_empty() && (previous == "channels" || previous == "guilds" ||
+                previous == "webhooks" || previous == "stage-instances") {
+                if previous == "webhooks" && r.credential is .Some(tok) {
+                    major = "webhooks/$part/${token_tag(tok)}"
+                } else {
+                    major = "$previous/$part"
+                }
             }
             route.push(":id")
-        } else if previous == "reactions" || previous == "invites" || previous == "templates" {
-            route.push(":value")
         } else { route.push(part) }
         previous = part.clone()
     }
@@ -154,7 +172,7 @@ pub fn RateLimits.observe(mut limits: RateLimits, key: RouteKey, r: Response, re
         .Err(.RetryExhausted { after_ms }) => record_delay(mut limits, key, r, after_ms, now),
         .Err(.Rejected { .. }) => {
             if r.remaining is .Some(left) && left.trim() == "0" {
-                if header_seconds(r.reset_after) is .Some(secs) {
+                if (try header_seconds(r.reset_after)) is .Ok(.Some(secs)) {
                     if (try milliseconds(secs)) is .Ok(wait_ms) {
                         record_delay(mut limits, key, r, wait_ms, now)
                     }

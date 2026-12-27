@@ -1,12 +1,10 @@
 namespace sanguicord.live
 
-/// Atomically persist a JSON cache snapshot to `path` by writing a temporary sibling file and renaming.
+/// Atomically persist a JSON cache snapshot to `path` using a unique sibling temp file.
 pub fn save_cache_snapshot(cache: sanguicord.Cache, path: str)
     needs { std.sys.Fs } fails { std.sys.IoError } {
-    let tmp = "$path.tmp"
     let json = cache.export_snapshot()
-    std.sys.Fs.write(tmp, std.bytes.of_str(json))?
-    std.sys.Fs.rename(tmp, path)?
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(json))?
 }
 
 /// Load a JSON cache snapshot from `path` into `cache`, replacing previous cached entries.
@@ -42,15 +40,19 @@ pub fn encode_resp_command(args: Vec<str>) -> str {
     out
 }
 
-priv fn parse_redis_addr(host: str, port: u16) -> std.sys.SocketAddr fails { Error } {
-    if host == "localhost" { return std.sys.SocketAddr.localhost(port) }
+priv fn parse_redis_addr(host: str, port: u16) -> std.sys.SocketAddr
+    needs { std.sys.Dns } fails { Error } {
+    if host.lower() == "localhost" { return std.sys.SocketAddr.localhost(port) }
     if (try std.sys.Ipv4Addr.parse(host)) is .Ok(v4) {
         return std.sys.SocketAddr.V4 { ip: v4, port }
     }
     if (try std.sys.Ipv6Addr.parse(host)) is .Ok(v6) {
         return std.sys.SocketAddr.V6 { ip: v6, port }
     }
-    fail .InvalidConfig
+    let hosts = std.sys.Dns.resolve(host) ?? fail .Dns
+    let addrs = std.sys.SocketAddr.from_dns(hosts, port) ?? fail .InvalidConfig
+    if addrs.is_empty() { fail .Dns }
+    addrs[0]
 }
 
 priv fn wait_fd_ready(fd: std.os.Fd, interest: std.sys.Interest, deadline_ns: u64)
@@ -210,7 +212,7 @@ priv fn RedisCacheClient.deadline(client: RedisCacheClient) -> u64 needs { std.s
 
 /// Connect to a Redis server using `cfg`, authenticating and selecting the database when configured.
 pub fn RedisCacheClient.connect(cfg: RedisConfig) -> RedisCacheClient
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Dns } fails { Error } {
     let addr = parse_redis_addr(cfg.host, cfg.port)?
     let eff_timeout = if cfg.timeout_ms == 0 { 5_000u64 } else { cfg.timeout_ms }
     let sec = (eff_timeout / 1000).to_i64()
@@ -351,7 +353,9 @@ priv fn delta_upsert_json(delta: sanguicord.CacheDelta) -> Option<(str, str, str
 }
 
 /// Apply one `CacheDelta` to Redis hashes (`HSET`, `HDEL`, or `DEL`), preserving outage flags,
-/// cascading child deletions, and merging partial message edits.
+/// cascading child deletions, and merging partial message edits. Note: `.ClearAll` clears all 8
+/// hashes under `client.prefix`; assign a distinct per-shard prefix in multi-shard setups if one
+/// shard reconnecting must not wipe another shard's entries.
 pub fn RedisCacheClient.apply_delta(client: RedisCacheClient, delta: sanguicord.CacheDelta)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error } {
     if delta_upsert_json(delta) is .Some((bucket, field, json)) {
@@ -470,14 +474,65 @@ pub fn RedisCacheClient.close(move client: RedisCacheClient) needs { std.sys.Net
     std.sys.Net.close_quiet(move fd)
 }
 
-/// Concrete `CacheSync` layer streaming every Gateway `CacheDelta` to a Redis server over TCP.
-pub layer RedisCacheSync(cfg: RedisConfig): sanguicord.CacheSync
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { Error } {
-    let client: RedisCacheClient = RedisCacheClient.connect(cfg)?
-    defer RedisCacheClient.close(move client)
-    fn on_delta(delta: sanguicord.CacheDelta) {
-        client.apply_delta(delta) catch { e =>
-            std.sys.Stdio.eprintln("Sanguicord RedisCacheSync error: $e")
+priv linear struct ReconnectingRedis {
+    priv cfg: RedisConfig,
+    priv state: std.sync.Mutex<Option<RedisCacheClient>>,
+}
+
+priv fn ReconnectingRedis.new(cfg: RedisConfig) -> ReconnectingRedis
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Dns } fails { Error } {
+    let initial: RedisCacheClient = RedisCacheClient.connect(cfg)?
+    ReconnectingRedis {
+        cfg: cfg.clone(),
+        state: std.sync.Mutex.new(.Some(move initial)),
+    }
+}
+
+priv fn ReconnectingRedis.apply(conn: ReconnectingRedis, delta: sanguicord.CacheDelta)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Dns, std.sys.Stdio } {
+    conn.state.with { mut slot =>
+        let current = std.mem.replace(mut slot, .None)
+        let client = match move current {
+            .Some(c) => move c,
+            .None => {
+                match try RedisCacheClient.connect(conn.cfg) {
+                    .Ok(fresh) => move fresh,
+                    .Err(e) => {
+                        std.sys.Stdio.eprintln("Sanguicord RedisCacheSync reconnect error: $e")
+                        return
+                    },
+                }
+            },
         }
+        if (try client.apply_delta(delta)) is .Err(e) {
+            std.sys.Stdio.eprintln("Sanguicord RedisCacheSync error: $e")
+            client.close()
+            return
+        }
+        let prev = std.mem.replace(mut slot, .Some(move client))
+        match move prev {
+            .Some(old) => old.close(),
+            .None => (),
+        }
+    }
+}
+
+priv fn ReconnectingRedis.close(move conn: ReconnectingRedis) needs { std.sys.Net } {
+    let ReconnectingRedis { cfg: _, state } = move conn
+    match std.sync.Mutex.into_inner(move state) {
+        .Some(c) => RedisCacheClient.close(move c),
+        .None => (),
+    }
+}
+
+/// Concrete `CacheSync` layer streaming every Gateway `CacheDelta` to a Redis server over TCP,
+/// reconnecting automatically after transient disconnects. Use a distinct `cfg.prefix` per shard
+/// if `.ClearAll` on `READY` must not wipe other shards' keys.
+pub layer RedisCacheSync(cfg: RedisConfig): sanguicord.CacheSync
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Dns, std.sys.Stdio } fails { Error } {
+    let client: ReconnectingRedis = ReconnectingRedis.new(cfg)?
+    defer ReconnectingRedis.close(move client)
+    fn on_delta(delta: sanguicord.CacheDelta) {
+        client.apply(delta)
     }
 }

@@ -699,10 +699,14 @@ pub fn TrackQueue.next_frame(mut q: TrackQueue) -> Option<Vec<u8>> {
                 }
             },
             .Queue => {
-                let .Some(done) = q.tracks.pop_front() else { return .None }
-                q.tracks.push_back(move done)
-                q.frame_cursor = 0
-                if q.tracks.front() is .Some(t) && t.frames.is_empty() { return .None }
+                let remaining = q.tracks.len()
+                let found = for _ in 0..remaining {
+                    let .Some(done) = q.tracks.pop_front() else { return .None }
+                    q.tracks.push_back(move done)
+                    q.frame_cursor = 0
+                    if q.tracks.front() is .Some(t) && !t.frames.is_empty() { break true }
+                } else { false }
+                if !found { return .None }
             },
             .Off => {
                 let _ = q.tracks.pop_front()

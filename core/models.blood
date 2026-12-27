@@ -149,6 +149,7 @@ pub struct MessageCreate {
     pub member_roles: Vec<RoleId> = [],
 }
 
+/// Return whether `guild_id` is absent. Note: REST message fetches omit `guild_id` even inside guilds.
 pub fn MessageCreate.is_dm(m: MessageCreate) -> bool { m.guild_id is .None }
 pub fn MessageCreate.is_bot(m: MessageCreate) -> bool { m.author.bot || m.webhook_id is .Some(_) }
 /// Check whether this message is a Discord forwarded message (reference type 1).
@@ -337,7 +338,7 @@ pub struct Pins {
 /// An invite code targeting a Discord channel or guild.
 pub struct Invite {
     pub code: str,
-    pub channel_id: ChannelId,
+    pub channel_id: Option<ChannelId> = .None,
     pub guild_id: Option<GuildId>,
     pub inviter: Option<User>,
     pub uses: Option<u64> = .None,

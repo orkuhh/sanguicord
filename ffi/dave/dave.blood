@@ -125,7 +125,7 @@ priv fn fetch_key_package(handle: u64) -> Vec<u8> needs { LibDaveFfi } fails { L
         for _ in 0..cap { buf.push(0u8) }
         let n = LibDaveFfi.session_key_package(handle, mut buf)
         if n == -2 { continue }
-        if n < 0 { fail .MlsFailed }
+        if n <= 0 { fail .MlsFailed }
         let out: Vec<u8> = []
         for i in 0..n.to_u64() { out.push(buf[i]) }
         return out

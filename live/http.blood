@@ -54,7 +54,19 @@ priv fn authorize(auth: str, move request: http.ClientRequest) -> http.ClientReq
 
 priv fn send(request: http.ClientRequest) -> sanguicord.rest.Response
     needs { http.Client } fails { Error } {
-    let r = http.Client.execute(request) catch { e => fail request_error(e) }
+    let r = http.Client.execute(request) catch {
+        e => {
+            let mapped = request_error(e)
+            match move e {
+                .Request { url, .. } => std.text.zeroize(mut url),
+                .Response { url, body, .. } => {
+                    std.text.zeroize(mut url)
+                    body.zeroize()
+                },
+            }
+            fail mapped
+        },
+    }
     defer http.internal.zeroize_client_response(mut r)
     let body = std.text.from_utf8_slice(r.bytes()) ?? ""
     let binary: Vec<u8> = if body.is_empty() { r.bytes().to_vec() } else { [] }
@@ -157,6 +169,9 @@ priv fn build_http(origin: str, request: sanguicord.rest.Request) -> http.Client
     defer std.text.zeroize(mut path)
     let url = "$origin$path"
     defer std.text.zeroize(mut url)
+    let multipart: Option<sanguicord.rest.Multipart> = if request.has_files() {
+        .Some(request.multipart() catch { e => fail .Build(e) })
+    } else { .None }
     let unsigned = match request.method {
         .Get => http.ClientRequest.get(url),
         .Post => http.ClientRequest.post(url),
@@ -164,8 +179,7 @@ priv fn build_http(origin: str, request: sanguicord.rest.Request) -> http.Client
         .Put => http.ClientRequest.put(url),
         .Delete => http.ClientRequest.delete(url),
     }
-    if request.has_files() {
-        let form = request.multipart() catch { e => fail .Build(e) }
+    if multipart is .Some(form) {
         let body = unsigned.with_header("Content-Type", form.content_type) ?? fail .InvalidHeader
         unsigned = body.with_bytes_body(move form.bytes)
     } else if request.form_body() is .Some(form_data) {
@@ -188,9 +202,9 @@ priv fn perform(auth: str, origin: str, request: sanguicord.rest.Request) -> san
 
 priv fn send_once(auth: str, origin: str, request: sanguicord.rest.Request) -> sanguicord.rest.Response
     needs { http.Client } fails { Error } {
+    if request.requires_auth() && auth.is_empty() { fail .InvalidHeader }
     let unsigned = build_http(origin, request)?
     let req = if request.requires_auth() {
-        if auth.is_empty() { fail .InvalidHeader }
         authorize(auth, move unsigned)?
     } else { authorize("", move unsigned)? }
     defer http.internal.zeroize_client_request(mut req)

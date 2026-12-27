@@ -69,7 +69,9 @@ pub fn Request.requires_auth(r: Request) -> bool { r.credential is .None && r.fo
 pub fn Request.audit_reason(r: Request) -> Option<str> { r.audit.clone() }
 
 pub fn Request.with_reason(move r: Request, reason: str) -> Request fails { BuildError } {
-    if reason.trim().is_empty() || reason.len() > 512 || !r.requires_auth() { fail .InvalidPayload }
+    if reason.trim().is_empty() { fail .Empty }
+    if !r.requires_auth() { fail .InvalidPayload }
+    if reason.len() > 512 { fail .TooLong }
     let encoded = encode_segment(reason)
     if encoded.len() > 512 { fail .TooLong }
     r.audit = .Some(move encoded)
@@ -183,6 +185,7 @@ pub fn Request.query(move r: Request, key: str, value: str) -> Request fails { B
 
 pub fn Request.with_json<T: std.Json>(move r: Request, value: T) -> Request {
     r.body = std.json.encode(value)
+    r.form_urlencoded = .None
     r
 }
 
@@ -209,12 +212,24 @@ pub fn Request.with_form(move r: Request, fields: Vec<(str, str)>) -> Request fa
         encoded.push(encode_segment(value))
     }
     r.body = ""
+    r.files = []
+    r.form = .None
+    r.audit = .None
     r.form_urlencoded = .Some(move encoded)
     r
 }
 
 /// Return the encoded `application/x-www-form-urlencoded` payload when present (may contain OAuth2 secrets).
 pub fn Request.form_body(r: Request) -> Option<str> { r.form_urlencoded.clone() }
+
+/// Zeroize any secret-bearing credential, form-encoded body, or JSON body held by this request.
+pub fn Request.clear_secrets(mut r: Request) {
+    let old_cred = std.mem.replace(mut r.credential, .None)
+    if old_cred is .Some(tok) { std.text.zeroize(mut tok) }
+    let old_form = std.mem.replace(mut r.form_urlencoded, .None)
+    if old_form is .Some(form) { std.text.zeroize(mut form) }
+    std.text.zeroize(mut r.body)
+}
 
 pub fn Request.action(move r: Request) -> sanguicord.Action { .Request(move r) }
 

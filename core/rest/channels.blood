@@ -35,7 +35,7 @@ pub fn ChannelId.typing(channel: ChannelId) -> Action {
 
 pub fn ChannelId.invite(channel: ChannelId, max_age_seconds: u64, max_uses: u64)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
-    if max_age_seconds > 604800 || max_uses > 100 { fail .InvalidLimit }
+    if max_age_seconds > 5184000 || max_uses > 100 { fail .InvalidLimit }
     let obj = object()
     obj.put("max_age", max_age_seconds)
     obj.put("max_uses", max_uses)
@@ -58,6 +58,7 @@ pub fn ChannelId.thread(channel: ChannelId, name: str, kind: ThreadKind)
 pub fn ChannelId.forum_post(channel: ChannelId, name: str, move message: Message)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
     if !fits(name, 100) { fail .InvalidPayload }
+    if message.forward_ref is .Some(_) || message.tts { fail .InvalidPayload }
     let obj = object()
     obj.put("name", name)
     obj.node("message", message.json()?)
@@ -127,6 +128,7 @@ pub fn UserId.open_dm(user: UserId) -> sanguicord.rest.Request fails { sanguicor
 
 pub fn WebhookId.execute(webhook: WebhookId, token: str, move message: Message, wait: bool)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if message.forward_ref is .Some(_) || !message.stickers.is_empty() { fail .InvalidPayload }
     let req = sanguicord.rest.routes.execute_webhook(webhook, token)?.query("wait", "$wait")?
     if message.layout is .Some(_) || !message.rows.is_empty() {
         req = req.query("with_components", "true")?
@@ -147,6 +149,7 @@ pub struct WebhookExecute {
 /// Execute a webhook with optional display overrides or thread targeting.
 pub fn WebhookId.execute_with(webhook: WebhookId, token: str, move message: Message, opts: WebhookExecute)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if message.forward_ref is .Some(_) || !message.stickers.is_empty() { fail .InvalidPayload }
     let req = sanguicord.rest.routes.execute_webhook(webhook, token)?.query("wait", "${opts.wait}")?
     if opts.thread_id is .Some(tid) {
         req = req.query("thread_id", sanguicord.rest.path_id(tid.value)?)?
@@ -216,7 +219,7 @@ pub fn WebhookId.edit_message(webhook: WebhookId, token: str, id: MessageId, mov
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
     let body = message_json(message, .None, true, false)?
     let req = sanguicord.rest.routes.update_webhook_message(webhook, token, id)?
-    if message.layout is .Some(_) || !message.rows.is_empty() {
+    if message.layout is .Some(_) || !message.rows.is_empty() || message.reset_rows {
         req = req.query("with_components", "true")?
     }
     req.with_body(body)?.with_uploads(move message.files)
@@ -344,7 +347,11 @@ pub fn ChannelEdit.json(p: ChannelEdit) -> str fails { sanguicord.rest.BuildErro
         obj.put("rate_limit_per_user", sec)
         changed = true
     }
-    if p.position is .Some(pos) { obj.put("position", pos); changed = true }
+    if p.position is .Some(pos) {
+        if pos < 0 || pos > 2147483647 { fail .InvalidLimit }
+        obj.put("position", pos)
+        changed = true
+    }
     if p.clear_parent {
         obj.node("parent_id", "null")
         changed = true
@@ -447,9 +454,12 @@ pub fn ChannelId.thread_members(channel: ChannelId) -> sanguicord.rest.Request f
 pub fn ChannelId.archived_public_threads(channel: ChannelId, before: Option<str>, limit: Option<u64>)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
     let req = sanguicord.rest.routes.list_public_archived_threads(channel)?
-    if before is .Some(ts) { req = req.query("before", ts)? }
+    if before is .Some(ts) {
+        if !iso_timestamp(ts) { fail .InvalidPayload }
+        req = req.query("before", ts)?
+    }
     if limit is .Some(n) {
-        if n == 0 || n > 100 { fail .InvalidLimit }
+        if n < 2 || n > 100 { fail .InvalidLimit }
         req = req.query("limit", "$n")?
     }
     req
@@ -459,9 +469,12 @@ pub fn ChannelId.archived_public_threads(channel: ChannelId, before: Option<str>
 pub fn ChannelId.archived_private_threads(channel: ChannelId, before: Option<str>, limit: Option<u64>)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
     let req = sanguicord.rest.routes.list_private_archived_threads(channel)?
-    if before is .Some(ts) { req = req.query("before", ts)? }
+    if before is .Some(ts) {
+        if !iso_timestamp(ts) { fail .InvalidPayload }
+        req = req.query("before", ts)?
+    }
     if limit is .Some(n) {
-        if n == 0 || n > 100 { fail .InvalidLimit }
+        if n < 2 || n > 100 { fail .InvalidLimit }
         req = req.query("limit", "$n")?
     }
     req
@@ -503,7 +516,7 @@ pub fn ChannelId.set_voice_status(channel: ChannelId, status: Option<str>)
 /// Fetch users who voted for a specific poll answer ID on a message.
 pub fn ChannelId.poll_voters(channel: ChannelId, message: MessageId, answer_id: u64, limit: u64, after: Option<UserId>)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
-    if limit == 0 || limit > 100 { fail .InvalidLimit }
+    if answer_id == 0 || answer_id > 10 || limit == 0 || limit > 100 { fail .InvalidLimit }
     let req = sanguicord.rest.routes.get_answer_voters(channel, message, answer_id)?.query("limit", "$limit")?
     if after is .Some(uid) { return req.query("after", sanguicord.rest.path_id(uid.value)?)? }
     req

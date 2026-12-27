@@ -158,6 +158,75 @@ pub fn AuthorizeUrl.pkce(move b: AuthorizeUrl, challenge: str) -> AuthorizeUrl {
     b
 }
 
+priv fn utf16_units(value: str) -> u64 {
+    let n: u64 = 0
+    for ch in value.chars() { n += if ch > 0xffff { 2 } else { 1 } }
+    n
+}
+
+priv fn valid_meta_key(key: str) -> bool {
+    if key.is_empty() || key.len() > 50 { return false }
+    for i in 0..key.len() {
+        let b = key.byte(i)
+        if !(b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '_') { return false }
+    }
+    true
+}
+
+priv fn valid_pkce_challenge(ch: str) -> bool {
+    if ch.len() != 43 { return false }
+    for i in 0..ch.len() {
+        let b = ch.byte(i)
+        if !(b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z' || b >= '0' && b <= '9' ||
+            b == '-' || b == '_') { return false }
+    }
+    true
+}
+
+priv fn is_loopback_prefix(rest: str, host: str) -> bool {
+    if !rest.starts_with(host) { return false }
+    if rest.len() == host.len() { return true }
+    let next = rest.byte(host.len())
+    next == '/' || next == ':' || next == '?'
+}
+
+priv fn valid_redirect_uri(uri: str) -> bool {
+    if uri.is_empty() || uri.len() > 2048 || uri.contains("#") { return false }
+    for i in 0..uri.len() {
+        let b = uri.byte(i)
+        if b <= 32 || b >= 127 { return false }
+    }
+    if uri.starts_with("https://") {
+        if uri.len() <= 8 { return false }
+        let b = uri.byte(8)
+        return b != '/' && b != '?' && b != ':' && b != '@'
+    }
+    if uri.starts_with("http://") {
+        let rest = uri[7..uri.len()]
+        return is_loopback_prefix(rest, "localhost") ||
+            is_loopback_prefix(rest, "127.0.0.1") ||
+            is_loopback_prefix(rest, "[::1]")
+    }
+    // Allow RFC 8252 native custom schemes (e.g. `myapp://callback`, `discord-123:/cb`).
+    let colon: u64 = uri.len()
+    for i in 0..uri.len() {
+        if uri.byte(i) == ':' { colon = i; break }
+    }
+    if colon == 0 || colon + 1 >= uri.len() { return false }
+    let scheme = uri[0..colon]
+    let first = scheme.byte(0)
+    if !(first >= 'A' && first <= 'Z' || first >= 'a' && first <= 'z') { return false }
+    for i in 1..scheme.len() {
+        let b = scheme.byte(i)
+        if !(b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z' || b >= '0' && b <= '9' ||
+            b == '+' || b == '-' || b == '.') { return false }
+    }
+    let lower = scheme.lower()
+    if lower == "http" || lower == "https" || lower == "javascript" || lower == "data" ||
+        lower == "file" || lower == "blob" { return false }
+    true
+}
+
 /// Validate parameters and build the complete `https://discord.com/oauth2/authorize?...` URL.
 pub fn AuthorizeUrl.build(b: AuthorizeUrl) -> str fails { sanguicord.rest.BuildError } {
     let cid = sanguicord.rest.path_id(b.client_id.value)?
@@ -169,9 +238,7 @@ pub fn AuthorizeUrl.build(b: AuthorizeUrl) -> str fails { sanguicord.rest.BuildE
         out.push("&response_type=${sanguicord.rest.encode_segment(rt)}")
     }
     if b.redirect_uri is .Some(uri) {
-        if !(uri.starts_with("https://") || uri.starts_with("http://localhost") || uri.starts_with("http://127.0.0.1")) {
-            fail .InvalidUrl
-        }
+        if !valid_redirect_uri(uri) { fail .InvalidUrl }
         out.push("&redirect_uri=${sanguicord.rest.encode_segment(uri)}")
     }
     if b.state is .Some(st) {
@@ -193,7 +260,7 @@ pub fn AuthorizeUrl.build(b: AuthorizeUrl) -> str fails { sanguicord.rest.BuildE
         out.push("&integration_type=$code")
     }
     if b.code_challenge is .Some(ch) {
-        if ch.len() < 43 || ch.len() > 128 { fail .InvalidPayload }
+        if b.response_type != .Some("code") || !valid_pkce_challenge(ch) { fail .InvalidPayload }
         out.push("&code_challenge=${sanguicord.rest.encode_segment(ch)}&code_challenge_method=S256")
     }
     out
@@ -317,7 +384,7 @@ pub struct AuthorizationInfo {
 /// Linked third-party account returned by `GET /api/v10/users/@me/connections`.
 pub struct UserConnection {
     pub id: str,
-    pub name: str,
+    pub name: Option<str> = .None,
     pub kind: str,
     pub verified: bool,
     pub visibility: u64,
@@ -344,10 +411,13 @@ pub fn update_role_connection_request(app: sanguicord.ApplicationId, conn: RoleC
         obj.put("platform_username", uname)
     }
     if !conn.metadata.is_empty() {
+        if conn.metadata.len() > 5 { fail .TooLong }
+        let seen = Set.new<str>()
         let meta = sanguicord.internal.Object.new()
         for pair in conn.metadata {
             let (k, v) = pair
-            if k.is_empty() || k.len() > 50 || v.len() > 100 { fail .InvalidPayload }
+            if !valid_meta_key(k) || utf16_units(v) > 100 { fail .InvalidPayload }
+            if !seen.insert(k.clone()) { fail .Duplicate }
             meta.put(k, v)
         }
         obj.node("metadata", meta.finish())
@@ -371,7 +441,7 @@ pub fn add_guild_member_request(guild: sanguicord.GuildId, user: sanguicord.User
     let obj = sanguicord.internal.Object.new()
     obj.put("access_token", join.access_token)
     if join.nick is .Some(nick) {
-        if nick.trim().is_empty() || nick.len() > 32 { fail .InvalidPayload }
+        if nick.trim().is_empty() || utf16_units(nick) > 32 { fail .InvalidPayload }
         obj.put("nick", nick)
     }
     if !join.roles.is_empty() {
@@ -387,6 +457,7 @@ pub fn add_guild_member_request(guild: sanguicord.GuildId, user: sanguicord.User
 /// Decode an OAuth2 token response from a REST response body.
 pub fn decode_token_response(response: sanguicord.rest.Response) -> TokenResponse
     fails { sanguicord.rest.DecodeError } {
+    if !response.binary.is_empty() { fail .InvalidResponse }
     if response.body.is_empty() { fail .Empty }
     let d = std.json.Cursor.new(response.body)
     let access_token = d.field("access_token") ?? fail .InvalidResponse
@@ -406,6 +477,7 @@ pub fn decode_token_response(response: sanguicord.rest.Response) -> TokenRespons
 /// Decode `GET /api/v10/oauth2/@me` authorization info from a REST response.
 pub fn decode_authorization(response: sanguicord.rest.Response) -> AuthorizationInfo
     fails { sanguicord.rest.DecodeError } {
+    if !response.binary.is_empty() { fail .InvalidResponse }
     if response.body.is_empty() { fail .Empty }
     let d = std.json.Cursor.new(response.body)
     let app_cur = d.field("application") ?? fail .InvalidResponse
@@ -424,6 +496,7 @@ pub fn decode_authorization(response: sanguicord.rest.Response) -> Authorization
 /// Decode `GET /api/v10/users/@me/connections` from a REST response.
 pub fn decode_connections(response: sanguicord.rest.Response) -> Vec<UserConnection>
     fails { sanguicord.rest.DecodeError } {
+    if !response.binary.is_empty() { fail .InvalidResponse }
     if response.body.is_empty() { fail .Empty }
     let items = std.json.Cursor.new(response.body)
     let out: Vec<UserConnection> = []
@@ -431,13 +504,13 @@ pub fn decode_connections(response: sanguicord.rest.Response) -> Vec<UserConnect
         let next = items.next_elem() ?? fail .InvalidResponse
         let .Some(item) = next else { break }
         let id = item.field("id") ?? fail .InvalidResponse
-        let name = item.field("name") ?? fail .InvalidResponse
+        let name = item.opt_str("name") ?? fail .InvalidResponse
         let kind = item.field("type") ?? fail .InvalidResponse
         let verified = item.bool_or("verified", false) ?? fail .InvalidResponse
         let visibility = item.u64_or("visibility", 0) ?? fail .InvalidResponse
         out.push(UserConnection {
             id: id.as_str() ?? fail .InvalidResponse,
-            name: name.as_str() ?? fail .InvalidResponse,
+            name: move name,
             kind: kind.as_str() ?? fail .InvalidResponse,
             verified,
             visibility,

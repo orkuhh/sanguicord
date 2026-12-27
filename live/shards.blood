@@ -83,11 +83,12 @@ priv fn run_queued_shard(
     let shard = sanguicord.Shard { index: item.assignment.index, count: item.assignment.count }
     let local = build(shard)
     local.gateway.shard = .Some(shard)
+    let shard_url = "$url${gateway_query(local.gateway.compression)}"
     try {
         if item.assignment.wave > 0 && wave_delay_ms > 0 {
             pause(item.assignment.wave * wave_delay_ms)?
         }
-        run_session(local, token, url, config, origin, item.budget)?
+        run_session(local, token, shard_url, config, origin, item.budget)?
     }
 }
 
@@ -166,11 +167,8 @@ pub fn login_sharded(build: |sanguicord.Shard| -> sanguicord.Client from {}, mov
             fail .InvalidDiscovery
         }
         let assignments = plan_shards(plan, parsed.shards, parsed.session_start_limit.max_concurrency)?
-        let sample = build(sanguicord.Shard { index: assignments[0].index, count: assignments[0].count })
-        let query = gateway_query(sample.gateway.compression)
-        let url = "wss://gateway.discord.gg/$query"
         run_sharded_sessions(
-            build, token, url, .{}, API_ORIGIN, assignments,
+            build, token, "wss://gateway.discord.gg/", .{}, API_ORIGIN, assignments,
             parsed.session_start_limit.remaining, 5_200,
         )?
     }

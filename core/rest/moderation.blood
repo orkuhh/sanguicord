@@ -110,7 +110,8 @@ priv fn auto_mod_action_json(action: AutoModAction) -> str fails { sanguicord.re
         .BlockMessage { custom_message } => {
             obj.put("type", 1u64)
             if custom_message is .Some(msg) {
-                if !fits(msg, 150) { fail .TooLong }
+                if msg.trim().is_empty() { fail .InvalidPayload }
+                if units(msg) > 150 { fail .TooLong }
                 let meta = object()
                 meta.put("custom_message", msg)
                 obj.node("metadata", meta.finish())
@@ -334,6 +335,7 @@ pub fn GuildId.scheduled_events(guild: GuildId, with_user_count: bool)
 /// Create a new scheduled event in this guild.
 pub fn GuildId.create_scheduled_event(guild: GuildId, event: ScheduledEventBuilder)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if event.status is .Some(_) { fail .InvalidPayload }
     sanguicord.rest.routes.create_guild_scheduled_event(guild)?.with_body(event.json()?)?
 }
 

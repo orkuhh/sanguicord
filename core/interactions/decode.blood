@@ -1,15 +1,18 @@
 namespace sanguicord
 
-priv fn read_options(mut i: Interaction, data: std.json.Cursor, depth: u64, is_autocomplete: bool)
+priv fn read_options(mut i: Interaction, data: std.json.Cursor, depth: u64, parent_kind: u64, is_autocomplete: bool)
     fails { sanguicord.gateway.Error, std.json.Bad } {
-    let .Some(options) = data.opt_field("options")? else { return }
     if depth > 2 { fail .InvalidPayload }
+    let .Some(options) = data.opt_field("options")? else { return }
     while options.next_elem()? is .Some(arg) {
         let kind = arg.field("type")?.as_u64()?
         let name = arg.field("name")?.as_str()?
         if kind == 1 || kind == 2 {
+            if parent_kind == 1 || depth >= 2 || kind == 2 && (parent_kind != 0 || depth >= 1) {
+                fail .InvalidPayload
+            }
             i.subcommands.push(move name)
-            read_options(mut i, arg, depth + 1, is_autocomplete)?
+            read_options(mut i, arg, depth + 1, kind, is_autocomplete)?
             continue
         }
         let v = arg.field("value")?
@@ -113,7 +116,11 @@ pub fn Interaction.decode(d: std.json.Cursor) -> Interaction
     let message_id: Option<MessageId> = .None
     if d.opt_field("message")? is .Some(msg) {
         message_id = sanguicord.gateway.optional_message(msg, "id")?
-        source_message = try sanguicord.gateway.message(msg)
+        let m_opt: Option<MessageCreate> = try sanguicord.gateway.message(msg)
+        if m_opt is .Some(m) {
+            if m.guild_id is .None { m.guild_id = guild_id }
+            source_message = .Some(move m)
+        }
     }
     let source_channel: Option<Channel> = .None
     if d.opt_field("channel")? is .Some(ch) {
@@ -154,7 +161,7 @@ pub fn Interaction.decode(d: std.json.Cursor) -> Interaction
         arguments: [],
         values: if data.opt_field("values")? is .Some(items) { items.decode<Vec<str>>()? } else { [] },
     }
-    if is_command { read_options(mut interaction, data, 0, kind is .Autocomplete)? }
+    if is_command { read_options(mut interaction, data, 0, 0, kind is .Autocomplete)? }
     if kind is .Modal { read_modal(mut interaction, data)? }
     interaction
 }

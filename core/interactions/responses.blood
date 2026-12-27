@@ -22,6 +22,7 @@ priv fn callback(i: Interaction, kind: u64, data: str) -> sanguicord.rest.Reques
 
 priv fn reply_callback(i: Interaction, kind: u64, move m: Message, visibility: Visibility)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if m.forward_ref is .Some(_) || !m.stickers.is_empty() { fail .InvalidPayload }
     let data = message_json(m, .None, kind == 7, visibility is .Ephemeral)?
     let req = callback(i, kind, data)?
     req.with_uploads(move m.files)
@@ -60,8 +61,12 @@ pub fn Interaction.show_modal(i: Interaction, modal: Modal) -> Action {
 pub fn Interaction.suggest(i: Interaction, choices: Vec<Choice>) -> Action {
     if choices.len() > 25 { return .Invalid(.InvalidLimit) }
     let items: Vec<str> = []
+    let expected: u64 = 0
     for choice in choices {
-        let item = choice_json(choice, 0) catch { e => return .Invalid(e) }
+        let kind: u64 = match choice.value { .Text(_) => 3, .Integer(_) => 4, .Number(_) => 10 }
+        if expected == 0 { expected = kind }
+        else if kind != expected { return .Invalid(.InvalidCommand) }
+        let item = choice_json(choice, expected) catch { e => return .Invalid(e) }
         items.push(move item)
     }
     let obj = object()
@@ -74,6 +79,7 @@ priv fn interaction_webhook(i: Interaction) -> str { "/webhooks/${i.application_
 priv fn send_webhook(i: Interaction, move m: Message, visibility: Visibility, target: str)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
     if i.kind is .Autocomplete | .Other { fail .InvalidInteraction }
+    if m.forward_ref is .Some(_) || !m.stickers.is_empty() { fail .InvalidPayload }
     let url = interaction_webhook(i)
     let editing = !target.is_empty()
     let body = message_json(m, .None, editing, visibility is .Ephemeral)?
@@ -98,16 +104,19 @@ pub fn Interaction.edit_follow_up(i: Interaction, id: MessageId, move m: Message
 }
 
 pub fn Interaction.original(i: Interaction) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if i.kind is .Autocomplete | .Other { fail .InvalidInteraction }
     let path = "${interaction_webhook(i)}/messages/@original"
     sanguicord.rest.Request.get(path).authenticated_by(i.token)?
 }
 
 pub fn Interaction.delete_original(i: Interaction) -> Action {
+    if i.kind is .Autocomplete | .Other { return .Invalid(.InvalidInteraction) }
     let path = "${interaction_webhook(i)}/messages/@original"
     Action.from_request(try sanguicord.rest.Request.delete(path).authenticated_by(i.token))
 }
 
 pub fn Interaction.delete_follow_up(i: Interaction, id: MessageId) -> Action {
+    if i.kind is .Autocomplete | .Other { return .Invalid(.InvalidInteraction) }
     if id.value == 0 { return .Invalid(.InvalidId) }
     let path = "${interaction_webhook(i)}/messages/${id.value}"
     Action.from_request(try sanguicord.rest.Request.delete(path).authenticated_by(i.token))

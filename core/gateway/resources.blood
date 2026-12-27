@@ -209,9 +209,11 @@ pub fn channel(data: std.json.Cursor, guild: Option<sanguicord.GuildId>) -> sang
         let items = tags
         while items.next_elem()? is .Some(tag) { applied_tags.push(snowflake(tag.as_str()?)?) }
     }
+    let inner_guild = optional_guild(data, "guild_id")?
+    if guild is .Some(g) && inner_guild is .Some(other) && other != g { fail .InvalidPayload }
     sanguicord.Channel {
         id: sanguicord.ChannelId { value: id_at(data, "id")? },
-        guild_id: if guild is .Some(_) { guild } else { optional_guild(data, "guild_id")? },
+        guild_id: if guild is .Some(_) { guild } else { inner_guild },
         name: data.opt_str("name")?,
         kind: data.u64_or("type", 0)?,
         parent_id: optional_channel(data, "parent_id")?,

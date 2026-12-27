@@ -90,7 +90,13 @@ impl http.Handler for InteractionsHandler {
             return false
         }
         if !(head.method is .Post) {
-            write_status_reply(mut tx, 405, "method not allowed", date, true)
+            let resp = http.Response {
+                status: 405,
+                content_type: "text/plain; charset=utf-8",
+                headers: "Allow: POST\r\n",
+                body: .Text("method not allowed"),
+            }
+            http.write_response(mut tx, move resp, date, true, .Full)
             return false
         }
         true

@@ -33,8 +33,13 @@ pub fn decode_uleb128(data: [u8], pos: u64) -> (u64, u64) fails { VoiceError } {
         if idx >= data.len() || shift >= 64 { fail .InvalidPacket }
         let b = data[idx]
         idx += 1
-        result |= (b & 0x7Fu8).to_u64() << shift
-        if (b & 0x80u8) == 0 { return (result, idx) }
+        let chunk = (b & 0x7Fu8).to_u64()
+        if shift == 63 && chunk > 1u64 { fail .InvalidPacket }
+        result |= chunk << shift
+        if (b & 0x80u8) == 0 {
+            if idx > pos + 1 && b == 0u8 { fail .InvalidPacket }
+            return (result, idx)
+        }
         shift += 7
     }
 }
@@ -56,7 +61,7 @@ pub fn is_opus_silence(frame: [u8]) -> bool {
 
 /// Return true when `frame` carries a valid DAVE supplemental footer terminated by `[0xFA, 0xFA]`.
 pub fn is_dave_frame(frame: [u8]) -> bool {
-    if frame.len() < 13 { return false }
+    if frame.len() < 12 { return false }
     let n = frame.len()
     if frame[n - 2] != DAVE_MAGIC_BYTE || frame[n - 1] != DAVE_MAGIC_BYTE { return false }
     let supp = frame[n - 3].to_u64()
@@ -135,15 +140,16 @@ pub fn dave_decrypt_frame(key: [u8; 16], frame: [u8]) -> (Vec<u8>, u32) fails { 
     if footer_end < footer_start + 9 { fail .InvalidPacket }
     let tag8: [u8; 8] = [0u8; 8]
     for i in 0..8 { tag8[i] = frame[footer_start + i] }
-    let (nonce_u64, cursor) = decode_uleb128(frame, footer_start + 8)?
+    let footer_slice = frame[0..footer_end]
+    let (nonce_u64, cursor) = decode_uleb128(footer_slice, footer_start + 8)?
     if nonce_u64 > 0xFFFF_FFFF { fail .InvalidPacket }
     let truncated_nonce = nonce_u64.to_u32()
     let ranges: Vec<UnencryptedRange> = []
     let pos = cursor
     while pos < footer_end {
-        let (off, p1) = decode_uleb128(frame, pos)?
+        let (off, p1) = decode_uleb128(footer_slice, pos)?
         if p1 >= footer_end { fail .InvalidPacket }
-        let (rlen, p2) = decode_uleb128(frame, p1)?
+        let (rlen, p2) = decode_uleb128(footer_slice, p1)?
         ranges.push(UnencryptedRange { offset: off, len: rlen })
         pos = p2
     }
@@ -421,7 +427,9 @@ pub fn DaveSession.decrypt_opus(mut session: DaveSession, user_id: sanguicord.Us
     let total = frame.len()
     let supp_size = frame[total - 3].to_u64()
     let footer_start = total - supp_size
-    let (nonce_u64, _) = decode_uleb128(frame, footer_start + 8)?
+    let footer_end = total - 3
+    if footer_end < footer_start + 9 { fail .InvalidPacket }
+    let (nonce_u64, _) = decode_uleb128(frame[0..footer_end], footer_start + 8)?
     if nonce_u64 > 0xFFFF_FFFF { fail .InvalidPacket }
     let nonce = nonce_u64.to_u32()
     if session.peers[pos].highest_nonce is .Some(prev) && nonce <= prev {

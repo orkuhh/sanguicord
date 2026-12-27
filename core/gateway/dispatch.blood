@@ -95,11 +95,11 @@ priv fn voice(d: std.json.Cursor) -> sanguicord.VoiceState fails { Error, std.js
 
 /// Decode an invite payload from Gateway dispatch or REST response.
 pub fn invite(d: std.json.Cursor) -> sanguicord.Invite fails { Error, std.json.Bad } {
-    let channel_id = if d.opt_str("channel_id")? is .Some(cid) {
-        sanguicord.ChannelId { value: snowflake(cid)? }
+    let channel_id: Option<sanguicord.ChannelId> = if d.opt_str("channel_id")? is .Some(cid) {
+        .Some(sanguicord.ChannelId { value: snowflake(cid)? })
     } else if d.opt_field("channel")? is .Some(ch) {
-        sanguicord.ChannelId { value: id_at(ch, "id")? }
-    } else { fail .InvalidPayload }
+        .Some(sanguicord.ChannelId { value: id_at(ch, "id")? })
+    } else { .None }
     let guild_id: Option<sanguicord.GuildId> = if optional_guild(d, "guild_id")? is .Some(gid) {
         .Some(gid)
     } else if d.opt_field("guild")? is .Some(g) {
