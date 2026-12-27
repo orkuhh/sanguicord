@@ -1,7 +1,7 @@
 namespace sanguicord.live
 
 priv const API_ORIGIN: str = "https://discord.com"
-priv const USER_AGENT: str = "DiscordBot (https://blood-lang.org/, 0.1.0) Sanguicord/0.1.0"
+priv const USER_AGENT: str = "DiscordBot (https://sanguicord.cc/, 0.2.0) Sanguicord/0.2.0"
 
 /// Errors intentionally carry no URLs, credentials, response bodies, or
 /// WebSocket close reasons. HTTP status and Discord error codes are safe.
