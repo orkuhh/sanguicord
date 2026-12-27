@@ -174,3 +174,66 @@ test "interaction collectors filter by message, user, kind, and prefix" {
     assert ctx.collector_count() == 0
     assert ctx.cancel_collector(cid) is .Ignore
 }
+
+priv fn on_self_cancel_final(mut ctx: Context, id: CollectorId, _msg: MessageCreate) -> Action {
+    ctx.cancel_collector(id)
+}
+
+test "snapshot validation, ThreadListSync deltas, self-cancel final match, and cooldown sweeping" {
+    let limits = CacheConfig { guilds: 10, channels: 10, users: 10, members: 10, messages: 10 }
+    let cache = Cache.new(limits)
+    let g1 = GuildId { value: 100 }
+    let parent = ChannelId { value: 200 }
+    let old_thread = ChannelId { value: 201 }
+    let new_thread = ChannelId { value: 202 }
+    let u1 = sample_user(10, "AdaNew", false)
+    let u1_stale = sample_user(10, "AdaOld", false)
+    cache.update(.GuildCreate(Guild { id: g1, name: "G" }))
+    cache.update(.UserUpdate(u1.clone()))
+    cache.update(.ThreadCreate(Channel { id: old_thread, guild_id: .Some(g1), parent_id: .Some(parent), kind: 11 }))
+    // Reject arbitrary/partial JSON snapshots without wiping existing cache
+    assert (try cache.import_snapshot("{}")) is .Err(.InvalidResponse)
+    assert (try cache.import_snapshot(r#"{"error":"oops"}"#)) is .Err(.InvalidResponse)
+    assert (try cache.import_snapshot(r#"{"version":1}"#)) is .Err(.InvalidResponse)
+    assert cache.guild_count() == 1
+    // ThreadListSync delta prunes stale threads identically to Cache.update
+    let sync_ev = Event.ThreadListSync(ThreadSync {
+        guild_id: g1, channel_ids: .Some([parent]),
+        threads: [Channel { id: new_thread, guild_id: .Some(g1), parent_id: .Some(parent), kind: 11 }],
+        members: [],
+    })
+    let replica = Cache.new(limits)
+    replica.update(.ThreadCreate(Channel { id: old_thread, guild_id: .Some(g1), parent_id: .Some(parent), kind: 11 }))
+    for d in cache_deltas(sync_ev) { replica.apply_delta(d) }
+    assert replica.channel(old_thread) is .None && replica.channel(new_thread) is .Some(_)
+    // import_snapshot must not overwrite fresher cache.users with stale embedded member.user
+    let c2 = Cache.new(limits)
+    c2.update(.GuildCreate(Guild {
+        id: g1, name: "G2",
+        members: [Member { guild_id: g1, user: u1_stale }],
+    }))
+    c2.update(.UserUpdate(u1))
+    let exported = c2.export_snapshot()
+    let restored = Cache.new(limits)
+    restored.import_snapshot(exported)?
+    let .Some(ru) = restored.user(UserId { value: 10 }) else { fail sanguicord.rest.DecodeError.Empty }
+    assert ru.username == "AdaNew"
+    // Single-shot collector cancelling itself on final match fires .Cancelled (not .LimitReached)
+    let client = Client.new(Intents {})
+    let ctx = client.context()
+    let _ = ctx.collect_message_until(
+        MessageFilter { channel_id: .Some(ChannelId { value: 7 }) },
+        CollectorConfig { max_matches: 1, consume_event: true },
+        on_self_cancel_final,
+        on_wizard_end,
+    )
+    let cancel_act = client.dispatch_in(mut ctx, .MessageCreate(sample_message(99, 7, 1, 42, "last", false)))
+    assert cancel_act is .Log("end:cancelled")
+    assert ctx.collector_count() == 0
+    // Expired cooldowns are swept cleanly without polluting ctx.state
+    let target = CooldownTarget { scope: .User, user_id: UserId { value: 1 } }
+    assert ctx.check_cooldown("ping", target, 1000, 10) == .Ready
+    assert ctx.check_cooldown("ping", target, 1000, 500) == .Limited { retry_after_ms: 510 }
+    ctx.sweep_cooldowns(1010)
+    assert ctx.check_cooldown("ping", target, 1000, 1010) == .Ready
+}

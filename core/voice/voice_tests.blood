@@ -32,9 +32,10 @@ test "Voice Gateway v8 JSON and binary state machine handles Ready, SessionDescr
     let id_json = creds.identify_json(1)
     assert id_json.contains("\"op\":0") && id_json.contains("\"max_dave_protocol_version\":1")
     let session = VoiceSession.new()
-    let .Hello { heartbeat_interval_ms } = session.receive_text(r#"{"op":8,"d":{"heartbeat_interval":13750}}"#)?
+    let .Hello { heartbeat_interval_ms } = session.receive_text(r#"{"op":8,"d":{"heartbeat_interval":13750.0}}"#)?
         else { fail VoiceError.InvalidPayload }
     assert heartbeat_interval_ms == 13750
+    assert (try session.receive_text(r#"{"op":8,"d":{"heartbeat_interval":9999999999}}"#)) is .Err(.InvalidPayload)
     let .Ready(info) = session.receive_text(
         r#"{"op":2,"d":{"ssrc":12345,"ip":"198.51.100.7","port":50002,"modes":["xsalsa20_poly1305","aead_xchacha20_poly1305_rtpsize","aead_aes256_gcm_rtpsize"]}}"#
     )? else { fail VoiceError.InvalidPayload }
@@ -47,6 +48,14 @@ test "Voice Gateway v8 JSON and binary state machine handles Ready, SessionDescr
     )? else { fail VoiceError.InvalidPayload }
     assert desc.dave_protocol_version == 1 && desc.secret_key[0] == 1 && desc.secret_key[31] == 32
     assert session.is_ready() && session.dave_version() == 1
+    // Op 24 does not change active dave_protocol_version; Op 21 + Op 22 transition it
+    let _ = session.receive_text(r#"{"op":24,"d":{"protocol_version":2,"epoch":2}}"#)?
+    assert session.dave_version() == 1
+    assert (try session.receive_text(r#"{"op":24,"d":{"protocol_version":70000,"epoch":2}}"#)) is .Err(.InvalidPayload)
+    let _ = session.receive_text(r#"{"op":21,"d":{"protocol_version":0,"transition_id":3}}"#)?
+    assert session.dave_version() == 1
+    let _ = session.receive_text(r#"{"op":22,"d":{"transition_id":3}}"#)?
+    assert session.dave_version() == 0
     // Voice v8 binary frame [seq=5 BE][op=29 AnnounceCommitTransition][tid=7 BE][commit=0xAA,0xBB]
     let bin: Vec<u8> = [0x00, 0x05, 29, 0x00, 0x07, 0xAA, 0xBB]
     let .DaveAnnounceCommitTransition { seq, transition_id, commit } = session.receive_binary(bin.view_of())?
@@ -131,22 +140,52 @@ test "DAVE E2EE frame cipher supports truncated 8-byte tags, unencrypted ranges,
     assert dave_encrypt_frame(key, 99, sil.view_of(), empty_ranges)? == sil
     let (dec_sil, _) = dave_decrypt_frame(key, sil.view_of())?
     assert dec_sil == sil
-    // DaveSession ratchet + replay rejection
-    let secret: [u8; 32] = [0xABu8; 32]
+    // DaveSession RFC 9420 HashRatchet (16-byte secret) + sliding replay window
+    let secret: [u8; 16] = [0xABu8; 16]
     let alice = DaveSession.new(1, 1, secret)
-    let bob = DaveSession.new(1, 1, [0xCDu8; 32])
+    let bob = DaveSession.new(1, 1, [0xCDu8; 16])
     let alice_id = sanguicord.UserId { value: 1001 }
     bob.set_peer_secret(alice_id, secret)
     let f0 = alice.encrypt_opus(frame.view_of())?
     let f1 = alice.encrypt_opus(frame.view_of())?
+    let f2 = alice.encrypt_opus(frame.view_of())?
     let p0 = bob.decrypt_opus(alice_id, f0.view_of())?
     assert std.crypto.ct_eq(p0.view_of(), frame.view_of())
     // Replaying f0 must be rejected with ReplayDetected
     let .Err(rep) = try bob.decrypt_opus(alice_id, f0.view_of()) else { fail VoiceError.InvalidPacket }
     assert rep == .ReplayDetected
-    // Newer frame f1 succeeds
+    // Out-of-order delivery (f2 before f1) succeeds via sliding replay window, then replaying f1 fails
+    let p2 = bob.decrypt_opus(alice_id, f2.view_of())?
+    assert std.crypto.ct_eq(p2.view_of(), frame.view_of())
     let p1 = bob.decrypt_opus(alice_id, f1.view_of())?
     assert std.crypto.ct_eq(p1.view_of(), frame.view_of())
+    let .Err(rep1) = try bob.decrypt_opus(alice_id, f1.view_of()) else { fail VoiceError.InvalidPacket }
+    assert rep1 == .ReplayDetected
     alice.clear()
     bob.clear()
+}
+
+test "open_rtp_packet strips RFC 3550 RTP padding bit and rejects invalid pad_len" {
+    let key: [u8; 32] = [0x33u8; 32]
+    let header: [u8; 12] = [0xA0u8, 120, 0, 1, 0, 0, 0, 96, 0, 0, 0, 7]
+    let nonce12: [u8; 12] = [0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
+    let plain_padded: Vec<u8> = [0x11u8, 0x22, 0x33, 0x00, 0x00, 0x03]
+    let sealed = std.bytes.Bytes.new()
+    std.crypto.aes_gcm_seal(key, nonce12, header, plain_padded.view_of(), mut sealed)
+        ?? fail VoiceError.AuthenticationFailed
+    let pkt: Vec<u8> = []
+    for b in header { pkt.push(b) }
+    for b in sealed.view_of() { pkt.push(b) }
+    pkt.push(0u8); pkt.push(0u8); pkt.push(0u8); pkt.push(1u8)
+    let dec = open_rtp_packet(.AeadAes256GcmRtpSize, key, pkt.view_of())?
+    assert dec.header.has_padding && dec.payload == [0x11u8, 0x22, 0x33]
+    // Invalid pad_len == 0 must fail InvalidPacket
+    let bad_sealed = std.bytes.Bytes.new()
+    std.crypto.aes_gcm_seal(key, nonce12, header, [0x11u8, 0x00u8], mut bad_sealed)
+        ?? fail VoiceError.AuthenticationFailed
+    let bad_pkt: Vec<u8> = []
+    for b in header { bad_pkt.push(b) }
+    for b in bad_sealed.view_of() { bad_pkt.push(b) }
+    bad_pkt.push(0u8); bad_pkt.push(0u8); bad_pkt.push(0u8); bad_pkt.push(1u8)
+    assert (try open_rtp_packet(.AeadAes256GcmRtpSize, key, bad_pkt.view_of())) is .Err(.InvalidPacket)
 }

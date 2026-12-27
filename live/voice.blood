@@ -21,7 +21,10 @@ pub linear struct VoiceConnection {
     priv receiver: sanguicord.voice.RtpReceiver,
     priv dave_active: bool,
     priv dave: sanguicord.voice.DaveSession,
+    priv pending_steps: std.VecDeque<sanguicord.voice.VoiceStep>,
+    priv ssrc_users: Map<u32, sanguicord.UserId>,
     priv last_heartbeat_ms: u64,
+    priv awaiting_ack: bool = false,
     priv ssrc_val: u32,
     priv enc_mode: sanguicord.voice.VoiceEncryptionMode,
 }
@@ -115,7 +118,8 @@ priv fn read_voice_step(mut ws: http.WsConn, mut session: sanguicord.voice.Voice
 }
 
 priv fn wait_voice_ready(mut ws: http.WsConn, mut session: sanguicord.voice.VoiceSession,
-    creds: sanguicord.voice.VoiceCredentials, max_dave: u64, deadline: u64)
+    creds: sanguicord.voice.VoiceCredentials, max_dave: u64, deadline: u64,
+    mut buffered: std.VecDeque<sanguicord.voice.VoiceStep>)
     -> sanguicord.voice.VoiceReadyInfo
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
     let identified = false
@@ -132,20 +136,23 @@ priv fn wait_voice_ready(mut ws: http.WsConn, mut session: sanguicord.voice.Voic
                 }
             },
             .Ready(info) => return info,
-            _ => (),
+            .None | .HeartbeatAck { .. } => (),
+            other => buffered.push_back(move other),
         }
     }
 }
 
 priv fn wait_session_description(mut ws: http.WsConn, mut session: sanguicord.voice.VoiceSession,
-    deadline: u64) -> sanguicord.voice.VoiceSessionDescription
+    deadline: u64, mut buffered: std.VecDeque<sanguicord.voice.VoiceStep>)
+    -> sanguicord.voice.VoiceSessionDescription
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
     loop {
         if std.sys.Clock.now() >= deadline { fail .ReadyTimeout }
         let step = read_voice_step(mut ws, mut session, deadline)?
         match move step {
             .SessionDescription(desc) => return desc,
-            _ => (),
+            .None | .HeartbeatAck { .. } => (),
+            other => buffered.push_back(move other),
         }
     }
 }
@@ -160,7 +167,8 @@ pub fn VoiceConnection.connect_with(creds: sanguicord.voice.VoiceCredentials, co
     let deadline = http.read_deadline(std.sys.Clock.now(), config.handshake_timeout_ms)
     let ws = connect(url, config.ws_config)?
     let session = sanguicord.voice.VoiceSession.new()
-    let ready_res = try wait_voice_ready(mut ws, mut session, creds, config.max_dave_version, deadline)
+    let buffered: std.VecDeque<sanguicord.voice.VoiceStep> = std.VecDeque.new()
+    let ready_res = try wait_voice_ready(mut ws, mut session, creds, config.max_dave_version, deadline, mut buffered)
     let ready = match move ready_res {
         .Ok(info) => info,
         .Err(err) => {
@@ -188,7 +196,7 @@ pub fn VoiceConnection.connect_with(creds: sanguicord.voice.VoiceCredentials, co
         let ext = udp_discover(udp, remote_udp, ready.ssrc, deadline)?
         let sp = sanguicord.voice.select_protocol_json(ext.ip, ext.port, ready.preferred_mode)
         write_frame(mut ws, sp)?
-        wait_session_description(mut ws, mut session, deadline)?
+        wait_session_description(mut ws, mut session, deadline, mut buffered)?
     }
     let desc = match move desc_res {
         .Ok(d) => d,
@@ -222,7 +230,9 @@ pub fn VoiceConnection.connect_with(creds: sanguicord.voice.VoiceCredentials, co
         sender: move sender,
         receiver: move receiver,
         dave_active: false,
-        dave: sanguicord.voice.DaveSession.new(0, 0, [0u8; 32]),
+        dave: sanguicord.voice.DaveSession.new(0, 0, [0u8; 16]),
+        pending_steps: move buffered,
+        ssrc_users: Map.new(),
         last_heartbeat_ms: now_ms(),
         ssrc_val: ready.ssrc,
         enc_mode: desc.mode,
@@ -264,6 +274,22 @@ pub fn VoiceConnection.clear_dave(mut conn: VoiceConnection) {
     conn.dave_active = false
 }
 
+/// Register or update a remote participant's 16-byte DAVE MLS sender secret without resetting the session.
+pub fn VoiceConnection.set_dave_peer_secret(mut conn: VoiceConnection,
+    user_id: sanguicord.UserId, secret: [u8; 16]) {
+    conn.dave.set_peer_secret(user_id, secret)
+}
+
+/// Remove a disconnected participant's DAVE decryption ratchet.
+pub fn VoiceConnection.remove_dave_peer(mut conn: VoiceConnection, user_id: sanguicord.UserId) {
+    conn.dave.remove_peer(user_id)
+}
+
+/// Associate an inbound RTP SSRC with a Discord user ID for multi-speaker DAVE decryption.
+pub fn VoiceConnection.register_speaker(mut conn: VoiceConnection, ssrc: u32, user_id: sanguicord.UserId) {
+    conn.ssrc_users.insert(ssrc, user_id)
+}
+
 /// Send Voice Gateway Opcode 5 (Speaking) announcing microphone, soundshare, or priority audio.
 pub fn VoiceConnection.set_speaking(mut conn: VoiceConnection, flags: sanguicord.voice.VoiceSpeakingFlags,
     delay: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
@@ -300,17 +326,50 @@ pub fn VoiceConnection.send_silence_burst(mut conn: VoiceConnection)
     for _ in 0..5 { conn.send_opus(silence.view_of())? }
 }
 
+priv fn is_rtcp_packet(bytes: [u8]) -> bool {
+    if bytes.len() < 2 { return false }
+    let pt = bytes[1]
+    (pt >= 200u8 && pt <= 204u8) || ((pt & 0x7Fu8) >= 72u8 && (pt & 0x7Fu8) <= 76u8)
+}
+
 /// Poll the UDP socket non-blockingly for one incoming AEAD RTP packet and decrypt transport encryption.
+/// Ignores datagrams from unexpected remote addresses and filters RFC 5761 multiplexed RTCP packets.
 pub fn VoiceConnection.recv_opus(mut conn: VoiceConnection, max_bytes: u64)
     -> Option<sanguicord.voice.DecodedRtpPacket> needs { std.sys.Net } fails { Error } {
-    let buf = std.bytes.Bytes.new()
-    let info = std.sys.Net.recv_from(conn.udp, mut buf, max_bytes) catch {
-        std.sys.IoError { kind: .WouldBlock, .. } => return .None,
-        _ => fail .UdpTransport,
+    loop {
+        let buf = std.bytes.Bytes.new()
+        let info = std.sys.Net.recv_from(conn.udp, mut buf, max_bytes) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => return .None,
+            _ => fail .UdpTransport,
+        }
+        if info.addr != conn.remote_udp || info.len < 32 { continue }
+        if is_rtcp_packet(buf.view_of()) { continue }
+        let decoded = conn.receiver.decrypt(buf.view_of()) catch { e => fail .Voice(e) }
+        return .Some(move decoded)
     }
-    if info.len < 32 { return .None }
-    let decoded = conn.receiver.decrypt(buf.view_of()) catch { e => fail .Voice(e) }
-    .Some(move decoded)
+}
+
+/// Receive one incoming UDP RTP packet and resolve its speaker from observed Speaking events
+/// (`ssrc_users`) to decrypt DAVE E2EE framing on multi-speaker voice channels.
+pub fn VoiceConnection.recv_opus_dave_auto(mut conn: VoiceConnection, max_bytes: u64)
+    -> Option<(Option<sanguicord.UserId>, sanguicord.voice.DecodedRtpPacket)>
+    needs { std.sys.Net } fails { Error } {
+    let .Some(pkt) = conn.recv_opus(max_bytes)? else { return .None }
+    let speaker: Option<sanguicord.UserId> = if conn.ssrc_users.get_view(pkt.header.ssrc) is .Some(u) {
+        .Some(sanguicord.UserId { value: u.value })
+    } else {
+        .None
+    }
+    if conn.dave_active {
+        let .Some(uid) = speaker else { fail .Voice(.AuthenticationFailed) }
+        let plain = conn.dave.decrypt_opus(uid, pkt.payload.view_of()) catch { e => fail .Voice(e) }
+        return .Some((speaker, sanguicord.voice.DecodedRtpPacket {
+            header: pkt.header,
+            payload: move plain,
+            nonce: pkt.nonce,
+        }))
+    }
+    .Some((speaker, move pkt))
 }
 
 /// Receive one incoming UDP RTP packet and additionally decrypt DAVE E2EE framing for `speaker` when active.
@@ -334,13 +393,33 @@ pub fn VoiceConnection.poll_gateway(mut conn: VoiceConnection, timeout_ms: u64)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
     let now = now_ms()
     let interval = conn.session.heartbeat_interval_ms()
-    if interval > 0 && now >= conn.last_heartbeat_ms + interval {
+    let next_hb = std.u64.saturating_add(conn.last_heartbeat_ms, interval)
+    if interval > 0 && now >= next_hb {
+        if conn.awaiting_ack { fail .Voice(.MissedAck) }
         let hb = conn.session.heartbeat_json(now)
         write_frame(mut conn.ws, hb)?
         conn.last_heartbeat_ms = now
+        conn.awaiting_ack = true
+        next_hb = std.u64.saturating_add(now, interval)
     }
-    let deadline = http.read_deadline(std.sys.Clock.now(), timeout_ms)
-    read_voice_step(mut conn.ws, mut conn.session, deadline)?
+    if conn.pending_steps.pop_front() is .Some(buffered_step) {
+        if buffered_step is .Speaking { user_id: .Some(uid), ssrc, .. } {
+            conn.ssrc_users.insert(ssrc, uid)
+        }
+        return move buffered_step
+    }
+    let eff_timeout = if interval > 0 {
+        let rem = if next_hb > now { next_hb - now } else { 0u64 }
+        std.num.min(timeout_ms, rem)
+    } else { timeout_ms }
+    let deadline = http.read_deadline(std.sys.Clock.now(), eff_timeout)
+    let step = read_voice_step(mut conn.ws, mut conn.session, deadline)?
+    match step {
+        .HeartbeatAck { .. } => { conn.awaiting_ack = false },
+        .Speaking { user_id: .Some(uid), ssrc, .. } => { conn.ssrc_users.insert(ssrc, uid) },
+        _ => (),
+    }
+    move step
 }
 
 /// Send DAVE Opcode 23 (`dave_protocol_ready_for_transition`) over the Voice Gateway WebSocket.
@@ -375,7 +454,22 @@ pub fn VoiceConnection.send_dave_invalid_commit(mut conn: VoiceConnection, trans
 pub fn VoiceConnection.drive_mls(mut conn: VoiceConnection, step: sanguicord.voice.VoiceStep)
     needs { sanguicord.voice.DaveMlsProvider, std.sys.Net, std.sys.Poll, std.sys.Clock,
         std.sys.Random } fails { Error } {
+    let executed_transition = false
     let action: sanguicord.voice.DaveMlsAction = match step {
+        .ClientsConnect { user_ids } => {
+            sanguicord.voice.DaveMlsProvider.on_clients_connect(user_ids)
+        },
+        .ClientDisconnect { user_id } => {
+            conn.dave.remove_peer(user_id)
+            sanguicord.voice.DaveMlsProvider.on_client_disconnect(user_id)
+        },
+        .DavePrepareTransition { protocol_version, transition_id } => {
+            sanguicord.voice.DaveMlsProvider.on_prepare_transition(protocol_version, transition_id)
+        },
+        .DaveExecuteTransition { transition_id } => {
+            executed_transition = true
+            sanguicord.voice.DaveMlsProvider.on_execute_transition(transition_id)
+        },
         .DavePrepareEpoch { protocol_version, epoch } => {
             sanguicord.voice.DaveMlsProvider.on_prepare_epoch(protocol_version, epoch)
         },
@@ -400,14 +494,20 @@ pub fn VoiceConnection.drive_mls(mut conn: VoiceConnection, step: sanguicord.voi
         .TransitionReady(tid) => conn.send_dave_transition_ready(tid)?,
         .InvalidCommitWelcome(tid) => conn.send_dave_invalid_commit(tid)?,
         .UpdateLocalSecret { epoch, secret } => {
-            let ver = conn.session.dave_version()
-            conn.set_dave(sanguicord.voice.DaveSession.new(ver, epoch, secret))
+            conn.dave.protocol_version = conn.session.dave_version()
+            conn.dave.set_local_secret(epoch, secret)
+            conn.dave_active = true
         },
+        .DisableDave => conn.clear_dave(),
+    }
+    if executed_transition && conn.session.dave_version() == 0 && conn.dave_active {
+        conn.clear_dave()
     }
 }
 
 priv fn wait_voice_resumed(mut ws: http.WsConn, mut session: sanguicord.voice.VoiceSession,
-    creds: sanguicord.voice.VoiceCredentials, deadline: u64)
+    creds: sanguicord.voice.VoiceCredentials, deadline: u64,
+    mut buffered: std.VecDeque<sanguicord.voice.VoiceStep>)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
     let sent = false
     loop {
@@ -423,7 +523,8 @@ priv fn wait_voice_resumed(mut ws: http.WsConn, mut session: sanguicord.voice.Vo
                 }
             },
             .Resumed => return,
-            _ => (),
+            .None | .HeartbeatAck { .. } => (),
+            other => buffered.push_back(move other),
         }
     }
 }
@@ -435,7 +536,7 @@ pub fn VoiceConnection.resume_with(move conn: VoiceConnection, creds: sanguicord
         http.HostLookup } fails { Error } {
     let VoiceConnection {
         ws: old_ws, udp, remote_udp, session, sender, receiver, dave_active, dave,
-        last_heartbeat_ms: _, ssrc_val, enc_mode,
+        pending_steps, ssrc_users, last_heartbeat_ms: _, awaiting_ack: _, ssrc_val, enc_mode,
     } = move conn
     old_ws.abort()
     let url_res = if ws_url_override is .Some(u) { Result<str, Error>.Ok(u.clone()) }
@@ -458,7 +559,7 @@ pub fn VoiceConnection.resume_with(move conn: VoiceConnection, creds: sanguicord
             fail err
         },
     }
-    let resumed = try wait_voice_resumed(mut ws, mut session, creds, deadline)
+    let resumed = try wait_voice_resumed(mut ws, mut session, creds, deadline, mut pending_steps)
     if resumed is .Err(err) {
         ws.abort()
         sender.clear(); receiver.clear(); dave.clear()
@@ -469,7 +570,9 @@ pub fn VoiceConnection.resume_with(move conn: VoiceConnection, creds: sanguicord
         ws: move ws, udp: move udp, remote_udp, session,
         sender: move sender, receiver: move receiver,
         dave_active, dave: move dave,
-        last_heartbeat_ms: now_ms(), ssrc_val, enc_mode,
+        pending_steps: move pending_steps,
+        ssrc_users: move ssrc_users,
+        last_heartbeat_ms: now_ms(), awaiting_ack: false, ssrc_val, enc_mode,
     }
 }
 
@@ -488,7 +591,8 @@ pub fn VoiceConnection.close(move conn: VoiceConnection)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
     let VoiceConnection {
         ws, udp, session: _, sender, receiver, dave_active: _, dave,
-        remote_udp: _, last_heartbeat_ms: _, ssrc_val: _, enc_mode: _,
+        pending_steps: _, ssrc_users: _, remote_udp: _, last_heartbeat_ms: _, awaiting_ack: _,
+        ssrc_val: _, enc_mode: _,
     } = move conn
     sender.clear()
     receiver.clear()

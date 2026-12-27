@@ -1,6 +1,6 @@
 namespace sanguicord
 
-priv fn read_options(mut i: Interaction, data: std.json.Cursor, depth: u64)
+priv fn read_options(mut i: Interaction, data: std.json.Cursor, depth: u64, is_autocomplete: bool)
     fails { sanguicord.gateway.Error, std.json.Bad } {
     let .Some(options) = data.opt_field("options")? else { return }
     if depth > 2 { fail .InvalidPayload }
@@ -9,13 +9,13 @@ priv fn read_options(mut i: Interaction, data: std.json.Cursor, depth: u64)
         let name = arg.field("name")?.as_str()?
         if kind == 1 || kind == 2 {
             i.subcommands.push(move name)
-            read_options(mut i, arg, depth + 1)?
+            read_options(mut i, arg, depth + 1, is_autocomplete)?
             continue
         }
         let v = arg.field("value")?
         let focused = arg.bool_or("focused", false)?
-        // During autocomplete, even an integer or number can be a partial string.
-        let value: OptionValue = if focused && (try v.as_str()) is .Ok(_) {
+        // During autocomplete, Discord skips type validation on all options (focused or not).
+        let value: OptionValue = if (is_autocomplete || focused) && (try v.as_str()) is .Ok(_) {
             .Text(v.as_str()?)
         } else {
             match kind {
@@ -154,7 +154,7 @@ pub fn Interaction.decode(d: std.json.Cursor) -> Interaction
         arguments: [],
         values: if data.opt_field("values")? is .Some(items) { items.decode<Vec<str>>()? } else { [] },
     }
-    if is_command { read_options(mut interaction, data, 0)? }
+    if is_command { read_options(mut interaction, data, 0, kind is .Autocomplete)? }
     if kind is .Modal { read_modal(mut interaction, data)? }
     interaction
 }

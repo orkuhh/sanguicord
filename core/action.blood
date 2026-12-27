@@ -16,6 +16,11 @@ pub fn Action.from_request(move result: Result<sanguicord.rest.Request, sanguico
 
 priv struct Binding { index: u64, callback: sanguicord.rest.Callback }
 
+priv fn validate_request(request: sanguicord.rest.Request) fails { sanguicord.rest.BuildError } {
+    let _ = request.wire_path()?
+    if request.has_files() { request.validate_uploads()? }
+}
+
 priv fn collect(mut out: Prepared, mut bindings: Vec<Binding>, move action: Action) fails { sanguicord.rest.BuildError } {
     match move action {
         .Ignore => (),
@@ -27,10 +32,15 @@ priv fn collect(mut out: Prepared, mut bindings: Vec<Binding>, move action: Acti
                 sanguicord.rest.ReplyError.Empty => fail .Empty,
                 sanguicord.rest.ReplyError.TooLong => fail .TooLong,
             }
+            validate_request(request)?
             out.requests.push(move request)
         },
-        .Request(request) => out.requests.push(move request),
+        .Request(request) => {
+            validate_request(request)?
+            out.requests.push(move request)
+        },
         .Await { request, callback } => {
+            validate_request(request)?
             bindings.push(Binding { index: out.requests.len(), callback })
             out.requests.push(move request)
         },

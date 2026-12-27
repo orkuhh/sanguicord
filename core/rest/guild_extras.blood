@@ -9,16 +9,27 @@ pub fn GuildId.onboarding(guild: GuildId) -> sanguicord.rest.Request fails { san
 pub fn GuildId.put_onboarding(guild: GuildId, cfg: GuildOnboarding)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
     if cfg.mode > 1 { fail .InvalidPayload }
+    if cfg.prompts.len() > 15 || cfg.default_channel_ids.len() > 500 { fail .InvalidLimit }
     let prompts_arr: Vec<str> = []
     for p in cfg.prompts {
-        if p.title.trim().is_empty() || p.title.len() > 100 { fail .InvalidPayload }
+        let .Some(pid) = p.id else { fail .InvalidId }
+        let _ = sanguicord.gateway.snowflake(pid) catch { _ => fail .InvalidId }
+        if p.kind > 1 || !fits(p.title, 100) { fail .InvalidPayload }
+        if p.options.is_empty() || p.options.len() > 50 { fail .InvalidLimit }
         let opts_arr: Vec<str> = []
         for o in p.options {
-            if o.title.trim().is_empty() || o.title.len() > 50 { fail .InvalidPayload }
+            if !fits(o.title, 50) { fail .InvalidPayload }
+            if o.channel_ids.len() > 50 || o.role_ids.len() > 50 { fail .InvalidLimit }
             let o_obj = sanguicord.internal.Object.new()
-            if o.id is .Some(oid) { o_obj.put("id", oid) }
+            if o.id is .Some(oid) {
+                let _ = sanguicord.gateway.snowflake(oid) catch { _ => fail .InvalidId }
+                o_obj.put("id", oid)
+            }
             o_obj.put("title", o.title)
-            if o.description is .Some(desc) { o_obj.put("description", desc) }
+            if o.description is .Some(desc) {
+                if units(desc) > 100 { fail .TooLong }
+                o_obj.put("description", desc)
+            }
             let cids: Vec<str> = []
             for cid in o.channel_ids { cids.push(sanguicord.rest.path_id(cid.value)?) }
             o_obj.put("channel_ids", cids)
@@ -33,7 +44,7 @@ pub fn GuildId.put_onboarding(guild: GuildId, cfg: GuildOnboarding)
             opts_arr.push(o_obj.finish())
         }
         let p_obj = sanguicord.internal.Object.new()
-        if p.id is .Some(pid) { p_obj.put("id", pid) }
+        p_obj.put("id", pid)
         p_obj.put("type", p.kind)
         p_obj.put("title", p.title)
         p_obj.array("options", opts_arr)

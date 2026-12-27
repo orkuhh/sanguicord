@@ -196,7 +196,10 @@ pub fn audit_log(d: std.json.Cursor, guild_id: sanguicord.GuildId) -> sanguicord
     let auto_moderation_rules: Vec<sanguicord.AutoRule> = []
     if d.opt_field("auto_moderation_rules")? is .Some(list) {
         let items = list
-        while items.next_elem()? is .Some(item) { auto_moderation_rules.push(read_auto_rule_event(item)?) }
+        while items.next_elem()? is .Some(item) {
+            if (try item.as_null()) is .Ok(_) { continue }
+            auto_moderation_rules.push(read_auto_rule_event(item)?)
+        }
     }
     let guild_scheduled_events: Vec<sanguicord.ScheduledEvent> = []
     if d.opt_field("guild_scheduled_events")? is .Some(list) {

@@ -84,14 +84,63 @@ pub fn Request.authenticated_by(move r: Request, secret: str) -> Request fails {
     r
 }
 
+priv fn hex_val(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    if b >= 'a' && b <= 'f' { return .Some(b - 'a' + 10u8) }
+    if b >= 'A' && b <= 'F' { return .Some(b - 'A' + 10u8) }
+    .None
+}
+
+priv fn validate_path_portion(path_part: str) fails { BuildError } {
+    if !path_part.starts_with("/api/v10/") || path_part.contains("//") { fail .InvalidPath }
+    let start: u64 = 0
+    while start <= path_part.len() {
+        let end = path_part.len()
+        for i in start..path_part.len() {
+            if path_part.byte(i) == '/' { end = i; break }
+        }
+        let raw_seg = path_part[start..end]
+        if raw_seg == "." || raw_seg == ".." { fail .InvalidPath }
+        if raw_seg.contains("%") {
+            let decoded = std.bytes.Bytes.new()
+            let j: u64 = 0
+            while j < raw_seg.len() {
+                let b = raw_seg.byte(j)
+                if b == '%' && j + 2 < raw_seg.len() {
+                    if hex_val(raw_seg.byte(j + 1)) is .Some(hi) &&
+                        hex_val(raw_seg.byte(j + 2)) is .Some(lo) {
+                        let dec = (hi << 4) | lo
+                        if dec == 0u8 || dec == '\\' { fail .InvalidPath }
+                        decoded.push_byte(dec)
+                        j += 3
+                        continue
+                    }
+                }
+                decoded.push_byte(b)
+                j += 1
+            }
+            let dv = decoded.view_of()
+            if (dv.len() == 1 && dv[0] == '.') || (dv.len() == 2 && dv[0] == '.' && dv[1] == '.') {
+                fail .InvalidPath
+            }
+        }
+        if end == path_part.len() { break }
+        start = end + 1
+    }
+}
+
 /// This return value may contain a webhook credential. Do not log it.
 pub fn Request.wire_path(r: Request) -> str fails { BuildError } {
-    if !r.path.starts_with("/api/v10/") || r.path.contains("..") || r.path.contains("//") ||
-        r.path.contains("#") || r.path.contains("\\") { fail .InvalidPath }
+    if r.path.contains("#") || r.path.contains("\\") { fail .InvalidPath }
     for i in 0..r.path.len() {
         let b = r.path.byte(i)
         if b <= 32 || b >= 127 { fail .InvalidPath }
     }
+    let q_idx = r.path.len()
+    for i in 0..r.path.len() {
+        if r.path.byte(i) == '?' { q_idx = i; break }
+    }
+    validate_path_portion(r.path[0..q_idx])?
     if r.credential is .Some(token) {
         if !(r.path.starts_with("/api/v10/interactions/") || r.path.starts_with("/api/v10/webhooks/")) ||
             !r.path.contains("/{token}") { fail .InvalidPath }

@@ -110,9 +110,17 @@ priv fn spawn_shards(
         let stop = std.tasks.scope_token()
         let task = fork {
             let res = run_queued_shard(build, workers, raw_token, url, config, origin, wave_delay_ms)
-            if stop.is_cancelled() { Result<(), Error>.Ok(()) } else {
-                if res is .Err(_) { stop.cancel() }
-                res
+            match res {
+                .Ok(()) => Result<(), Error>.Ok(()),
+                .Err(.Cancelled) => if stop.is_cancelled() {
+                    Result<(), Error>.Ok(())
+                } else {
+                    Result<(), Error>.Err(.Cancelled)
+                },
+                .Err(e) => {
+                    stop.cancel()
+                    Result<(), Error>.Err(e)
+                },
             }
         }
         let rest = try spawn_shards(
@@ -120,6 +128,7 @@ priv fn spawn_shards(
         )
         if rest is .Err(_) { stop.cancel() }
         let mine = std.tasks.Task.join_ok(move task)
+        if mine is .Err(e) && !(e is .Cancelled) { fail e }
         rest?
         mine?
     }

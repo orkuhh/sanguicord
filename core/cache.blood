@@ -296,6 +296,17 @@ priv fn patch_message(mut c: Cache, patch: MessageUpdate) {
     c.messages.insert(m.id, move m)
 }
 
+priv fn prune_threads(mut c: Cache, guild_id: GuildId, channel_ids: Option<Vec<ChannelId>>) {
+    forget_if(mut c.channels) { ch =>
+        if ch.guild_id != .Some(guild_id) || !ch.is_thread() { return false }
+        if channel_ids is .Some(parents) {
+            if ch.parent_id is .Some(parent) { return parents.contains(parent) }
+            return false
+        }
+        true
+    }
+}
+
 pub fn Cache.update(mut c: Cache, event: Event) {
     match event {
         .Ready(r) => {
@@ -315,14 +326,7 @@ pub fn Cache.update(mut c: Cache, event: Event) {
             remember(mut c.channels, c.limits.channels, ch.id, ch)
         },
         .ThreadListSync(sync) => {
-            forget_if(mut c.channels) { ch =>
-                if ch.guild_id != .Some(sync.guild_id) || !ch.is_thread() { return false }
-                if sync.channel_ids is .Some(parents) {
-                    if ch.parent_id is .Some(parent) { return parents.contains(parent) }
-                    return false
-                }
-                true
-            }
+            prune_threads(mut c, sync.guild_id, sync.channel_ids)
             for thread in sync.threads { remember(mut c.channels, c.limits.channels, thread.id, thread) }
         },
         .ChannelDelete(ch) | .ThreadDelete(ch) => {

@@ -106,6 +106,7 @@ pub struct RtpHeader {
     pub timestamp: u32,
     pub ssrc: u32,
     pub has_extension: bool,
+    pub has_padding: bool = false,
     pub csrc_count: u8,
 }
 
@@ -168,6 +169,7 @@ pub fn open_rtp_packet(mode: VoiceEncryptionMode, key: [u8; 32], packet: [u8])
     if packet.len() < 32 { fail .InvalidPacket }
     if (packet[0] >> 6) != 2 { fail .InvalidPacket }
     let cc = packet[0] & 0x0Fu8
+    let has_padding = (packet[0] & 0x20u8) != 0
     let has_ext = (packet[0] & 0x10u8) != 0
     let aad_len = 12 + cc.to_u64() * 4 + (if has_ext { 4u64 } else { 0u64 })
     if packet.len() < aad_len + 20 { fail .InvalidPacket }
@@ -179,6 +181,7 @@ pub fn open_rtp_packet(mode: VoiceEncryptionMode, key: [u8; 32], packet: [u8])
         ssrc: (packet[8].to_u32() << 24) | (packet[9].to_u32() << 16) |
             (packet[10].to_u32() << 8) | packet[11].to_u32(),
         has_extension: has_ext,
+        has_padding,
         csrc_count: cc,
     }
     let suffix_off = packet.len() - 4
@@ -214,8 +217,15 @@ pub fn open_rtp_packet(mode: VoiceEncryptionMode, key: [u8; 32], packet: [u8])
         start = ext_words * 4
         if start > raw.len() { fail .InvalidPacket }
     }
+    let end = raw.len()
+    if has_padding {
+        if start >= end { fail .InvalidPacket }
+        let pad_len = raw[end - 1].to_u64()
+        if pad_len == 0 || pad_len > end - start { fail .InvalidPacket }
+        end -= pad_len
+    }
     let payload: Vec<u8> = []
-    for i in start..raw.len() { payload.push(raw[i]) }
+    for i in start..end { payload.push(raw[i]) }
     DecodedRtpPacket { header, payload, nonce: nonce_counter }
 }
 

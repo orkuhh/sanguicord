@@ -44,13 +44,20 @@ pub struct Context {
     pub latency_ms: Option<u64> = .None,
     priv callbacks: Map<u64, sanguicord.rest.Callback>,
     priv next_id: u64 = 0,
+    priv cooldowns: std.OrderedMap<str, u64>,
     priv msg_collectors: Vec<MessageCollector> = [],
     priv int_collectors: Vec<InteractionCollector> = [],
     priv next_collector: u64 = 0,
 }
 
 pub fn Client.context(client: Client) -> Context {
-    Context { cache: Cache.new(client.cache), state: State.new(), callbacks: Map.new(), shard: client.gateway.shard }
+    Context {
+        cache: Cache.new(client.cache),
+        state: State.new(),
+        callbacks: Map.new(),
+        cooldowns: std.OrderedMap.new(),
+        shard: client.gateway.shard,
+    }
 }
 
 /// Copy public connection metrics without keeping a session ticket in application state.
@@ -63,6 +70,8 @@ pub fn Context.sync_session(mut ctx: Context, session: sanguicord.gateway.Sessio
 pub fn Context.pending(ctx: Context) -> u64 { ctx.callbacks.len() }
 
 pub fn Context.cancel_pending(mut ctx: Context) { ctx.callbacks.clear() }
+
+priv fn drop_callback(mut ctx: Context, id: u64) { let _ = ctx.callbacks.remove(id) }
 
 /// Stateful handlers run serially on the Gateway owner, in registration
 /// order. Return work to the HTTP queues instead of blocking the socket.

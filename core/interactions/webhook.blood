@@ -85,7 +85,8 @@ pub fn Client.handle_http_interaction(client: Client, mut ctx: Context, headers:
     let callback: Option<sanguicord.rest.Request> = .None
     let follow_ups: Vec<sanguicord.rest.Request> = []
     for req in move prepared.requests {
-        if callback is .None && !req.requires_auth() && req.path == expected_callback {
+        if callback is .None && !req.requires_auth() && req.path == expected_callback &&
+            req.callback_id == 0 {
             callback = .Some(move req)
         } else {
             follow_ups.push(move req)
@@ -95,7 +96,12 @@ pub fn Client.handle_http_interaction(client: Client, mut ctx: Context, headers:
         return .NoResponse { follow_ups, logs: prepared.logs }
     }
     if reply.has_files() {
-        let form = reply.multipart() ?? return .BadRequest
+        let form = reply.multipart() ?? {
+            for req in follow_ups {
+                if req.callback_id != 0 { drop_callback(mut ctx, req.callback_id) }
+            }
+            return .BadRequest
+        }
         return .Multipart {
             content_type: form.content_type,
             bytes: form.bytes,

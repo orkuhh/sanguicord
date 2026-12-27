@@ -66,7 +66,8 @@ priv fn finish_speaking(mut p: AudioPlayer, mut conn: VoiceConnection)
 
 /// Transmit one Opus frame from the queue over `conn`, returning false when paused, stopped, or empty.
 pub fn AudioPlayer.play_step(mut p: AudioPlayer, mut conn: VoiceConnection) -> bool
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    needs { sanguicord.voice.DaveMlsProvider, std.sys.Net, std.sys.Poll, std.sys.Clock,
+        std.sys.Random } fails { Error } {
     if p.state_val == .Paused || p.state_val == .Stopped {
         finish_speaking(mut p, mut conn)?
         return false
@@ -84,14 +85,19 @@ pub fn AudioPlayer.play_step(mut p: AudioPlayer, mut conn: VoiceConnection) -> b
     conn.send_opus(frame.view_of())?
     p.frames_sent_val += 1
     if p.config.poll_interval_frames > 0 && p.frames_sent_val % p.config.poll_interval_frames == 0 {
-        let _ = conn.poll_gateway(0)?
+        for _ in 0..16 {
+            let step = conn.poll_gateway(0)?
+            if step is .None { break }
+            conn.drive_mls(step)?
+        }
     }
     true
 }
 
 /// Play all queued tracks over `conn` with drift-compensated monotonic pacing, silence burst, and speaking toggles.
 pub fn AudioPlayer.play_all(mut p: AudioPlayer, mut conn: VoiceConnection)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    needs { sanguicord.voice.DaveMlsProvider, std.sys.Net, std.sys.Poll, std.sys.Clock,
+        std.sys.Random } fails { Error } {
     if p.state_val == .Stopped { p.state_val = .Idle }
     let interval_ns = p.config.frame_interval_ms * 1_000_000
     let next_ns = std.sys.Clock.now()

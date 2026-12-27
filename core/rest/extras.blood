@@ -133,20 +133,25 @@ pub fn Invite.target_users_job_status(code: str)
     sanguicord.rest.routes.get_invite_target_users_job_status(code)?
 }
 
-/// Create a Discord Social SDK lobby with an optional secret and initial member list.
+/// Create or join a Discord Social SDK lobby. Pass `secret` without `members` to use `PUT /lobbies`,
+/// or `secret: .None` with up to 25 members to use `POST /lobbies`.
 pub fn Lobby.create(secret: Option<str>, members: Vec<LobbyMember>)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
-    let obj = sanguicord.internal.Object.new()
     if secret is .Some(sec) {
-        if sec.is_empty() || sec.len() > 250 { fail .InvalidPayload }
+        if !members.is_empty() || sec.is_empty() || sec.len() > 250 { fail .InvalidPayload }
+        let obj = sanguicord.internal.Object.new()
         obj.put("secret", sec)
+        return sanguicord.rest.routes.create_or_join_lobby()?.with_body(obj.finish())?
     }
+    if members.len() > 25 { fail .InvalidLimit }
+    let obj = sanguicord.internal.Object.new()
     if !members.is_empty() {
         let arr: Vec<str> = []
         for m in members {
+            if m.flags > 1 { fail .InvalidPayload }
             let item = sanguicord.internal.Object.new()
             item.put("id", sanguicord.rest.path_id(m.id.value)?)
-            if m.flags != 0 { item.put("flags", m.flags) }
+            if m.flags == 1 { item.put("flags", 1u64) }
             arr.push(item.finish())
         }
         obj.array("members", arr)
@@ -167,8 +172,9 @@ pub fn Lobby.delete(id: LobbyId) -> sanguicord.rest.Request fails { sanguicord.r
 /// Add a user to a Discord Social SDK lobby via `PUT /lobbies/{lobby}/members/{user}`.
 pub fn Lobby.add_member(id: LobbyId, user: UserId, flags: u64)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if flags > 1 { fail .InvalidPayload }
     let obj = sanguicord.internal.Object.new()
-    obj.put("flags", flags)
+    if flags == 1 { obj.put("flags", 1u64) }
     sanguicord.rest.routes.add_lobby_member(id, user)?.with_body(obj.finish())?
 }
 

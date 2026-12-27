@@ -16,6 +16,8 @@ test "format helpers cover timestamps mentions and markdown" {
     assert sanguicord.format.suppress_embed("https://sanguicord.cc") == "<https://sanguicord.cc>"
     assert sanguicord.format.escape_markdown("*bold* _it_ ~st~ `c` ||sp|| > q") ==
         "\\*bold\\* \\_it\\_ \\~st\\~ \\`c\\` \\|\\|sp\\|\\| \\> q"
+    assert sanguicord.format.escape_markdown("café *bold* 🩸 _it_") ==
+        "café \\*bold\\* 🩸 \\_it\\_"
 }
 
 test "cdn urls validate ids hashes and power of two sizes" {

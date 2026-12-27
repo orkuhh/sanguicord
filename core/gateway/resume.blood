@@ -39,8 +39,8 @@ pub enum Recovery { Stop, Identify, Resume }
 
 pub fn after_close(code: u16) -> Recovery {
     match code {
-        1000 | 1001 | 4004 | 4010 | 4011 | 4012 | 4013 | 4014 => .Stop,
-        4007 | 4009 => .Identify,
+        4004 | 4010 | 4011 | 4012 | 4013 | 4014 => .Stop,
+        1000 | 1001 | 4007 | 4009 => .Identify,
         _ => .Resume,
     }
 }

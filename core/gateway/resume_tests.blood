@@ -35,6 +35,7 @@ test "invalid sessions distinguish resume from fresh identify and terminal codes
     assert s.receive(HELLO, 6)? is .Identify
     assert s.receive(READY, 7)? is .Dispatch(.Ready(_))
     for code in [4004u16, 4010, 4011, 4012, 4013, 4014] { assert after_close(code) == .Stop }
+    assert after_close(1000) == .Identify && after_close(1001) == .Identify
     assert after_close(4007) == .Identify && after_close(4009) == .Identify
     assert after_close(1006) == .Resume
     assert retry_delay_ms(0, 0, false) >= 5000

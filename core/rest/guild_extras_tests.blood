@@ -11,6 +11,7 @@ test "onboarding, welcome screen, widget, and vanity URL builders and decoders" 
     let ob = GuildOnboarding {
         guild_id: g,
         prompts: [OnboardingPrompt {
+            id: .Some("1"),
             title: "Pick roles",
             options: [OnboardingOption {
                 title: "Blood Dev",
@@ -29,6 +30,14 @@ test "onboarding, welcome screen, widget, and vanity URL builders and decoders" 
     let ob_req = g.put_onboarding(ob)?
     assert ob_req.method is .Put && ob_req.path == "/api/v10/guilds/42/onboarding"
     assert ob_req.body.contains("\"Pick roles\"") && ob_req.body.contains("\"Blood Dev\"")
+    let bad_ob = GuildOnboarding {
+        guild_id: g,
+        prompts: [OnboardingPrompt {
+            title: "Missing ID",
+            options: [OnboardingOption { title: "Opt" }],
+        }],
+    }
+    assert (try g.put_onboarding(bad_ob)) is .Err(.InvalidId)
     let decoded_ob = ok_resp(
         r#"{"guild_id":"42","prompts":[{"id":"1","type":0,"title":"Pick roles","options":[{"id":"2","title":"Blood Dev","channel_ids":["100"],"role_ids":["200"]}],"single_select":false,"required":true,"in_onboarding":true}],"default_channel_ids":["100"],"enabled":true,"mode":1}"#
     ).onboarding()?

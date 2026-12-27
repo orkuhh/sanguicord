@@ -30,3 +30,18 @@ test "interaction attachment metadata is nested in callback data" {
     assert meta.field("filename")?.as_str()? == "report.txt"
     assert request.requests[0].has_files() && !request.requests[0].requires_auth()
 }
+
+test "safe_boundary resists 16-boundary collision DoS and Action.prepare validates requests" {
+    let poisoned = ""
+    for n in 0..16 { poisoned.push("Sanguicord-Part-$n-Discord ") }
+    let req = Message.text(poisoned)
+        .upload(Upload.new("ok.txt", std.bytes.of_str("hi")))
+        .send_to(ChannelId { value: 1 })?
+    let mp = req.multipart()?
+    assert mp.content_type.starts_with("multipart/form-data; boundary=Sanguicord-")
+    assert (try Action.Request(sanguicord.rest.Request.get("/../admin")).prepare()) is .Err(.InvalidPath)
+    let eleven: Vec<Upload> = []
+    for i in 0..11 { eleven.push(Upload.new("f$i.txt", [1u8])) }
+    let bad_req = sanguicord.rest.Request.post("/channels/1/messages", "{}").with_uploads(move eleven)
+    assert (try Action.Request(move bad_req).prepare()) is .Err(.InvalidAttachment)
+}

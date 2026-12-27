@@ -164,20 +164,21 @@ priv fn run_voice_loopback_mode(mode_name: str, expected_mode: sanguicord.voice.
             assert conn.mode() == expected_mode
             assert conn.dave_version() == 1
             // Attach DAVE E2EE session for end-to-end encrypted Opus echo
-            let secret: [u8; 32] = [0x42u8; 32]
+            let secret: [u8; 16] = [0x42u8; 16]
             let peer_id = sanguicord.UserId { value: 9001 }
             let dave = sanguicord.voice.DaveSession.new(1, 1, secret)
             dave.set_peer_secret(peer_id, secret)
             conn.set_dave(move dave)
+            conn.register_speaker(9001, peer_id)
             conn.set_speaking(sanguicord.voice.VoiceSpeakingFlags { microphone: true }, 0)?
             let opus = std.bytes.of_str("live-opus-voice-frame")
             conn.send_opus(opus.view_of())?
-            // Wait for echoed AEAD + DAVE packet from loopback UDP peer
+            // Wait for echoed AEAD + DAVE packet from loopback UDP peer via auto speaker lookup
             let deadline = http.read_deadline(std.sys.Clock.now(), 5000)
             let echoed: Option<Vec<u8>> = .None
             while std.sys.Clock.now() < deadline {
-                if conn.recv_opus_dave(512, peer_id)? is .Some(pkt) {
-                    assert pkt.header.ssrc == 9001
+                if conn.recv_opus_dave_auto(512)? is .Some((who, pkt)) {
+                    assert who == .Some(peer_id) && pkt.header.ssrc == 9001
                     echoed = .Some(move pkt.payload)
                     break
                 }

@@ -19,7 +19,12 @@ test "typed REST routes preserve snowflakes, encode individual segments and use 
     let req = sanguicord.rest.Request.get("/users/@me")
     assert (try req.with_body("{} []")) is .Err(.InvalidPayload)
     assert (try sanguicord.rest.Request.get("/../admin").wire_path()) is .Err(.InvalidPath)
+    assert (try sanguicord.rest.Request.get("/channels/./messages").wire_path()) is .Err(.InvalidPath)
+    assert (try sanguicord.rest.Request.get("/channels/%2e%2e/users/@me").wire_path()) is .Err(.InvalidPath)
     assert (try sanguicord.rest.Request.get("/\r\nAuthorization: bad").wire_path()) is .Err(.InvalidPath)
+    assert GuildId { value: 11 }.search_members("hello..", 10)?.wire_path()?
+        .contains("query=hello..")
+    assert sanguicord.rest.routes.invite_resolve("a..b")?.wire_path()? == "/api/v10/invites/a..b"
 }
 
 test "guild mutators encode safe audit reasons, string permissions and null removal" {
@@ -82,4 +87,30 @@ test "incoming webhooks use redacted URLs and never require a bot header" {
     assert !request.requires_auth()
     assert request.wire_path()? == "/api/v10/webhooks/44/fake_webhook?wait=true"
     assert (try id.execute("bad/key", Message.text("x"), true)) is .Err(.InvalidToken)
+}
+
+test "RateLimits preserve cooldowns across aliasing, RetryExhausted, 4xx, and reserve slots" {
+    let lim = sanguicord.rest.RateLimits.new()
+    let k2 = sanguicord.rest.Request.get("/guilds/2/members").rate_key()
+    let k3 = sanguicord.rest.Request.get("/guilds/3/members").rate_key()
+    let rl429 = sanguicord.rest.Response { status: 429, retry_after: .Some("5.0"), body: "{}" }
+    let _ = lim.observe(k2, rl429, 0, 20)?
+    let ok_alias = sanguicord.rest.Response { status: 200, bucket: .Some("h1"), body: "[]" }
+    let _ = lim.observe(k3, ok_alias, 0, 50)?
+    assert lim.wait_ms(k2, 75) >= 4940
+    // RetryExhausted (retries == 3) still persists cooldown
+    let lim2 = sanguicord.rest.RateLimits.new()
+    let k4 = sanguicord.rest.Request.get("/channels/4/messages").rate_key()
+    assert (try lim2.observe(k4, rl429, 3, 100)) is .Err(.RetryExhausted { .. })
+    assert lim2.wait_ms(k4, 150) >= 4950
+    // 4xx rejection with remaining=0 still persists bucket reset
+    let rej = sanguicord.rest.Response {
+        status: 400, remaining: .Some("0"), reset_after: .Some("2.0"), body: "{}",
+    }
+    assert (try lim2.observe(k4, rej, 0, 6000)) is .Err(.Rejected { status: 400, .. })
+    assert lim2.wait_ms(k4, 6050) >= 1950
+    // reserve_slot prevents thundering-herd burst at identical timestamp
+    let lim3 = sanguicord.rest.RateLimits.new()
+    assert lim3.reserve_slot(k4, 1000) == 0
+    assert lim3.reserve_slot(k4, 1000) > 0
 }

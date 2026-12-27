@@ -203,14 +203,21 @@ priv fn run_collectors(mut ctx: Context, event: Event) -> (Vec<Action>, bool) {
                 if ctx.msg_collectors[pos].config.consume_event { consumed = true }
                 let on_collect = ctx.msg_collectors[pos].on_collect
                 let on_end = ctx.msg_collectors[pos].on_end
-                if done {
-                    let .Ok(_) = try ctx.msg_collectors.remove(pos) else { continue }
-                } else { ctx.msg_collectors[pos].matched = next_count }
+                ctx.msg_collectors[pos].matched = next_count
                 let act = on_collect(mut ctx, id, msg)
                 if !(act is .Ignore) { actions.push(act.clone()) }
-                if done && on_end is .Some(end_fn) {
-                    let end_act = end_fn(mut ctx, id, .LimitReached)
-                    if !(end_act is .Ignore) { actions.push(end_act.clone()) }
+                if done {
+                    let rem_idx: Option<u64> = .None
+                    for i in 0..ctx.msg_collectors.len() {
+                        if ctx.msg_collectors[i].id == id { rem_idx = .Some(i); break }
+                    }
+                    if rem_idx is .Some(rpos) {
+                        let .Ok(_) = try ctx.msg_collectors.remove(rpos) else { continue }
+                        if on_end is .Some(end_fn) {
+                            let end_act = end_fn(mut ctx, id, .LimitReached)
+                            if !(end_act is .Ignore) { actions.push(end_act.clone()) }
+                        }
+                    }
                 }
             }
         },
@@ -231,14 +238,21 @@ priv fn run_collectors(mut ctx: Context, event: Event) -> (Vec<Action>, bool) {
                 if ctx.int_collectors[pos].config.consume_event { consumed = true }
                 let on_collect = ctx.int_collectors[pos].on_collect
                 let on_end = ctx.int_collectors[pos].on_end
-                if done {
-                    let .Ok(_) = try ctx.int_collectors.remove(pos) else { continue }
-                } else { ctx.int_collectors[pos].matched = next_count }
+                ctx.int_collectors[pos].matched = next_count
                 let act = on_collect(mut ctx, id, inter)
                 if !(act is .Ignore) { actions.push(act.clone()) }
-                if done && on_end is .Some(end_fn) {
-                    let end_act = end_fn(mut ctx, id, .LimitReached)
-                    if !(end_act is .Ignore) { actions.push(end_act.clone()) }
+                if done {
+                    let rem_idx: Option<u64> = .None
+                    for i in 0..ctx.int_collectors.len() {
+                        if ctx.int_collectors[i].id == id { rem_idx = .Some(i); break }
+                    }
+                    if rem_idx is .Some(rpos) {
+                        let .Ok(_) = try ctx.int_collectors.remove(rpos) else { continue }
+                        if on_end is .Some(end_fn) {
+                            let end_act = end_fn(mut ctx, id, .LimitReached)
+                            if !(end_act is .Ignore) { actions.push(end_act.clone()) }
+                        }
+                    }
                 }
             }
         },

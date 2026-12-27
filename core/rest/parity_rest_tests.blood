@@ -63,6 +63,13 @@ test "automod scheduled events stages invites and monetization builders validate
     assert adoc.field("trigger_metadata")?.field("keyword_filter")?.index(0)?.as_str()? == "badword"
     assert adoc.field("actions")?.index(1)?.field("metadata")?.field("duration_seconds")?.as_u64()? == 60
     assert (try AutoModRuleBuilder.new("Empty", .Spam).json()) is .Err(.InvalidPayload)
+    let preset_json = AutoModRuleBuilder.new("Preset", .KeywordPreset)
+        .action(.BlockInteraction).json()?
+    assert preset_json.contains("\"trigger_metadata\":{}")
+    let edit_req = g.edit_auto_mod_rule(RuleId { value: 9 },
+        AutoModRuleBuilder.new("Patch", .Keyword).exempt_roles([])
+            .action(.BlockInteraction))?
+    assert !edit_req.body.contains("\"enabled\"") && edit_req.body.contains("\"exempt_roles\":[]")
 
     let ev = ScheduledEventBuilder.external(ExternalEvent {
         name: "Launch", location: "https://sanguicord.cc",
@@ -113,7 +120,7 @@ test "typed response decoders parse bans webhooks audit logs active threads comm
 
     let log_resp = sanguicord.rest.Response {
         status: 200,
-        body: r#"{"audit_log_entries":[{"id":"9","user_id":"3","target_id":"4","action_type":22,"reason":"r","changes":[{"key":"name","old_value":"\"a\"","new_value":"\"b\""}]}],"users":[{"id":"3","username":"mod"}],"webhooks":[],"threads":[],"auto_moderation_rules":[],"guild_scheduled_events":[]}"#,
+        body: r#"{"audit_log_entries":[{"id":"9","user_id":"3","target_id":"4","action_type":22,"reason":"r","changes":[{"key":"name","old_value":"\"a\"","new_value":"\"b\""}]}],"users":[{"id":"3","username":"mod"}],"webhooks":[],"threads":[],"auto_moderation_rules":[null],"guild_scheduled_events":[]}"#,
     }
     let log = log_resp.audit_log(g)?
     assert log.entries.len() == 1 && log.entries[0].changes[0].key == "name" && log.users.len() == 1

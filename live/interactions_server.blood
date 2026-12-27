@@ -14,7 +14,7 @@ pub linear struct InteractionsHandler {
     priv ctx: sanguicord.Context,
     priv public_key_hex: str,
     priv path: str,
-    priv follow_ups: Option<std.sync.Channel<sanguicord.rest.Request>> = .None,
+    priv follow_ups: Option<std.sync.Sink<sanguicord.rest.Request>> = .None,
 }
 
 /// Create an HTTP interactions handler from a configured Sanguicord client.
@@ -28,22 +28,22 @@ pub fn InteractionsHandler.new(move client: sanguicord.Client, config: Interacti
     }
 }
 
-/// Attach a channel to receive non-callback follow-up REST requests produced by interaction handlers.
+/// Attach a shareable producer sink to receive non-callback follow-up REST requests produced by interaction handlers.
 pub fn InteractionsHandler.with_follow_ups(move handler: InteractionsHandler,
-    move queue: std.sync.Channel<sanguicord.rest.Request>) -> InteractionsHandler {
+    move queue: std.sync.Sink<sanguicord.rest.Request>) -> InteractionsHandler {
     let InteractionsHandler { client, ctx, public_key_hex, path, follow_ups } = move handler
     match move follow_ups {
-        .Some(old) => std.sync.Channel.release(move old),
+        .Some(old) => std.sync.Sink.release(move old),
         .None => (),
     }
     InteractionsHandler { client, ctx, public_key_hex, path, follow_ups: .Some(move queue) }
 }
 
-/// Release the handler and any attached follow-up request channel.
+/// Release the handler and any attached follow-up producer sink without dropping buffered items.
 pub fn InteractionsHandler.release(move handler: InteractionsHandler) {
     let InteractionsHandler { follow_ups, .. } = move handler
     match move follow_ups {
-        .Some(ch) => std.sync.Channel.release(move ch),
+        .Some(sink) => std.sync.Sink.release(move sink),
         .None => (),
     }
 }
@@ -75,10 +75,10 @@ priv fn write_status_reply(mut tx: std.bytes.Bytes, status: u16, message: str, d
     http.write_response(mut tx, move resp, date, close, .Full)
 }
 
-priv fn enqueue_follow_ups(queue: Option<std.sync.Channel<sanguicord.rest.Request>>,
+priv fn enqueue_follow_ups(queue: Option<std.sync.Sink<sanguicord.rest.Request>>,
     move requests: Vec<sanguicord.rest.Request>) {
-    let .Some(ch) = queue else { return }
-    for req in move requests { let _ = ch.try_send(move req) }
+    let .Some(sink) = queue else { return }
+    for req in move requests { let _ = sink.try_send(move req) }
 }
 
 impl http.Handler for InteractionsHandler {
@@ -109,6 +109,9 @@ impl http.Handler for InteractionsHandler {
             signature_hex: move sig,
         }
         let outcome = h.client.handle_http_interaction(mut h.ctx, headers, body)
+        // This server has no REST completion dispatcher, so clear pending callbacks
+        // to avoid leaking Interaction tokens and closures across requests.
+        h.ctx.cancel_pending()
         match move outcome {
             .Unauthorized => write_status_reply(mut tx, 401, "invalid request signature", date, close),
             .BadRequest => write_status_reply(mut tx, 400, "bad request", date, close),

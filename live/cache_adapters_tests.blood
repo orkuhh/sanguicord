@@ -20,23 +20,24 @@ test "atomic file cache snapshot saves and restores cached Discord state" {
 }
 
 priv fn read_resp_array(fd: std.os.Fd, mut buf: std.bytes.Bytes) -> Option<Vec<str>>
-    needs { std.sys.Net } fails { Error } {
-    let head = try read_line_crlf(fd, mut buf)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error } {
+    let dl = std.u64.saturating_add(std.sys.Clock.now(), 5_000_000_000)
+    let head = try read_line_crlf(fd, mut buf, dl)
     let .Ok(line) = move head else { return .None }
     if !line.starts_with("*") { fail .HttpTransport }
     let count = std.num.parse_u64(line[1..line.len()]) ?? fail .HttpTransport
     let args: Vec<str> = []
     for _ in 0..count {
-        let bline = read_line_crlf(fd, mut buf)?
+        let bline = read_line_crlf(fd, mut buf, dl)?
         if !bline.starts_with("$") { fail .HttpTransport }
         let n = std.num.parse_u64(bline[1..bline.len()]) ?? fail .HttpTransport
-        args.push(read_exact_bytes(fd, mut buf, n)?)
+        args.push(read_exact_bytes(fd, mut buf, n, dl)?)
     }
     .Some(move args)
 }
 
 priv fn mock_redis_server(listener: std.os.Fd, expected_cmds: u64) -> Vec<str>
-    needs { std.sys.Net } fails { Error } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error } {
     let fd = std.sys.Net.accept(listener) ?? fail .HttpTransport
     defer std.sys.Net.close_quiet(move fd)
     let buf = std.bytes.Bytes.new()
@@ -127,6 +128,69 @@ test "RedisCacheSync layer and RedisCacheClient replicate deltas and snapshots o
             assert run_res == .Ok(())
             let .Ok(cmds) = move srv_res else { fail Error.HttpTransport }
             assert cmds == ["AUTH", "PING", "SET", "GET"]
+        }
+        // Connection 3: coalesced replies, RESP2 array, RESP3 error/null, PatchMessage merge, outage RemoveGuild
+        scope {
+            let srv = fork {
+                try {
+                    let fd = std.sys.Net.accept(listener) ?? fail Error.HttpTransport
+                    defer std.sys.Net.close_quiet(move fd)
+                    let buf = std.bytes.Bytes.new()
+                    let _ = read_resp_array(fd, mut buf)?
+                    std.sys.Net.send(fd, std.bytes.of_str("+PONG\r\n").view_of()) ?? fail Error.HttpTransport
+                    // Reply with HGETALL array, RESP3 null, RESP3 error, and invalid $-2 coalesced
+                    let _ = read_resp_array(fd, mut buf)?
+                    std.sys.Net.send(fd, std.bytes.of_str("*2\r\n$1\r\nk\r\n$1\r\nv\r\n_\r\n!3\r\nERR\r\n$-2\r\n").view_of())
+                        ?? fail Error.HttpTransport
+                    let _ = read_resp_array(fd, mut buf)?
+                    let _ = read_resp_array(fd, mut buf)?
+                    let _ = read_resp_array(fd, mut buf)?
+                    // PatchMessage: HGET returns full message, HSET must keep author_id
+                    let _ = read_resp_array(fd, mut buf)?
+                    let orig = r#"{"id":"9","channel_id":"7","guild_id":"5","author_id":"3","content":"old"}"#
+                    let ow = "$"
+                    ow.push("${orig.len()}\r\n$orig\r\n")
+                    std.sys.Net.send(fd, std.bytes.of_str(ow).view_of()) ?? fail Error.HttpTransport
+                    let patched = read_resp_array(fd, mut buf)?
+                    let .Some(pargs) = move patched else { fail Error.HttpTransport }
+                    if pargs[0] != "HSET" || !pargs[3].contains("\"author_id\":\"3\"") ||
+                        !pargs[3].contains("\"content\":\"new\"") { fail Error.HttpTransport }
+                    std.sys.Net.send(fd, std.bytes.of_str(":1\r\n").view_of()) ?? fail Error.HttpTransport
+                    // RemoveGuild(unavailable: true): HGET returns guild, HSET keeps guild with unavailable:true
+                    let _ = read_resp_array(fd, mut buf)?
+                    let gorig = r#"{"id":"5","name":"Outage","unavailable":false}"#
+                    let gw = "$"
+                    gw.push("${gorig.len()}\r\n$gorig\r\n")
+                    std.sys.Net.send(fd, std.bytes.of_str(gw).view_of()) ?? fail Error.HttpTransport
+                    let out_cmd = read_resp_array(fd, mut buf)?
+                    let .Some(oargs) = move out_cmd else { fail Error.HttpTransport }
+                    if oargs[0] != "HSET" || !oargs[3].contains("\"unavailable\":true") { fail Error.HttpTransport }
+                    std.sys.Net.send(fd, std.bytes.of_str(":1\r\n").view_of()) ?? fail Error.HttpTransport
+                }
+            }
+            let rcfg = RedisConfig { host: "127.0.0.1", port, prefix: "bot:" }
+            let run_res = try {
+                let redis = RedisCacheClient.connect(rcfg)?
+                defer redis.close()
+                assert redis.command(["HGETALL", "h"])? == .Some(r#"["k","v"]"#)
+                assert redis.command(["NULLTEST"])? is .None
+                assert (try redis.command(["ERRTEST"])) is .Err(.HttpTransport)
+                assert (try redis.command(["BADNIL"])) is .Err(.HttpTransport)
+                redis.apply_delta(.PatchMessage(sanguicord.MessageUpdate {
+                    id: sanguicord.MessageId { value: 9 },
+                    channel_id: sanguicord.ChannelId { value: 7 },
+                    guild_id: .Some(sanguicord.GuildId { value: 5 }),
+                    content: .Some("new"),
+                    author: .None,
+                    pinned: .None,
+                    attachments: .None,
+                    mentions: .None,
+                }))?
+                redis.apply_delta(.RemoveGuild { guild_id: sanguicord.GuildId { value: 5 }, unavailable: true })?
+            }
+            let srv_res = std.tasks.Task.join_ok(move srv)
+            assert run_res == .Ok(())
+            assert srv_res is .Ok(_)
         }
     }
 }

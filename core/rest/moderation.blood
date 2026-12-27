@@ -29,8 +29,12 @@ pub struct AutoModRuleBuilder {
     priv mention_raid_protection: bool = false,
     priv actions: Vec<AutoModAction> = [],
     priv enabled: bool = true,
+    priv enabled_set: bool = false,
+    priv allow_list_set: bool = false,
     priv exempt_roles: Vec<RoleId> = [],
+    priv exempt_roles_set: bool = false,
     priv exempt_channels: Vec<ChannelId> = [],
+    priv exempt_channels_set: bool = false,
 }
 
 /// Start an AutoModeration rule builder with a display name and trigger kind.
@@ -54,6 +58,7 @@ pub fn AutoModRuleBuilder.regex_patterns(move b: AutoModRuleBuilder, move patter
 /// Add terms exempt from triggering Keyword or KeywordPreset rules.
 pub fn AutoModRuleBuilder.allow_list(move b: AutoModRuleBuilder, move allowed: Vec<str>) -> AutoModRuleBuilder {
     b.allow_list = move allowed
+    b.allow_list_set = true
     b
 }
 
@@ -80,12 +85,14 @@ pub fn AutoModRuleBuilder.action(move b: AutoModRuleBuilder, move action: AutoMo
 /// Set whether the AutoModeration rule starts enabled.
 pub fn AutoModRuleBuilder.enabled(move b: AutoModRuleBuilder, value: bool) -> AutoModRuleBuilder {
     b.enabled = value
+    b.enabled_set = true
     b
 }
 
 /// Exempt up to 20 roles from triggering this rule.
 pub fn AutoModRuleBuilder.exempt_roles(move b: AutoModRuleBuilder, move roles: Vec<RoleId>) -> AutoModRuleBuilder {
     b.exempt_roles = move roles
+    b.exempt_roles_set = true
     b
 }
 
@@ -93,6 +100,7 @@ pub fn AutoModRuleBuilder.exempt_roles(move b: AutoModRuleBuilder, move roles: V
 pub fn AutoModRuleBuilder.exempt_channels(move b: AutoModRuleBuilder, move channels: Vec<ChannelId>)
     -> AutoModRuleBuilder {
     b.exempt_channels = move channels
+    b.exempt_channels_set = true
     b
 }
 
@@ -126,15 +134,16 @@ priv fn auto_mod_action_json(action: AutoModAction) -> str fails { sanguicord.re
     obj.finish()
 }
 
-/// Validate and serialize this AutoModeration rule to JSON.
-pub fn AutoModRuleBuilder.json(b: AutoModRuleBuilder) -> str fails { sanguicord.rest.BuildError } {
+priv fn auto_mod_json(b: AutoModRuleBuilder, is_patch: bool) -> str fails { sanguicord.rest.BuildError } {
     if !fits(b.name, 100) || b.actions.is_empty() { fail .InvalidPayload }
-    if b.exempt_roles.len() > 20 || b.exempt_channels.len() > 50 { fail .InvalidLimit }
+    if b.actions.len() > 5 || b.exempt_roles.len() > 20 || b.exempt_channels.len() > 50 {
+        fail .InvalidLimit
+    }
     let trigger_type: u64 = match b.trigger {
         .Keyword => 1, .Spam => 3, .KeywordPreset => 4, .MentionSpam => 5, .MemberProfile => 6,
     }
     let meta = object()
-    let has_meta = false
+    let has_meta = b.trigger is .KeywordPreset || b.trigger is .MemberProfile
     if !b.keywords.is_empty() {
         if b.keywords.len() > 1000 { fail .InvalidLimit }
         for word in b.keywords { if !fits(word, 60) { fail .InvalidPayload } }
@@ -147,8 +156,10 @@ pub fn AutoModRuleBuilder.json(b: AutoModRuleBuilder) -> str fails { sanguicord.
         meta.put("regex_patterns", b.regex_patterns)
         has_meta = true
     }
-    if !b.allow_list.is_empty() {
-        if b.allow_list.len() > 1000 { fail .InvalidLimit }
+    if !b.allow_list.is_empty() || (is_patch && b.allow_list_set) {
+        let allow_cap: u64 = if b.trigger is .KeywordPreset { 1000 } else { 100 }
+        if b.allow_list.len() > allow_cap { fail .InvalidLimit }
+        for word in b.allow_list { if !fits(word, 60) { fail .InvalidPayload } }
         meta.put("allow_list", b.allow_list)
         has_meta = true
     }
@@ -175,18 +186,23 @@ pub fn AutoModRuleBuilder.json(b: AutoModRuleBuilder) -> str fails { sanguicord.
     obj.put("trigger_type", trigger_type)
     if has_meta { obj.node("trigger_metadata", meta.finish()) }
     obj.array("actions", actions)
-    obj.put("enabled", b.enabled)
-    if !b.exempt_roles.is_empty() {
+    if !is_patch || b.enabled_set { obj.put("enabled", b.enabled) }
+    if !b.exempt_roles.is_empty() || (is_patch && b.exempt_roles_set) {
         let ids: Vec<str> = []
         for id in b.exempt_roles { ids.push(sanguicord.rest.path_id(id.value)?) }
         obj.put("exempt_roles", ids)
     }
-    if !b.exempt_channels.is_empty() {
+    if !b.exempt_channels.is_empty() || (is_patch && b.exempt_channels_set) {
         let ids: Vec<str> = []
         for id in b.exempt_channels { ids.push(sanguicord.rest.path_id(id.value)?) }
         obj.put("exempt_channels", ids)
     }
     obj.finish()
+}
+
+/// Validate and serialize this AutoModeration rule to JSON.
+pub fn AutoModRuleBuilder.json(b: AutoModRuleBuilder) -> str fails { sanguicord.rest.BuildError } {
+    auto_mod_json(b, false)?
 }
 
 /// List all AutoModeration rules configured in this guild.
@@ -197,13 +213,13 @@ pub fn GuildId.auto_mod_rules(guild: GuildId) -> sanguicord.rest.Request fails {
 /// Create a new AutoModeration rule in this guild.
 pub fn GuildId.create_auto_mod_rule(guild: GuildId, rule: AutoModRuleBuilder)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
-    sanguicord.rest.routes.create_auto_moderation_rule(guild)?.with_body(rule.json()?)?
+    sanguicord.rest.routes.create_auto_moderation_rule(guild)?.with_body(auto_mod_json(rule, false)?)?
 }
 
 /// Update an existing AutoModeration rule in this guild.
 pub fn GuildId.edit_auto_mod_rule(guild: GuildId, rule_id: RuleId, rule: AutoModRuleBuilder)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
-    sanguicord.rest.routes.update_auto_moderation_rule(guild, rule_id)?.with_body(rule.json()?)?
+    sanguicord.rest.routes.update_auto_moderation_rule(guild, rule_id)?.with_body(auto_mod_json(rule, true)?)?
 }
 
 /// Delete an AutoModeration rule from this guild.

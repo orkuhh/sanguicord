@@ -149,12 +149,12 @@ pub struct Sounds {
 }
 
 pub struct Integration {
-    pub id: IntegrationId,
+    pub id: str,
     pub guild_id: GuildId,
     pub name: Option<str>,
     pub kind: Option<str>,
     pub application_id: Option<ApplicationId>,
-    pub enabled: bool,
+    pub enabled: Option<bool> = .None,
 }
 
 pub struct VoiceEffect {

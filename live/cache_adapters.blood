@@ -53,8 +53,53 @@ priv fn parse_redis_addr(host: str, port: u16) -> std.sys.SocketAddr fails { Err
     fail .InvalidConfig
 }
 
-priv fn read_line_crlf(fd: std.os.Fd, mut buf: std.bytes.Bytes) -> str
-    needs { std.sys.Net } fails { Error } {
+priv fn wait_fd_ready(fd: std.os.Fd, interest: std.sys.Interest, deadline_ns: u64)
+    needs { std.sys.Poll, std.sys.Clock } fails { Error } {
+    let now = std.sys.Clock.now()
+    if now >= deadline_ns { fail .HttpTransport }
+    let rem = deadline_ns - now
+    let poller = std.sys.Poll.open() ?? fail .HttpTransport
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: 1 }, interest)
+        ?? fail .HttpTransport
+    let events: Vec<std.sys.PollEvent> = []
+    let n = std.sys.Poll.wait(mut poller, mut events, .Some(rem)) ?? fail .HttpTransport
+    if n == 0 { fail .HttpTransport }
+}
+
+priv fn send_all_deadline(fd: std.os.Fd, tx: std.bytes.Bytes, deadline_ns: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error } {
+    let off: u64 = 0
+    while off < tx.len() {
+        let sent = try std.sys.Net.send_from(fd, tx, off)
+        if sent is .Ok(n) {
+            if n == 0 { fail .HttpTransport }
+            off += n
+        } else if sent is .Err(std.sys.IoError { kind: .WouldBlock, .. }) {
+            wait_fd_ready(fd, std.sys.Interest.of(.Writable), deadline_ns)?
+        } else {
+            fail .HttpTransport
+        }
+    }
+}
+
+priv fn recv_some_deadline(fd: std.os.Fd, mut buf: std.bytes.Bytes, deadline_ns: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error } {
+    loop {
+        let got = try std.sys.Net.recv_upto(fd, mut buf, 4096)
+        match got {
+            .Ok(0) => fail .HttpTransport,
+            .Ok(_) => return,
+            .Err(std.sys.IoError { kind: .WouldBlock, .. }) => {
+                wait_fd_ready(fd, std.sys.Interest.of(.Readable), deadline_ns)?
+            },
+            .Err(_) => fail .HttpTransport,
+        }
+    }
+}
+
+priv fn read_line_crlf(fd: std.os.Fd, mut buf: std.bytes.Bytes, deadline_ns: u64) -> str
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error } {
     loop {
         let view = buf.view_of()
         let found: Option<u64> = .None
@@ -68,58 +113,131 @@ priv fn read_line_crlf(fd: std.os.Fd, mut buf: std.bytes.Bytes) -> str
             buf.consume(idx + 2)
             return line
         }
-        let n = std.sys.Net.recv_upto(fd, mut buf, 4096) ?? fail .HttpTransport
-        if n == 0 { fail .HttpTransport }
+        recv_some_deadline(fd, mut buf, deadline_ns)?
     }
 }
 
-priv fn read_exact_bytes(fd: std.os.Fd, mut buf: std.bytes.Bytes, count: u64) -> str
-    needs { std.sys.Net } fails { Error } {
+priv fn read_exact_bytes(fd: std.os.Fd, mut buf: std.bytes.Bytes, count: u64, deadline_ns: u64) -> str
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error } {
     while buf.len() < count + 2 {
-        let n = std.sys.Net.recv_upto(fd, mut buf, 4096) ?? fail .HttpTransport
-        if n == 0 { fail .HttpTransport }
+        recv_some_deadline(fd, mut buf, deadline_ns)?
     }
-    let text = std.text.from_utf8_slice(buf.view_of()[0..count]) ?? fail .HttpTransport
+    let view = buf.view_of()
+    if view[count] != 13u8 || view[count + 1] != 10u8 { fail .HttpTransport }
+    let text = std.text.from_utf8_slice(view[0..count]) ?? fail .HttpTransport
     buf.consume(count + 2)
     text
 }
 
-priv fn read_resp_reply(fd: std.os.Fd) -> Option<str> needs { std.sys.Net } fails { Error } {
-    let buf = std.bytes.Bytes.new()
-    let line = read_line_crlf(fd, mut buf)?
+priv fn read_resp_value(fd: std.os.Fd, mut buf: std.bytes.Bytes, deadline_ns: u64, depth: u64)
+    -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error } {
+    if depth > 8 { fail .HttpTransport }
+    let line = read_line_crlf(fd, mut buf, deadline_ns)?
     if line.is_empty() { fail .HttpTransport }
     let tag = line.byte(0)
     let rest = line[1..line.len()].clone()
-    if tag == '+' || tag == ':' { return .Some(move rest) }
-    if tag == '-' { fail .HttpTransport }
-    if tag == '$' {
-        let len_i = std.num.parse_i64(rest) ?? fail .HttpTransport
-        if len_i < 0 { return .None }
-        return .Some(read_exact_bytes(fd, mut buf, len_i.to_u64())?)
+    if tag == '+' || tag == ':' || tag == ',' || tag == '(' { return .Some(move rest) }
+    if tag == '_' {
+        if !rest.is_empty() { fail .HttpTransport }
+        return .None
     }
-    .Some(move rest)
+    if tag == '#' {
+        if rest == "t" { return .Some("true") }
+        if rest == "f" { return .Some("false") }
+        fail .HttpTransport
+    }
+    if tag == '-' { fail .HttpTransport }
+    if tag == '!' {
+        let len_i = std.num.parse_i64(rest) ?? fail .HttpTransport
+        if len_i < 0 { fail .HttpTransport }
+        let _ = read_exact_bytes(fd, mut buf, len_i.to_u64(), deadline_ns)?
+        fail .HttpTransport
+    }
+    if tag == '$' || tag == '=' {
+        let len_i = std.num.parse_i64(rest) ?? fail .HttpTransport
+        if len_i == -1 && tag == '$' { return .None }
+        if len_i < 0 { fail .HttpTransport }
+        return .Some(read_exact_bytes(fd, mut buf, len_i.to_u64(), deadline_ns)?)
+    }
+    if tag == '*' || tag == '~' || tag == '>' {
+        let count_i = std.num.parse_i64(rest) ?? fail .HttpTransport
+        if count_i == -1 && tag == '*' { return .None }
+        if count_i < 0 { fail .HttpTransport }
+        let items: Vec<Option<str>> = []
+        for _ in 0..count_i.to_u64() {
+            items.push(read_resp_value(fd, mut buf, deadline_ns, depth + 1)?)
+        }
+        return .Some(std.json.encode(items))
+    }
+    if tag == '%' {
+        let pairs_i = std.num.parse_i64(rest) ?? fail .HttpTransport
+        if pairs_i < 0 { fail .HttpTransport }
+        let items: Vec<Option<str>> = []
+        for _ in 0..(pairs_i.to_u64() * 2) {
+            items.push(read_resp_value(fd, mut buf, deadline_ns, depth + 1)?)
+        }
+        return .Some(std.json.encode(items))
+    }
+    fail .HttpTransport
 }
 
-/// Linear TCP client talking RESP2 to a Redis server for cross-shard cache replication and snapshots.
+priv fn read_resp_array_reply(fd: std.os.Fd, mut buf: std.bytes.Bytes, deadline_ns: u64)
+    -> Vec<Option<str>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error } {
+    let line = read_line_crlf(fd, mut buf, deadline_ns)?
+    if line.is_empty() || line.byte(0) != '*' { fail .HttpTransport }
+    let count_i = std.num.parse_i64(line[1..line.len()]) ?? fail .HttpTransport
+    if count_i == -1 { return [] }
+    if count_i < 0 { fail .HttpTransport }
+    let out: Vec<Option<str>> = []
+    for _ in 0..count_i.to_u64() {
+        out.push(read_resp_value(fd, mut buf, deadline_ns, 1)?)
+    }
+    out
+}
+
+/// Linear TCP client talking RESP2/RESP3 to a Redis server for cross-shard cache replication and snapshots.
 pub linear struct RedisCacheClient {
     priv fd: std.os.Fd,
     priv prefix: str,
+    priv timeout_ms: u64,
+    priv rx: std.sync.Mutex<std.bytes.Bytes>,
+}
+
+priv fn RedisCacheClient.deadline(client: RedisCacheClient) -> u64 needs { std.sys.Clock } {
+    let ms = if client.timeout_ms == 0 { 5_000u64 } else { client.timeout_ms }
+    std.u64.saturating_add(std.sys.Clock.now(), std.u64.saturating_mul(ms, 1_000_000))
 }
 
 /// Connect to a Redis server using `cfg`, authenticating and selecting the database when configured.
 pub fn RedisCacheClient.connect(cfg: RedisConfig) -> RedisCacheClient
-    needs { std.sys.Net } fails { Error } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error } {
     let addr = parse_redis_addr(cfg.host, cfg.port)?
-    let sec = (cfg.timeout_ms / 1000).to_i64()
-    let nsec = ((cfg.timeout_ms % 1000) * 1_000_000).to_i64()
+    let eff_timeout = if cfg.timeout_ms == 0 { 5_000u64 } else { cfg.timeout_ms }
+    let sec = (eff_timeout / 1000).to_i64()
+    let nsec = ((eff_timeout % 1000) * 1_000_000).to_i64()
     let fd = std.sys.Net.connect(addr, .Some(std.os.Timespec { sec, nsec })) ?? fail .HttpTransport
-    let client = RedisCacheClient { fd: move fd, prefix: cfg.prefix.clone() }
+    if (try std.sys.Net.set_nonblocking(fd, true)) is .Err(_) {
+        std.sys.Net.close_quiet(move fd)
+        fail .HttpTransport
+    }
+    let client = RedisCacheClient {
+        fd: move fd,
+        prefix: cfg.prefix.clone(),
+        timeout_ms: eff_timeout,
+        rx: std.sync.Mutex.new(std.bytes.Bytes.new()),
+    }
     let init_res = try {
         if cfg.password is .Some(pass) {
             let auth_wire = encode_resp_command(["AUTH", pass.clone()])
             defer std.text.zeroize(mut auth_wire)
-            std.sys.Net.send(client.fd, std.bytes.of_str(auth_wire).view_of()) ?? fail Error.HttpTransport
-            let _ = read_resp_reply(client.fd)?
+            let auth_buf = std.bytes.Bytes.from_vec(std.bytes.of_str(auth_wire))
+            defer auth_buf.zeroize()
+            let dl = client.deadline()
+            send_all_deadline(client.fd, auth_buf, dl)?
+            let res: Result<Option<str>, Error> = client.rx.with { mut buf =>
+                try read_resp_value(client.fd, mut buf, dl, 0)
+            }
+            let _ = res?
         }
         if cfg.db > 0 {
             let _ = client.command(["SELECT", "${cfg.db}"])?
@@ -134,110 +252,211 @@ pub fn RedisCacheClient.connect(cfg: RedisConfig) -> RedisCacheClient
     move client
 }
 
-/// Execute a single RESP2 command against Redis and return the decoded string reply (or `.None` for nil).
+/// Execute a single RESP2/RESP3 command against Redis and return the decoded string reply (or `.None` for nil).
 pub fn RedisCacheClient.command(client: RedisCacheClient, args: Vec<str>)
-    -> Option<str> needs { std.sys.Net } fails { Error } {
+    -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error } {
     let wire = encode_resp_command(args)
-    std.sys.Net.send(client.fd, std.bytes.of_str(wire).view_of()) ?? fail .HttpTransport
-    read_resp_reply(client.fd)?
+    let tx = std.bytes.Bytes.from_vec(std.bytes.of_str(wire))
+    let dl = client.deadline()
+    send_all_deadline(client.fd, tx, dl)?
+    let res: Result<Option<str>, Error> = client.rx.with { mut buf =>
+        try read_resp_value(client.fd, mut buf, dl, 0)
+    }
+    res?
 }
 
-priv fn delta_summary_json(delta: sanguicord.CacheDelta) -> (str, str, Option<str>) {
+priv fn RedisCacheClient.hgetall_pairs(client: RedisCacheClient, key: str)
+    -> Vec<Option<str>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error } {
+    let wire = encode_resp_command(["HGETALL", key.clone()])
+    let tx = std.bytes.Bytes.from_vec(std.bytes.of_str(wire))
+    let dl = client.deadline()
+    send_all_deadline(client.fd, tx, dl)?
+    let res: Result<Vec<Option<str>>, Error> = client.rx.with { mut buf =>
+        try read_resp_array_reply(client.fd, mut buf, dl)
+    }
+    res?
+}
+
+priv fn RedisCacheClient.prune_hash(client: RedisCacheClient, bucket: str,
+    should_drop: str -> bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error } {
+    let key = "${client.prefix}$bucket"
+    let pairs = client.hgetall_pairs(key)?
+    let to_del: Vec<str> = []
+    let i: u64 = 0
+    while i + 1 < pairs.len() {
+        if pairs[i] is .Some(field) && pairs[i + 1] is .Some(val) {
+            if should_drop(val) { to_del.push(field.clone()) }
+        }
+        i += 2
+    }
+    for field in to_del {
+        let _ = client.command(["HDEL", key.clone(), field.clone()])?
+    }
+}
+
+priv fn delta_upsert_json(delta: sanguicord.CacheDelta) -> Option<(str, str, str)> {
     match delta {
-        .ClearAll => ("__clear__", "", .None),
         .UpsertGuild(g) => {
             let obj = sanguicord.internal.Object.new()
             obj.put("id", "${g.id.value}"); obj.put("name", g.name); obj.put("unavailable", g.unavailable)
-            ("guilds", "${g.id.value}", .Some(obj.finish()))
+            .Some(("guilds", "${g.id.value}", obj.finish()))
         },
-        .RemoveGuild { guild_id, .. } => ("guilds", "${guild_id.value}", .None),
         .UpsertChannel(ch) => {
             let obj = sanguicord.internal.Object.new()
             obj.put("id", "${ch.id.value}"); obj.put("type", ch.kind)
             if ch.name is .Some(n) { obj.put("name", n) }
             if ch.guild_id is .Some(g) { obj.put("guild_id", "${g.value}") }
-            ("channels", "${ch.id.value}", .Some(obj.finish()))
+            if ch.parent_id is .Some(pid) { obj.put("parent_id", "${pid.value}") }
+            .Some(("channels", "${ch.id.value}", obj.finish()))
         },
-        .RemoveChannel(id) => ("channels", "${id.value}", .None),
         .UpsertRole(r) => {
             let obj = sanguicord.internal.Object.new()
             obj.put("id", "${r.id.value}"); obj.put("guild_id", "${r.guild_id.value}")
             obj.put("name", r.name); obj.put("permissions", "${r.permissions}")
-            ("roles", "${r.id.value}", .Some(obj.finish()))
+            .Some(("roles", "${r.id.value}", obj.finish()))
         },
-        .RemoveRole(del) => ("roles", "${del.role_id.value}", .None),
         .UpsertUser(u) => {
             let obj = sanguicord.internal.Object.new()
             obj.put("id", "${u.id.value}"); obj.put("username", u.username); obj.put("bot", u.bot)
-            ("users", "${u.id.value}", .Some(obj.finish()))
+            .Some(("users", "${u.id.value}", obj.finish()))
         },
         .UpsertMember(m) => {
             let obj = sanguicord.internal.Object.new()
             obj.put("guild_id", "${m.guild_id.value}"); obj.put("user_id", "${m.user.id.value}")
             if m.nick is .Some(n) { obj.put("nick", n) }
-            ("members", "${m.guild_id.value}:${m.user.id.value}", .Some(obj.finish()))
+            .Some(("members", "${m.guild_id.value}:${m.user.id.value}", obj.finish()))
         },
-        .RemoveMember(k) => ("members", "${k.guild_id.value}:${k.user_id.value}", .None),
         .UpsertMessage(m) => {
             let obj = sanguicord.internal.Object.new()
             obj.put("id", "${m.id.value}"); obj.put("channel_id", "${m.channel_id.value}")
+            if m.guild_id is .Some(g) { obj.put("guild_id", "${g.value}") }
             obj.put("author_id", "${m.author.id.value}"); obj.put("content", m.content)
-            ("messages", "${m.id.value}", .Some(obj.finish()))
+            .Some(("messages", "${m.id.value}", obj.finish()))
         },
-        .PatchMessage(p) => {
-            let obj = sanguicord.internal.Object.new()
-            obj.put("id", "${p.id.value}"); obj.put("channel_id", "${p.channel_id.value}")
-            if p.content is .Some(c) { obj.put("content", c) }
-            ("messages", "${p.id.value}", .Some(obj.finish()))
-        },
-        .RemoveMessage(id) => ("messages", "${id.value}", .None),
         .UpsertVoiceState(v) => {
             let gid = if v.guild_id is .Some(g) { g.value } else { 0u64 }
             let obj = sanguicord.internal.Object.new()
             obj.put("guild_id", "$gid"); obj.put("user_id", "${v.user_id.value}")
             if v.channel_id is .Some(c) { obj.put("channel_id", "${c.value}") }
-            ("voices", "$gid:${v.user_id.value}", .Some(obj.finish()))
+            .Some(("voices", "$gid:${v.user_id.value}", obj.finish()))
         },
-        .RemoveVoiceState(k) => ("voices", "${k.guild_id.value}:${k.user_id.value}", .None),
         .UpsertPresence(p) => {
             let gid = if p.guild_id is .Some(g) { g.value } else { 0u64 }
             let obj = sanguicord.internal.Object.new()
-            obj.put("user_id", "${p.user_id.value}"); obj.put("status", p.status)
-            ("presences", "$gid:${p.user_id.value}", .Some(obj.finish()))
+            obj.put("guild_id", "$gid"); obj.put("user_id", "${p.user_id.value}"); obj.put("status", p.status)
+            .Some(("presences", "$gid:${p.user_id.value}", obj.finish()))
         },
-        .RemovePresence(k) => ("presences", "${k.guild_id.value}:${k.user_id.value}", .None),
+        _ => .None,
     }
 }
 
-/// Apply one `CacheDelta` to Redis hashes (`HSET`, `HDEL`, or `DEL` on `ClearAll`).
+/// Apply one `CacheDelta` to Redis hashes (`HSET`, `HDEL`, or `DEL`), preserving outage flags,
+/// cascading child deletions, and merging partial message edits.
 pub fn RedisCacheClient.apply_delta(client: RedisCacheClient, delta: sanguicord.CacheDelta)
-    needs { std.sys.Net } fails { Error } {
-    let (bucket, field, value) = delta_summary_json(delta)
-    if bucket == "__clear__" {
-        let p = client.prefix
-        let _ = client.command([
-            "DEL", "${p}guilds", "${p}channels", "${p}roles", "${p}users",
-            "${p}members", "${p}messages", "${p}voices", "${p}presences",
-        ])?
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error } {
+    if delta_upsert_json(delta) is .Some((bucket, field, json)) {
+        let _ = client.command(["HSET", "${client.prefix}$bucket", field, json])?
         return
     }
-    let key = "${client.prefix}$bucket"
-    if value is .Some(json) {
-        let _ = client.command(["HSET", key, field, json])?
-    } else {
-        let _ = client.command(["HDEL", key, field])?
+    match delta {
+        .ClearAll => {
+            let p = client.prefix
+            let _ = client.command([
+                "DEL", "${p}guilds", "${p}channels", "${p}roles", "${p}users",
+                "${p}members", "${p}messages", "${p}voices", "${p}presences",
+            ])?
+        },
+        .RemoveGuild { guild_id, unavailable } => {
+            let gid_str = "${guild_id.value}"
+            if unavailable {
+                if client.command(["HGET", "${client.prefix}guilds", gid_str.clone()])? is .Some(existing) {
+                    let cur = std.json.Cursor.new(existing)
+                    let name = cur.str_or("name", "") ?? ""
+                    let obj = sanguicord.internal.Object.new()
+                    obj.put("id", gid_str); obj.put("name", name); obj.put("unavailable", true)
+                    let _ = client.command(["HSET", "${client.prefix}guilds", gid_str.clone(), obj.finish()])?
+                }
+                return
+            }
+            let _ = client.command(["HDEL", "${client.prefix}guilds", gid_str.clone()])?
+            for bucket in ["channels", "roles", "members", "messages", "voices", "presences"] {
+                client.prune_hash(bucket) { val =>
+                    let cur = std.json.Cursor.new(val)
+                    (cur.opt_str("guild_id") ?? .None) == .Some(gid_str.clone())
+                }?
+            }
+        },
+        .RemoveChannel(id) => {
+            let cid_str = "${id.value}"
+            let _ = client.command(["HDEL", "${client.prefix}channels", cid_str.clone()])?
+            for bucket in ["messages", "voices"] {
+                client.prune_hash(bucket) { val =>
+                    let cur = std.json.Cursor.new(val)
+                    (cur.opt_str("channel_id") ?? .None) == .Some(cid_str.clone())
+                }?
+            }
+        },
+        .PruneThreads { guild_id, channel_ids } => {
+            let gid_str = "${guild_id.value}"
+            client.prune_hash("channels") { val =>
+                let cur = std.json.Cursor.new(val)
+                if (cur.opt_str("guild_id") ?? .None) != .Some(gid_str.clone()) { return false }
+                let ch_type = cur.u64_or("type", 0) ?? 0
+                if ch_type != 10 && ch_type != 11 && ch_type != 12 { return false }
+                if channel_ids is .Some(parents) {
+                    let .Some(pid_str) = (cur.opt_str("parent_id") ?? .None) else { return false }
+                    let pid_opt: Option<u64> = try std.num.parse_u64(pid_str)
+                    let .Some(pid_u64) = pid_opt else { return false }
+                    return parents.contains(sanguicord.ChannelId { value: pid_u64 })
+                }
+                true
+            }?
+        },
+        .RemoveRole(del) => {
+            let _ = client.command(["HDEL", "${client.prefix}roles", "${del.role_id.value}"])?
+        },
+        .RemoveMember(k) => {
+            let _ = client.command(["HDEL", "${client.prefix}members", "${k.guild_id.value}:${k.user_id.value}"])?
+        },
+        .PatchMessage(p) => {
+            let field = "${p.id.value}"
+            let .Some(existing) = client.command(["HGET", "${client.prefix}messages", field.clone()])? else { return }
+            let cur = std.json.Cursor.new(existing)
+            if (cur.opt_str("channel_id") ?? .None) != .Some("${p.channel_id.value}") { return }
+            let author_id = if p.author is .Some(u) { "${u.id.value}" }
+                else { cur.str_or("author_id", "") ?? "" }
+            let content = if p.content is .Some(c) { c.clone() }
+                else { cur.str_or("content", "") ?? "" }
+            let obj = sanguicord.internal.Object.new()
+            obj.put("id", field)
+            obj.put("channel_id", "${p.channel_id.value}")
+            if (cur.opt_str("guild_id") ?? .None) is .Some(gid) { obj.put("guild_id", gid) }
+            if !author_id.is_empty() { obj.put("author_id", author_id) }
+            obj.put("content", content)
+            let _ = client.command(["HSET", "${client.prefix}messages", field.clone(), obj.finish()])?
+        },
+        .RemoveMessage(id) => {
+            let _ = client.command(["HDEL", "${client.prefix}messages", "${id.value}"])?
+        },
+        .RemoveVoiceState(k) => {
+            let _ = client.command(["HDEL", "${client.prefix}voices", "${k.guild_id.value}:${k.user_id.value}"])?
+        },
+        .RemovePresence(k) => {
+            let _ = client.command(["HDEL", "${client.prefix}presences", "${k.guild_id.value}:${k.user_id.value}"])?
+        },
+        _ => (),
     }
 }
 
 /// Store a complete JSON cache snapshot under `<prefix><key>` in Redis.
 pub fn RedisCacheClient.save_snapshot(client: RedisCacheClient, key: str, cache: sanguicord.Cache)
-    needs { std.sys.Net } fails { Error } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error } {
     let _ = client.command(["SET", "${client.prefix}$key", cache.export_snapshot()])?
 }
 
 /// Load a previously saved JSON cache snapshot from `<prefix><key>` in Redis into `cache`.
 pub fn RedisCacheClient.load_snapshot(client: RedisCacheClient, key: str, mut cache: sanguicord.Cache)
-    needs { std.sys.Net } fails { Error } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error } {
     let .Some(json) = client.command(["GET", "${client.prefix}$key"])? else {
         fail .Decode(.Empty)
     }
@@ -246,13 +465,14 @@ pub fn RedisCacheClient.load_snapshot(client: RedisCacheClient, key: str, mut ca
 
 /// Close the underlying Redis TCP socket cleanly.
 pub fn RedisCacheClient.close(move client: RedisCacheClient) needs { std.sys.Net } {
-    let RedisCacheClient { fd, prefix: _ } = move client
+    let RedisCacheClient { fd, rx, prefix: _, timeout_ms: _ } = move client
+    let _ = std.sync.Mutex.into_inner(move rx)
     std.sys.Net.close_quiet(move fd)
 }
 
 /// Concrete `CacheSync` layer streaming every Gateway `CacheDelta` to a Redis server over TCP.
 pub layer RedisCacheSync(cfg: RedisConfig): sanguicord.CacheSync
-    needs { std.sys.Net, std.sys.Stdio } fails { Error } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { Error } {
     let client: RedisCacheClient = RedisCacheClient.connect(cfg)?
     defer RedisCacheClient.close(move client)
     fn on_delta(delta: sanguicord.CacheDelta) {

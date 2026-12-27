@@ -30,10 +30,10 @@ pub fn main() -> u8 {
             )
             let track = sanguicord.voice.AudioTrack.from_ogg_opus("demo.opus", ogg.view_of())?
             // Seal with DAVE E2EE + AEAD AES-256-GCM RTP, then decrypt both layers
-            let dave_secret: [u8; 32] = [0x33u8; 32]
+            let dave_secret: [u8; 16] = [0x33u8; 16]
             let rtp_key: [u8; 32] = [0x77u8; 32]
             let dave_tx = sanguicord.voice.DaveSession.new(1, 1, dave_secret)
-            let dave_rx = sanguicord.voice.DaveSession.new(1, 1, [0x44u8; 32])
+            let dave_rx = sanguicord.voice.DaveSession.new(1, 1, [0x44u8; 16])
             dave_rx.set_peer_secret(bot_id, dave_secret)
             let rtp_tx = sanguicord.voice.RtpSender.new(.AeadAes256GcmRtpSize, 4242, rtp_key)
             let rtp_rx = sanguicord.voice.RtpReceiver.new(.AeadAes256GcmRtpSize, rtp_key)

@@ -95,9 +95,10 @@ test "buttons can update a message or open modern labels and modal submits expos
 }
 
 test "autocomplete respects partial numeric input and rejects message responses" {
-    let i = interaction(4, r#"{"name":"search","options":[{"name":"score","type":4,"value":"-","focused":true}]}"#)?
+    let i = interaction(4, r#"{"name":"search","options":[{"name":"score","type":4,"value":"-","focused":true},{"name":"other","type":4,"value":"abc","focused":false}]}"#)?
     let .Some(arg) = i.focused() else { fail std.Malformed { at: 1 } }
     assert arg.name == "score" && i.text("score") == .Some("-")
+    assert i.text("other") == .Some("abc")
     assert i.reply("no") is .Invalid(.InvalidInteraction)
     let out = i.suggest([Choice.integer("Minus one", -1)]).prepare()?
     assert out.requests[0].body.contains("\"type\":8")

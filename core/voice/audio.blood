@@ -53,22 +53,8 @@ priv fn read_le_u32_at(data: [u8], off: u64) -> u32 {
         (data[off + 2].to_u32() << 16) | (data[off + 3].to_u32() << 24)
 }
 
-priv fn append_ogg_page(mut out: Vec<u8>, header_type: u8, granule: u64, serial: u32,
-    seq: u32, packets: Vec<Vec<u8>>) {
-    let seg_table: Vec<u8> = []
-    let body: Vec<u8> = []
-    for pkt in packets {
-        let rem = pkt.len()
-        let off: u64 = 0
-        while rem >= 255 {
-            seg_table.push(255u8)
-            for i in off..(off + 255) { body.push(pkt[i]) }
-            off += 255
-            rem -= 255
-        }
-        seg_table.push(rem.to_u8())
-        for i in off..pkt.len() { body.push(pkt[i]) }
-    }
+priv fn push_ogg_page(mut out: Vec<u8>, header_type: u8, granule: u64, serial: u32,
+    seq: u32, seg_table: [u8], body: [u8]) {
     let page: Vec<u8> = [0x4Fu8, 0x67, 0x67, 0x53, 0, header_type]
     push_le_u64(mut page, granule)
     push_le_u32(mut page, serial)
@@ -86,9 +72,49 @@ priv fn append_ogg_page(mut out: Vec<u8>, header_type: u8, granule: u64, serial:
     for b in page { out.push(b) }
 }
 
+priv fn append_ogg_packets(mut out: Vec<u8>, initial_flags: u8, final_flags: u8,
+    granule: u64, serial: u32, mut seq: u32, packets: Vec<Vec<u8>>) {
+    let seg_table: Vec<u8> = []
+    let body: Vec<u8> = []
+    let page_flags: u8 = initial_flags
+    let finished_on_page = false
+    for pi in 0..packets.len() {
+        let pkt = packets[pi]
+        let rem = pkt.len()
+        let off: u64 = 0
+        loop {
+            if seg_table.len() == 255 {
+                let page_gran = if finished_on_page { granule } else { std.u64.MAX }
+                push_ogg_page(mut out, page_flags, page_gran, serial, seq, seg_table.view_of(), body.view_of())
+                seq += 1
+                seg_table.clear()
+                body.clear()
+                page_flags = 0x01u8
+                finished_on_page = false
+            }
+            if rem >= 255 {
+                seg_table.push(255u8)
+                for i in off..(off + 255) { body.push(pkt[i]) }
+                off += 255
+                rem -= 255
+            } else {
+                seg_table.push(rem.to_u8())
+                for i in off..pkt.len() { body.push(pkt[i]) }
+                finished_on_page = true
+                break
+            }
+        }
+    }
+    if !seg_table.is_empty() {
+        push_ogg_page(mut out, page_flags | final_flags, granule, serial, seq, seg_table.view_of(), body.view_of())
+        seq += 1
+    }
+}
+
 /// Encode raw 48 kHz Opus packets into a valid RFC 7845 Ogg-Opus container with CRC32 checksums.
 pub fn encode_ogg_opus(head: OpusHead, frames: Vec<Vec<u8>>) -> Vec<u8> {
     let out: Vec<u8> = []
+    let seq: u32 = 0
     // Page 0: OpusHead (BOS)
     let h_pkt: Vec<u8> = []
     for b in std.bytes.of_str("OpusHead").view_of() { h_pkt.push(b) }
@@ -99,17 +125,23 @@ pub fn encode_ogg_opus(head: OpusHead, frames: Vec<Vec<u8>>) -> Vec<u8> {
     let gain_u16 = (head.output_gain.to_i64() & 0xFFFF).to_u16()
     push_le_u16(mut h_pkt, gain_u16)
     h_pkt.push(head.channel_mapping_family)
-    append_ogg_page(mut out, 0x02u8, 0u64, 1u32, 0u32, [move h_pkt])
-    // Page 1: OpusTags
+    if head.channel_mapping_family != 0u8 {
+        // RFC 7845 Section 5.1.1 channel mapping table (stream count, coupled count, mapping).
+        h_pkt.push(head.channels)
+        h_pkt.push(0u8)
+        for ch in 0u8..head.channels { h_pkt.push(ch) }
+    }
+    append_ogg_packets(mut out, 0x02u8, 0x00u8, 0u64, 1u32, mut seq, [move h_pkt])
+    // Page 1: OpusTags (EOS when stream carries zero audio packets)
     let tags: Vec<u8> = []
     for b in std.bytes.of_str("OpusTags").view_of() { tags.push(b) }
     let vendor = std.bytes.of_str("Sanguicord")
     push_le_u32(mut tags, vendor.len().to_u32())
     for b in vendor.view_of() { tags.push(b) }
     push_le_u32(mut tags, 0u32)
-    append_ogg_page(mut out, 0x00u8, 0u64, 1u32, 1u32, [move tags])
-    // Audio pages (up to 32 frames per page to stay well within 255 segments)
-    let seq: u32 = 2
+    let tags_final: u8 = if frames.is_empty() { 0x04u8 } else { 0x00u8 }
+    append_ogg_packets(mut out, 0x00u8, tags_final, 0u64, 1u32, mut seq, [move tags])
+    // Audio pages (split across continuation pages automatically at 255 lacing segments)
     let granule: u64 = head.pre_skip.to_u64()
     let i: u64 = 0
     while i < frames.len() {
@@ -117,13 +149,12 @@ pub fn encode_ogg_opus(head: OpusHead, frames: Vec<Vec<u8>>) -> Vec<u8> {
         let count: u64 = 0
         while i < frames.len() && count < 32 {
             batch.push(frames[i].clone())
-            granule += OPUS_FRAME_SAMPLES.to_u64()
+            granule = std.u64.saturating_add(granule, OPUS_FRAME_SAMPLES.to_u64())
             i += 1
             count += 1
         }
-        let flags: u8 = if i >= frames.len() { 0x04u8 } else { 0x00u8 }
-        append_ogg_page(mut out, flags, granule, 1u32, seq, batch)
-        seq += 1
+        let final_flags: u8 = if i >= frames.len() { 0x04u8 } else { 0x00u8 }
+        append_ogg_packets(mut out, 0x00u8, final_flags, granule, 1u32, mut seq, batch)
     }
     out
 }
@@ -146,18 +177,39 @@ pub fn OggOpusReader.from_bytes(data: [u8]) -> OggOpusReader fails { VoiceError 
     let packets: Vec<Vec<u8>> = []
     let current: Vec<u8> = []
     let pos: u64 = 0
+    let page_idx: u64 = 0
+    let expected_serial: u32 = 0
+    let continuing = false
     while pos < data.len() {
         if pos + 27 > data.len() { fail .InvalidPacket }
         if data[pos] != 0x4Fu8 || data[pos + 1] != 0x67u8 ||
             data[pos + 2] != 0x67u8 || data[pos + 3] != 0x53u8 { fail .InvalidPacket }
         if data[pos + 4] != 0u8 { fail .UnsupportedVersion }
+        let header_type = data[pos + 5]
+        let is_cont = (header_type & 0x01u8) != 0u8
+        let is_bos = (header_type & 0x02u8) != 0u8
+        let serial = read_le_u32_at(data, pos + 14)
+        if page_idx == 0 {
+            if !is_bos || is_cont { fail .InvalidPacket }
+            expected_serial = serial
+        } else {
+            if is_bos || serial != expected_serial { fail .InvalidPacket }
+            if is_cont != continuing { fail .InvalidPacket }
+        }
         let seg_count = data[pos + 26].to_u64()
         let seg_start = pos + 27
         let body_start = seg_start + seg_count
         if body_start > data.len() { fail .InvalidPacket }
         let body_len: u64 = 0
         for s in 0..seg_count { body_len += data[seg_start + s].to_u64() }
-        if body_start + body_len > data.len() { fail .InvalidPacket }
+        let page_end = body_start + body_len
+        if page_end > data.len() { fail .InvalidPacket }
+        // Verify RFC 3533 Ogg page CRC-32 with checksum field zeroed.
+        let stored_crc = read_le_u32_at(data, pos + 22)
+        let crc_buf: Vec<u8> = []
+        for idx in pos..page_end { crc_buf.push(data[idx]) }
+        crc_buf[22] = 0u8; crc_buf[23] = 0u8; crc_buf[24] = 0u8; crc_buf[25] = 0u8
+        if ogg_crc32(crc_buf.view_of()) != stored_crc { fail .InvalidPacket }
         let body_pos = body_start
         for s in 0..seg_count {
             let slen = data[seg_start + s].to_u64()
@@ -167,9 +219,11 @@ pub fn OggOpusReader.from_bytes(data: [u8]) -> OggOpusReader fails { VoiceError 
                 packets.push(std.mem.take(mut current))
             }
         }
-        pos = body_start + body_len
+        continuing = !current.is_empty()
+        pos = page_end
+        page_idx += 1
     }
-    if packets.len() < 2 { fail .InvalidPacket }
+    if continuing || packets.len() < 2 { fail .InvalidPacket }
     let h = packets[0]
     if h.len() < 19 || !starts_with_ascii(h.view_of(), "OpusHead") { fail .InvalidPacket }
     let version = h[8]
@@ -181,7 +235,21 @@ pub fn OggOpusReader.from_bytes(data: [u8]) -> OggOpusReader fails { VoiceError 
     let gain_raw = read_le_u16_at(h.view_of(), 16).to_i64()
     let output_gain: i16 = if gain_raw >= 32768 { (gain_raw - 65536).to_i16() } else { gain_raw.to_i16() }
     let mapping = h[18]
-    if !starts_with_ascii(packets[1].view_of(), "OpusTags") { fail .InvalidPacket }
+    if mapping != 0u8 && h.len() < 21 + channels.to_u64() { fail .InvalidPacket }
+    let tags = packets[1]
+    if tags.len() < 16 || !starts_with_ascii(tags.view_of(), "OpusTags") { fail .InvalidPacket }
+    let vendor_len = read_le_u32_at(tags.view_of(), 8).to_u64()
+    if vendor_len > tags.len() - 16 { fail .InvalidPacket }
+    let comment_pos: u64 = 12 + vendor_len
+    let comment_count = read_le_u32_at(tags.view_of(), comment_pos).to_u64()
+    comment_pos += 4
+    for _ in 0..comment_count {
+        if comment_pos + 4 > tags.len() { fail .InvalidPacket }
+        let clen = read_le_u32_at(tags.view_of(), comment_pos).to_u64()
+        comment_pos += 4
+        if clen > tags.len() - comment_pos { fail .InvalidPacket }
+        comment_pos += clen
+    }
     let audio: Vec<Vec<u8>> = []
     for i in 2..packets.len() {
         if !packets[i].is_empty() { audio.push(packets[i].clone()) }
@@ -256,15 +324,15 @@ priv fn read_ebml_vint(data: [u8], pos: u64) -> (u64, u64, bool) fails { VoiceEr
     (val, pos + width, all_ones)
 }
 
-priv fn extract_block_frames(block: [u8], mut out: Vec<Vec<u8>>) fails { VoiceError } {
-    if block.len() < 4 { fail .InvalidPacket }
-    let (_, after_track, _) = read_ebml_vint(block, 0)?
+priv fn extract_block_frames(block: [u8], opus_tracks: Vec<u64>, mut out: Vec<Vec<u8>>) fails { VoiceError } {
+    if block.len() < 4 || block.len() > 0x00FF_FFFF_FFFF_FFFFu64 { fail .InvalidPacket }
+    let (track_num, after_track, _) = read_ebml_vint(block, 0)?
+    if !opus_tracks.contains(track_num) { return }
     if after_track + 3 > block.len() { fail .InvalidPacket }
     let flags = block[after_track + 2]
     let lacing = (flags >> 1) & 0x03u8
     let payload_start = after_track + 3
     if lacing == 0u8 {
-        // No lacing: single Opus frame
         let frame: Vec<u8> = []
         for i in payload_start..block.len() { frame.push(block[i]) }
         if !frame.is_empty() { out.push(move frame) }
@@ -273,25 +341,35 @@ priv fn extract_block_frames(block: [u8], mut out: Vec<Vec<u8>>) fails { VoiceEr
     if payload_start >= block.len() { fail .InvalidPacket }
     let frame_count = block[payload_start].to_u64() + 1
     let p = payload_start + 1
+    if frame_count == 1 && (lacing == 1u8 || lacing == 3u8) {
+        let frame: Vec<u8> = []
+        for i in p..block.len() { frame.push(block[i]) }
+        if !frame.is_empty() { out.push(move frame) }
+        return
+    }
     if lacing == 1u8 {
-        // Xiph lacing
+        // Xiph lacing (track remaining byte budget via subtraction to avoid overflow traps).
         let sizes: Vec<u64> = []
-        let used: u64 = 0
+        let rem_budget = block.len() - p
         for _ in 0..(frame_count - 1) {
             let sz: u64 = 0
             loop {
                 if p >= block.len() { fail .InvalidPacket }
                 let b = block[p].to_u64()
                 p += 1
+                if rem_budget == 0 { fail .InvalidPacket }
+                rem_budget -= 1
+                if b > rem_budget || b > std.u64.MAX - sz { fail .InvalidPacket }
                 sz += b
                 if b < 255 { break }
             }
+            if sz > rem_budget { fail .InvalidPacket }
+            rem_budget -= sz
             sizes.push(sz)
-            used += sz
         }
-        if p + used > block.len() { fail .InvalidPacket }
-        sizes.push(block.len() - p - used)
+        sizes.push(rem_budget)
         for sz in sizes {
+            if sz > block.len() - p { fail .InvalidPacket }
             let frame: Vec<u8> = []
             for k in 0..sz { frame.push(block[p + k]) }
             p += sz
@@ -309,28 +387,37 @@ priv fn extract_block_frames(block: [u8], mut out: Vec<Vec<u8>>) fails { VoiceEr
             if !frame.is_empty() { out.push(move frame) }
         }
     } else {
-        // EBML lacing (lacing == 3)
+        // EBML lacing (lacing == 3): overflow-free signed deltas and remaining-budget tracking.
         let (first_sz, next_p, _) = read_ebml_vint(block, p)?
         p = next_p
+        let data_len = block.len() - p
+        if first_sz > data_len { fail .InvalidPacket }
         let sizes: Vec<u64> = [first_sz]
         let prev = first_sz.to_i64()
-        let used = first_sz
+        let rem_budget = data_len - first_sz
         for _ in 1..(frame_count - 1) {
             let start_p = p
             let (raw_delta, np, _) = read_ebml_vint(block, p)?
             let width = np - start_p
-            let bias: i64 = (1i64 << (width * 7 - 1).to_i64()) - 1
+            if width == 0 || width > 8 || raw_delta > 0x00FF_FFFF_FFFF_FFFFu64 {
+                fail .InvalidPacket
+            }
+            let delta_bytes = np - start_p
+            if delta_bytes > rem_budget { fail .InvalidPacket }
+            rem_budget -= delta_bytes
+            let shift = (width * 7 - 1).to_i64()
+            let bias: i64 = (1i64 << shift) - 1
             let next_sz = prev + (raw_delta.to_i64() - bias)
-            if next_sz < 0 { fail .InvalidPacket }
+            if next_sz < 0 || next_sz.to_u64() > rem_budget { fail .InvalidPacket }
             let sz_u = next_sz.to_u64()
             sizes.push(sz_u)
             prev = next_sz
-            used += sz_u
+            rem_budget -= sz_u
             p = np
         }
-        if p + used > block.len() { fail .InvalidPacket }
-        sizes.push(block.len() - p - used)
+        sizes.push(rem_budget)
         for sz in sizes {
+            if sz > block.len() - p { fail .InvalidPacket }
             let frame: Vec<u8> = []
             for k in 0..sz { frame.push(block[p + k]) }
             p += sz
@@ -339,26 +426,95 @@ priv fn extract_block_frames(block: [u8], mut out: Vec<Vec<u8>>) fails { VoiceEr
     }
 }
 
-priv fn scan_ebml_container(data: [u8], start: u64, end: u64, depth: u64, mut frames: Vec<Vec<u8>>)
+priv fn is_segment_child_id(id: u64) -> bool {
+    id == 0x1F43_B675u64 || id == 0x1654_AE6Bu64 || id == 0x1549_A966u64 ||
+        id == 0x1C53_BB6Bu64 || id == 0x1254_C367u64 || id == 0x114D_9B74u64 ||
+        id == 0x1941_A469u64 || id == 0x1043_A770u64
+}
+
+priv fn read_uint_be(data: [u8]) -> u64 fails { VoiceError } {
+    if data.len() > 8 { fail .InvalidPacket }
+    let out: u64 = 0
+    for b in data { out = (out << 8) | b.to_u64() }
+    out
+}
+
+priv fn is_opus_codec_id(data: [u8]) -> bool {
+    let target = std.bytes.of_str("A_OPUS")
+    if data.len() != target.len() { return false }
+    for i in 0..target.len() {
+        if data[i] != target.byte(i) { return false }
+    }
+    true
+}
+
+priv fn parse_webm_tracks(data: [u8], start: u64, end: u64, mut opus_tracks: Vec<u64>)
     fails { VoiceError } {
-    if depth > 8 { fail .InvalidPacket }
     let pos = start
     while pos < end {
         let (id, p1) = read_ebml_id(data, pos)?
         let (size, p2, unknown) = read_ebml_vint(data, p1)?
-        let elem_end = if unknown { end } else {
-            if size > end - p2 { fail .InvalidPacket }
-            p2 + size
-        }
-        if id == 0x1853_8067u64 || id == 0x1F43_B675u64 || id == 0xA0u64 {
-            // Segment, Cluster, or BlockGroup: descend into children
-            scan_ebml_container(data, p2, elem_end, depth + 1, mut frames)?
-        } else if id == 0xA3u64 || id == 0xA1u64 {
-            // SimpleBlock or Block
-            extract_block_frames(data[p2..elem_end], mut frames)?
+        if unknown || size > end - p2 { fail .InvalidPacket }
+        let elem_end = p2 + size
+        if id == 0xAEu64 {
+            // TrackEntry
+            let track_num: Option<u64> = .None
+            let is_opus = false
+            let tpos = p2
+            while tpos < elem_end {
+                let (tid, tp1) = read_ebml_id(data, tpos)?
+                let (tsize, tp2, tunk) = read_ebml_vint(data, tp1)?
+                if tunk || tsize > elem_end - tp2 { fail .InvalidPacket }
+                let te = tp2 + tsize
+                if tid == 0xD7u64 {
+                    track_num = .Some(read_uint_be(data[tp2..te])?)
+                } else if tid == 0x86u64 {
+                    is_opus = is_opus_codec_id(data[tp2..te])
+                }
+                tpos = te
+            }
+            if is_opus && track_num is .Some(tn) && !opus_tracks.contains(tn) {
+                opus_tracks.push(tn)
+            }
         }
         pos = elem_end
     }
+}
+
+priv fn scan_ebml_block_group(data: [u8], start: u64, end: u64, opus_tracks: Vec<u64>,
+    mut frames: Vec<Vec<u8>>) fails { VoiceError } {
+    let pos = start
+    while pos < end {
+        let (id, p1) = read_ebml_id(data, pos)?
+        let (size, p2, unknown) = read_ebml_vint(data, p1)?
+        if unknown || size > end - p2 { fail .InvalidPacket }
+        let elem_end = p2 + size
+        if id == 0xA1u64 {
+            extract_block_frames(data[p2..elem_end], opus_tracks, mut frames)?
+        }
+        pos = elem_end
+    }
+}
+
+priv fn scan_ebml_cluster(data: [u8], start: u64, end: u64, unknown_cluster: bool,
+    opus_tracks: Vec<u64>, mut frames: Vec<Vec<u8>>) -> u64 fails { VoiceError } {
+    let pos = start
+    while pos < end {
+        let (id, p1) = read_ebml_id(data, pos)?
+        if unknown_cluster && is_segment_child_id(id) {
+            return pos
+        }
+        let (size, p2, unknown) = read_ebml_vint(data, p1)?
+        if unknown || size > end - p2 { fail .InvalidPacket }
+        let elem_end = p2 + size
+        if id == 0xA0u64 {
+            scan_ebml_block_group(data, p2, elem_end, opus_tracks, mut frames)?
+        } else if id == 0xA3u64 {
+            extract_block_frames(data[p2..elem_end], opus_tracks, mut frames)?
+        }
+        pos = elem_end
+    }
+    pos
 }
 
 /// Pure-Blood WebM / Matroska EBML demuxer extracting Opus frames from Clusters and SimpleBlocks.
@@ -370,9 +526,51 @@ pub struct WebmOpusReader {
 /// Parse a WebM/Matroska container buffer and extract all Opus audio packets.
 pub fn WebmOpusReader.from_bytes(data: [u8]) -> WebmOpusReader fails { VoiceError } {
     if data.len() < 4 { fail .InvalidPacket }
+    let saw_ebml = false
+    let opus_tracks: Vec<u64> = []
     let frames: Vec<Vec<u8>> = []
-    scan_ebml_container(data, 0, data.len(), 0, mut frames)?
-    if frames.is_empty() { fail .InvalidPacket }
+    let pos: u64 = 0
+    while pos < data.len() {
+        let (id, p1) = read_ebml_id(data, pos)?
+        let (size, p2, unknown) = read_ebml_vint(data, p1)?
+        if id == 0x1A45_DFA3u64 {
+            if unknown || size > data.len() - p2 { fail .InvalidPacket }
+            saw_ebml = true
+            pos = p2 + size
+            continue
+        }
+        if id != 0x1853_8067u64 {
+            if unknown || size > data.len() - p2 { fail .InvalidPacket }
+            pos = p2 + size
+            continue
+        }
+        if !saw_ebml { fail .InvalidPacket }
+        let seg_end = if unknown { data.len() } else {
+            if size > data.len() - p2 { fail .InvalidPacket }
+            p2 + size
+        }
+        let spos = p2
+        while spos < seg_end {
+            let (cid, cp1) = read_ebml_id(data, spos)?
+            let (csize, cp2, cunk) = read_ebml_vint(data, cp1)?
+            if cid == 0x1F43_B675u64 {
+                let cend = if cunk { seg_end } else {
+                    if csize > seg_end - cp2 { fail .InvalidPacket }
+                    cp2 + csize
+                }
+                spos = scan_ebml_cluster(data, cp2, cend, cunk, opus_tracks, mut frames)?
+            } else if cid == 0x1654_AE6Bu64 {
+                if cunk || csize > seg_end - cp2 { fail .InvalidPacket }
+                parse_webm_tracks(data, cp2, cp2 + csize, mut opus_tracks)?
+                spos = cp2 + csize
+            } else {
+                if cunk || csize > seg_end - cp2 { fail .InvalidPacket }
+                spos = cp2 + csize
+            }
+        }
+        pos = seg_end
+    }
+    if !saw_ebml || opus_tracks.is_empty() || frames.is_empty() { fail .InvalidPacket }
     WebmOpusReader { frames: move frames }
 }
 

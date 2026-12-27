@@ -70,13 +70,13 @@ pub fn suppress_embed(url: str) -> str { "<$url>" }
 
 /// Escape Discord Markdown control characters in untrusted user text.
 pub fn escape_markdown(text: str) -> str {
-    let out = ""
+    let out = std.bytes.Bytes.new()
     for i in 0..text.len() {
         let ch = text.byte(i)
         if ch == '\\' || ch == '*' || ch == '_' || ch == '~' || ch == '`' || ch == '|' || ch == '>' {
-            out.push("\\")
+            out.push_byte('\\')
         }
-        out.push(text[i..i+1])
+        out.push_byte(ch)
     }
-    out
+    out.to_str() ?? text.clone()
 }

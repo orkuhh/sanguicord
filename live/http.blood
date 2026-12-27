@@ -85,10 +85,7 @@ priv fn execute(auth: str, move unsigned: http.ClientRequest) -> sanguicord.rest
         let response = send(request)?
         let outcome = response.outcome(retries) catch { e => fail .Rest(e) }
         match outcome {
-            .Sent { wait_ms } => {
-                pause(wait_ms)?
-                return response
-            },
+            .Sent { .. } => return response,
             .Retry { after_ms } => {
                 pause(after_ms)?
                 retries += 1

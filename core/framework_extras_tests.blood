@@ -42,11 +42,16 @@ test "profile edit, group DM, sticker packs, join requests, event exceptions, in
     assert Invite.add_target_user("abc", uid)?.method is .Put
     assert Invite.remove_target_user("abc", uid)?.method is .Delete
     assert Invite.target_users_job_status("abc")?.path == "/api/v10/invites/abc/target-users/job-status"
-    // Lobbies
-    let lob_create = Lobby.create(.Some("room_secret"), [LobbyMember { id: uid, flags: 1 }])?
+    // Lobbies: PUT /lobbies with secret (no members), POST /lobbies with members (no secret)
+    let lob_join = Lobby.create(.Some("room_secret"), [])?
+    assert lob_join.method is .Put && lob_join.path == "/api/v10/lobbies"
+    let lob_create = Lobby.create(.None, [LobbyMember { id: uid, flags: 1 }])?
     assert lob_create.method is .Post && lob_create.path == "/api/v10/lobbies"
+    assert (try Lobby.create(.Some("room_secret"), [LobbyMember { id: uid, flags: 1 }])) is .Err(.InvalidPayload)
     let lob_id = LobbyId { value: 600 }
     assert Lobby.add_member(lob_id, uid, 1)?.method is .Put
+    assert Lobby.add_member(lob_id, uid, 0)?.body == "{}"
+    assert (try Lobby.add_member(lob_id, uid, 2)) is .Err(.InvalidPayload)
     assert Lobby.link_channel(lob_id, .Some(ch))?.method is .Patch
     assert Lobby.send_message(lob_id, "GLHF!")?.path == "/api/v10/lobbies/600/messages"
     let lob = ok_json(

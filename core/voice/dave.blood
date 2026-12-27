@@ -198,52 +198,154 @@ pub fn dave_decrypt_frame(key: [u8; 16], frame: [u8]) -> (Vec<u8>, u32) fails { 
     (move out, truncated_nonce)
 }
 
-/// Per-sender HKDF-SHA256 generation key ratchet deriving 16-byte DAVE AES-128-GCM keys.
-pub struct DaveKeyRatchet {
-    priv base_secret: Vec<u8>,
+priv fn mls_derive_tree_secret(secret: [u8], label: str, generation: u32, out_len: u64)
+    -> Vec<u8> fails { VoiceError } {
+    // RFC 9420 Section 8 ExpandWithLabel / DeriveTreeSecret with "MLS 1.0 " prefix and BE u32 generation.
+    let full_label = "MLS 1.0 $label"
+    if full_label.len() > 255 || out_len > 65535 { fail .AuthenticationFailed }
+    let kdf_label: Vec<u8> = [
+        ((out_len >> 8) & 0xFF).to_u8(),
+        (out_len & 0xFF).to_u8(),
+        full_label.len().to_u8(),
+    ]
+    for b in std.bytes.of_str(full_label).view_of() { kdf_label.push(b) }
+    kdf_label.push(4u8)
+    kdf_label.push(((generation >> 24) & 0xFF).to_u8())
+    kdf_label.push(((generation >> 16) & 0xFF).to_u8())
+    kdf_label.push(((generation >> 8) & 0xFF).to_u8())
+    kdf_label.push((generation & 0xFF).to_u8())
+    let raw = std.crypto.hkdf_sha256_expand(secret, kdf_label.view_of(), out_len)
+        ?? fail .AuthenticationFailed
+    if raw.len() != out_len { fail .AuthenticationFailed }
+    move raw
 }
 
-/// Create a per-sender DAVE key ratchet seeded by an MLS-exported 32-byte sender base secret.
-pub fn DaveKeyRatchet.new(base_secret: [u8; 32]) -> DaveKeyRatchet {
-    let owned: Vec<u8> = []
-    for b in base_secret { owned.push(b) }
-    DaveKeyRatchet { base_secret: move owned }
-}
-
-/// Derive the 16-byte AES-128-GCM media key for DAVE nonce `generation` (`truncated_nonce >> 24`).
-pub fn DaveKeyRatchet.key_for_generation(ratchet: DaveKeyRatchet, generation: u8)
-    -> [u8; 16] fails { VoiceError } {
-    if ratchet.base_secret.len() != 32 { fail .AuthenticationFailed }
-    let salt: [u8; 1] = [generation]
-    let prk = std.crypto.hkdf_sha256_extract(salt, ratchet.base_secret.view_of())
-    let info = std.bytes.of_str("Discord DAVE AES128GCM Key")
-    let raw = std.crypto.hkdf_sha256_expand(prk, info.view_of(), 16) ?? fail .AuthenticationFailed
-    if raw.len() != 16 { fail .AuthenticationFailed }
+priv fn to_key16(bytes: [u8]) -> [u8; 16] fails { VoiceError } {
+    if bytes.len() != 16 { fail .AuthenticationFailed }
     let key: [u8; 16] = [0u8; 16]
-    for i in 0..16 { key[i] = raw[i] }
+    for i in 0..16 { key[i] = bytes[i] }
     key
 }
 
-/// Zeroize the underlying 32-byte sender base secret.
-pub fn DaveKeyRatchet.clear(mut ratchet: DaveKeyRatchet) { ratchet.base_secret.zeroize() }
+@derive(Copy)
+priv struct CachedGenKey {
+    generation: u32,
+    key: [u8; 16],
+}
+
+/// Forward-secret per-sender MLS HashRatchet deriving 16-byte DAVE AES-128-GCM keys (RFC 9420 Section 9.1).
+pub struct DaveKeyRatchet {
+    priv current_secret: Vec<u8>,
+    priv next_generation: u32 = 0,
+    priv exhausted: bool = false,
+    priv recent: Vec<CachedGenKey> = [],
+}
+
+/// Create a per-sender DAVE key ratchet seeded by a 16-byte secret from
+/// `MLS-Exporter("Discord Secure Frames v0", littleEndianSenderID, 16)`.
+pub fn DaveKeyRatchet.new(base_secret: [u8; 16]) -> DaveKeyRatchet {
+    let owned: Vec<u8> = []
+    for b in base_secret { owned.push(b) }
+    DaveKeyRatchet { current_secret: move owned }
+}
+
+priv fn ratchet_step_key(secret: [u8], generation: u32) -> ([u8; 16], Vec<u8>) fails { VoiceError } {
+    let key_vec = mls_derive_tree_secret(secret, "key", generation, 16)?
+    let key = to_key16(key_vec.view_of())?
+    key_vec.zeroize()
+    let next_sec = mls_derive_tree_secret(secret, "secret", generation, 16)?
+    (key, move next_sec)
+}
+
+priv fn DaveKeyRatchet.peek_key(ratchet: DaveKeyRatchet, generation: u32) -> [u8; 16] fails { VoiceError } {
+    for entry in ratchet.recent {
+        if entry.generation == generation { return entry.key }
+    }
+    if ratchet.exhausted || ratchet.current_secret.len() != 16 || generation < ratchet.next_generation {
+        fail .ReplayDetected
+    }
+    if generation - ratchet.next_generation > 256 { fail .AuthenticationFailed }
+    let tmp = ratchet.current_secret.clone()
+    defer tmp.zeroize()
+    let g = ratchet.next_generation
+    loop {
+        let (key, next_sec) = ratchet_step_key(tmp.view_of(), g)?
+        tmp.zeroize()
+        tmp = move next_sec
+        if g == generation { return key }
+        if g == 0xFFFF_FFFF { fail .AuthenticationFailed }
+        g += 1
+    }
+}
+
+/// Advance the ratchet through `generation`, zeroizing superseded secrets while caching up to 4 recent keys.
+pub fn DaveKeyRatchet.key_for_generation(mut ratchet: DaveKeyRatchet, generation: u32)
+    -> [u8; 16] fails { VoiceError } {
+    for entry in ratchet.recent {
+        if entry.generation == generation { return entry.key }
+    }
+    if ratchet.exhausted || ratchet.current_secret.len() != 16 || generation < ratchet.next_generation {
+        fail .ReplayDetected
+    }
+    if generation - ratchet.next_generation > 256 { fail .AuthenticationFailed }
+    while ratchet.next_generation <= generation {
+        let g = ratchet.next_generation
+        let (key, next_sec) = ratchet_step_key(ratchet.current_secret.view_of(), g)?
+        ratchet.current_secret.zeroize()
+        ratchet.current_secret = move next_sec
+        if ratchet.recent.len() >= 4 {
+            let oldest_idx: u64 = 0
+            for idx in 1..ratchet.recent.len() {
+                if ratchet.recent[idx].generation < ratchet.recent[oldest_idx].generation {
+                    oldest_idx = idx
+                }
+            }
+            for z in 0..16 { ratchet.recent[oldest_idx].key[z] = 0u8 }
+            ratchet.recent[oldest_idx] = CachedGenKey { generation: g, key }
+        } else {
+            ratchet.recent.push(CachedGenKey { generation: g, key })
+        }
+        if g == 0xFFFF_FFFF {
+            ratchet.exhausted = true
+            ratchet.current_secret.zeroize()
+            if g == generation { return key }
+            break
+        }
+        ratchet.next_generation = g + 1
+        if g == generation { return key }
+    }
+    fail .AuthenticationFailed
+}
+
+/// Zeroize the underlying ratchet secret and every cached generation key.
+pub fn DaveKeyRatchet.clear(mut ratchet: DaveKeyRatchet) {
+    ratchet.current_secret.zeroize()
+    for i in 0..ratchet.recent.len() {
+        for z in 0..16 { ratchet.recent[i].key[z] = 0u8 }
+    }
+    ratchet.recent.clear()
+    ratchet.exhausted = true
+}
 
 priv struct PeerRatchet {
     user_id: sanguicord.UserId,
     ratchet: DaveKeyRatchet,
     highest_nonce: Option<u32>,
+    replay_window: u64 = 0,
 }
 
-/// Stateful DAVE E2EE media session managing local encryption, peer key ratchets, and replay protection.
+/// Stateful DAVE E2EE media session managing local encryption, peer key ratchets, and sliding replay window.
 pub struct DaveSession {
     pub protocol_version: u64,
     pub epoch: u64,
     priv local_ratchet: DaveKeyRatchet,
     priv outbound_nonce: u32 = 0,
+    priv outbound_exhausted: bool = false,
     priv peers: Vec<PeerRatchet> = [],
 }
 
-/// Initialize a DAVE E2EE media session from the local sender's 32-byte MLS-exported secret.
-pub fn DaveSession.new(protocol_version: u64, epoch: u64, local_secret: [u8; 32]) -> DaveSession {
+/// Initialize a DAVE E2EE media session from the local sender's 16-byte MLS-exported secret.
+pub fn DaveSession.new(protocol_version: u64, epoch: u64, local_secret: [u8; 16]) -> DaveSession {
     DaveSession {
         protocol_version,
         epoch,
@@ -251,16 +353,29 @@ pub fn DaveSession.new(protocol_version: u64, epoch: u64, local_secret: [u8; 32]
     }
 }
 
-/// Register or rotate a remote participant's 32-byte MLS-exported sender secret.
-pub fn DaveSession.set_peer_secret(mut session: DaveSession, user_id: sanguicord.UserId, secret: [u8; 32]) {
+/// Rotate the local sender's 16-byte MLS-exported secret for a new epoch without wiping peer ratchets.
+pub fn DaveSession.set_local_secret(mut session: DaveSession, epoch: u64, local_secret: [u8; 16]) {
+    session.local_ratchet.clear()
+    session.local_ratchet = DaveKeyRatchet.new(local_secret)
+    session.epoch = epoch
+    session.outbound_nonce = 0
+    session.outbound_exhausted = false
+}
+
+/// Register or rotate a remote participant's 16-byte MLS-exported sender secret.
+pub fn DaveSession.set_peer_secret(mut session: DaveSession, user_id: sanguicord.UserId, secret: [u8; 16]) {
     for i in 0..session.peers.len() {
         if session.peers[i].user_id == user_id {
             session.peers[i].ratchet.clear()
-            session.peers[i] = PeerRatchet { user_id, ratchet: DaveKeyRatchet.new(secret), highest_nonce: .None }
+            session.peers[i] = PeerRatchet {
+                user_id, ratchet: DaveKeyRatchet.new(secret), highest_nonce: .None, replay_window: 0,
+            }
             return
         }
     }
-    session.peers.push(PeerRatchet { user_id, ratchet: DaveKeyRatchet.new(secret), highest_nonce: .None })
+    session.peers.push(PeerRatchet {
+        user_id, ratchet: DaveKeyRatchet.new(secret), highest_nonce: .None, replay_window: 0,
+    })
 }
 
 /// Remove a disconnected participant and zeroize their ratchet secret.
@@ -276,18 +391,24 @@ pub fn DaveSession.remove_peer(mut session: DaveSession, user_id: sanguicord.Use
 }
 
 /// Encrypt an outbound Opus frame under the current local DAVE ratchet and increment the truncated nonce.
+/// Refuses to wrap `outbound_nonce` to prevent AES-GCM `(key, nonce)` reuse.
 pub fn DaveSession.encrypt_opus(mut session: DaveSession, opus_frame: [u8]) -> Vec<u8> fails { VoiceError } {
     if is_opus_silence(opus_frame) { return opus_silence() }
+    if session.outbound_exhausted { fail .AuthenticationFailed }
     let nonce = session.outbound_nonce
-    let gen = ((nonce >> 24) & 0xFF).to_u8()
+    let gen = (nonce >> 24) & 0xFFu32
     let key = session.local_ratchet.key_for_generation(gen)?
     let empty_ranges: Vec<UnencryptedRange> = []
     let out = dave_encrypt_frame(key, nonce, opus_frame, empty_ranges)?
-    session.outbound_nonce = std.u32.wrapping_add(session.outbound_nonce, 1)
+    if nonce == 0xFFFF_FFFFu32 {
+        session.outbound_exhausted = true
+    } else {
+        session.outbound_nonce = nonce + 1
+    }
     out
 }
 
-/// Decrypt an inbound DAVE Opus frame from `user_id` with replay rejection.
+/// Decrypt an inbound DAVE Opus frame from `user_id` with a 64-packet sliding replay window.
 pub fn DaveSession.decrypt_opus(mut session: DaveSession, user_id: sanguicord.UserId, frame: [u8])
     -> Vec<u8> fails { VoiceError } {
     if is_opus_silence(frame) { return opus_silence() }
@@ -303,11 +424,34 @@ pub fn DaveSession.decrypt_opus(mut session: DaveSession, user_id: sanguicord.Us
     let (nonce_u64, _) = decode_uleb128(frame, footer_start + 8)?
     if nonce_u64 > 0xFFFF_FFFF { fail .InvalidPacket }
     let nonce = nonce_u64.to_u32()
-    if session.peers[pos].highest_nonce is .Some(prev) && nonce <= prev { fail .ReplayDetected }
-    let gen = ((nonce >> 24) & 0xFF).to_u8()
-    let key = session.peers[pos].ratchet.key_for_generation(gen)?
+    if session.peers[pos].highest_nonce is .Some(prev) && nonce <= prev {
+        let diff = (prev - nonce).to_u64()
+        if diff >= 64 || (session.peers[pos].replay_window & (1u64 << diff)) != 0 {
+            fail .ReplayDetected
+        }
+    }
+    let gen = (nonce >> 24) & 0xFFu32
+    // Peek key without advancing live ratchet until AEAD authentication succeeds.
+    let key = session.peers[pos].ratchet.peek_key(gen)?
     let (plain, verified_nonce) = dave_decrypt_frame(key, frame)?
-    session.peers[pos].highest_nonce = .Some(verified_nonce)
+    let _ = session.peers[pos].ratchet.key_for_generation(gen)?
+    if session.peers[pos].highest_nonce is .Some(prev) {
+        if verified_nonce > prev {
+            let shift = (verified_nonce - prev).to_u64()
+            session.peers[pos].replay_window = if shift >= 64 {
+                1u64
+            } else {
+                (session.peers[pos].replay_window << shift) | 1u64
+            }
+            session.peers[pos].highest_nonce = .Some(verified_nonce)
+        } else {
+            let diff = (prev - verified_nonce).to_u64()
+            session.peers[pos].replay_window |= 1u64 << diff
+        }
+    } else {
+        session.peers[pos].highest_nonce = .Some(verified_nonce)
+        session.peers[pos].replay_window = 1u64
+    }
     move plain
 }
 
@@ -325,7 +469,8 @@ pub enum DaveMlsAction {
     SendCommitWelcome(Vec<u8>),
     TransitionReady(u16),
     InvalidCommitWelcome(u16),
-    UpdateLocalSecret { epoch: u64, secret: [u8; 32] },
+    UpdateLocalSecret { epoch: u64, secret: [u8; 16] },
+    DisableDave,
 }
 
 /// Capability-free extension point for plugging an MLS RFC 9420 engine (such as `libdave` via FFI) into Voice v8.
@@ -335,6 +480,23 @@ pub service DaveMlsProvider default PassthroughDaveMls {
     fn on_proposals(payload: [u8]) -> DaveMlsAction
     fn on_commit(transition_id: u16, commit: [u8]) -> DaveMlsAction
     fn on_welcome(transition_id: u16, welcome: [u8]) -> DaveMlsAction
+    fn on_clients_connect(user_ids: Vec<sanguicord.UserId>) -> DaveMlsAction {
+        let _ = user_ids
+        .None
+    }
+    fn on_client_disconnect(user_id: sanguicord.UserId) -> DaveMlsAction {
+        let _ = user_id
+        .None
+    }
+    fn on_prepare_transition(protocol_version: u64, transition_id: u16) -> DaveMlsAction {
+        let _ = protocol_version
+        let _ = transition_id
+        .None
+    }
+    fn on_execute_transition(transition_id: u16) -> DaveMlsAction {
+        let _ = transition_id
+        .None
+    }
 }
 
 /// Default passthrough MLS provider used when DAVE E2EE MLS negotiation is handled externally or disabled.

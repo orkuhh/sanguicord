@@ -183,6 +183,8 @@ pub struct VoiceSession {
     priv heartbeat_interval_ms: u64 = 0,
     priv ssrc: Option<u32> = .None,
     priv dave_protocol_version: u64 = 0,
+    priv pending_dave_tid: Option<u16> = .None,
+    priv pending_dave_version: u64 = 0,
     priv ready: bool = false,
 }
 
@@ -308,8 +310,9 @@ pub fn VoiceSession.receive_text(mut s: VoiceSession, json: str) -> VoiceStep fa
     let d = root.field("d") ?? fail .InvalidPayload
     match op {
         8 => {
-            let interval = (d.field("heartbeat_interval") ?? fail .InvalidPayload).as_u64() ?? fail .InvalidPayload
-            if interval == 0 { fail .InvalidPayload }
+            let interval_f = (d.field("heartbeat_interval") ?? fail .InvalidPayload).as_f64() ?? fail .InvalidPayload
+            if !(interval_f >= 1.0 && interval_f <= 86_400_000.0) { fail .InvalidPayload }
+            let interval = interval_f.to_u64()
             s.heartbeat_interval_ms = interval
             .Hello { heartbeat_interval_ms: interval }
         },
@@ -376,18 +379,31 @@ pub fn VoiceSession.receive_text(mut s: VoiceSession, json: str) -> VoiceStep fa
         21 => {
             let protocol_version = (d.field("protocol_version") ?? fail .InvalidPayload).as_u64() ?? fail .InvalidPayload
             let tid = (d.field("transition_id") ?? fail .InvalidPayload).as_u64() ?? fail .InvalidPayload
-            if tid > 65535 { fail .InvalidPayload }
-            .DavePrepareTransition { protocol_version, transition_id: tid.to_u16() }
+            if protocol_version > 65535 || tid > 65535 { fail .InvalidPayload }
+            let tid16 = tid.to_u16()
+            if tid16 == 0 {
+                s.dave_protocol_version = protocol_version
+                s.pending_dave_tid = .None
+            } else {
+                s.pending_dave_tid = .Some(tid16)
+                s.pending_dave_version = protocol_version
+            }
+            .DavePrepareTransition { protocol_version, transition_id: tid16 }
         },
         22 => {
             let tid = (d.field("transition_id") ?? fail .InvalidPayload).as_u64() ?? fail .InvalidPayload
             if tid > 65535 { fail .InvalidPayload }
-            .DaveExecuteTransition { transition_id: tid.to_u16() }
+            let tid16 = tid.to_u16()
+            if s.pending_dave_tid == .Some(tid16) {
+                s.dave_protocol_version = s.pending_dave_version
+                s.pending_dave_tid = .None
+            }
+            .DaveExecuteTransition { transition_id: tid16 }
         },
         24 => {
             let protocol_version = (d.field("protocol_version") ?? fail .InvalidPayload).as_u64() ?? fail .InvalidPayload
             let epoch = (d.field("epoch") ?? fail .InvalidPayload).as_u64() ?? fail .InvalidPayload
-            s.dave_protocol_version = protocol_version
+            if protocol_version > 65535 { fail .InvalidPayload }
             .DavePrepareEpoch { protocol_version, epoch }
         },
         _ => .None,

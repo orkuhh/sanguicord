@@ -43,6 +43,68 @@ test "VoiceManager coordinates Gateway join, handshake, server migration, and le
     assert mgr.state_for(guild_id) == .Disconnected
 }
 
+test "VoiceManager clears session_id on rejoin, blocks phantom Migrating, and emits Migrate on rotation" {
+    let mgr = VoiceManager.new()
+    let bot_id = sanguicord.UserId { value: 10 }
+    let g = sanguicord.GuildId { value: 20 }
+    mgr.set_self_id(bot_id)
+    // Endpoint .None for unjoined guild must not create a phantom Migrating slot
+    assert mgr.on_voice_server(sanguicord.VoiceServer.new(g, .None, .Some("t"))) is .None
+    assert mgr.state_for(g) == .Disconnected
+    // Join -> state -> invalid server (empty token) must not report Ready
+    let _ = mgr.join(g, sanguicord.ChannelId { value: 30 }, VoiceJoinOptions {})
+    let _ = mgr.on_voice_state(sanguicord.VoiceState {
+        guild_id: .Some(g), user_id: bot_id, channel_id: .Some(sanguicord.ChannelId { value: 30 }),
+        mute: false, deaf: false, self_mute: false, self_deaf: false, session_id: .Some("s1"),
+    })
+    assert mgr.on_voice_server(sanguicord.VoiceServer.new(g, .Some("ep.discord.media"), .Some(""))) is .None
+    assert mgr.state_for(g) == .WaitingForServer
+    // Complete handshake, then verify session_id rotation emits .Migrate
+    let act = mgr.on_voice_server(sanguicord.VoiceServer.new(g, .Some("ep.discord.media"), .Some("tok")))
+    let .Connect(c1) = move act else { fail VoiceError.InvalidPayload }
+    c1.clear()
+    let rot = mgr.on_voice_state(sanguicord.VoiceState {
+        guild_id: .Some(g), user_id: bot_id, channel_id: .Some(sanguicord.ChannelId { value: 30 }),
+        mute: false, deaf: false, self_mute: false, self_deaf: false, session_id: .Some("s2"),
+    })
+    let .Migrate(c2) = move rot else { fail VoiceError.InvalidPayload }
+    c2.clear()
+    // Re-join must clear stale session_id so state_for returns WaitingForState
+    let _ = mgr.join(g, sanguicord.ChannelId { value: 31 }, VoiceJoinOptions {})
+    assert mgr.state_for(g) == .WaitingForState
+}
+
+test "WebM EBML lacing overflow payload fails safely and Ogg-Opus enforces CRC32 and continuation pages" {
+    // Craft EBML lacing block with 34 frames and huge 8-byte positive VINT deltas (would previously trap).
+    let blk: Vec<u8> = [0x81u8, 0x00, 0x00, 0x86, 33u8]
+    for _ in 0..32 {
+        blk.push(0x01u8); blk.push(0xFF); blk.push(0xFF); blk.push(0xFF)
+        blk.push(0xFF); blk.push(0xFF); blk.push(0xFF); blk.push(0xFE)
+    }
+    let opus_tracks: Vec<u64> = [1]
+    let out: Vec<Vec<u8>> = []
+    assert (try extract_block_frames(blk.view_of(), opus_tracks, mut out)) is .Err(.InvalidPacket)
+    // Empty Ogg-Opus stream sets EOS on OpusTags; corrupted CRC-32 is rejected
+    let empty_ogg = encode_ogg_opus(OpusHead { channels: 1, channel_mapping_family: 1 }, [])
+    let er = OggOpusReader.from_bytes(empty_ogg.view_of())?
+    assert er.remaining() == 0
+    let bad_crc = empty_ogg.clone()
+    bad_crc[bad_crc.len() - 1] ^= 0xFFu8
+    assert (try OggOpusReader.from_bytes(bad_crc.view_of())) is .Err(.InvalidPacket)
+    // 32 packets of 1,785 bytes each (256 lacing segments) split cleanly across continuation pages
+    let big_frames: Vec<Vec<u8>> = []
+    for i in 0..32 {
+        let f: Vec<u8> = []
+        for _ in 0..1785 { f.push(i.to_u8()) }
+        big_frames.push(move f)
+    }
+    let big_ogg = encode_ogg_opus(OpusHead { channels: 2 }, big_frames)
+    let br = OggOpusReader.from_bytes(big_ogg.view_of())?
+    assert br.remaining() == 32
+    let .Some(bf0) = br.next_frame() else { fail VoiceError.InvalidPacket }
+    assert bf0.len() == 1785
+}
+
 test "Ogg-Opus RFC 7845 encoder and demuxer round-trip multi-packet and multi-segment frames" {
     let long_frame: Vec<u8> = []
     for i in 0u64..300u64 { long_frame.push((i & 0xFF).to_u8()) }
@@ -65,18 +127,33 @@ test "Ogg-Opus RFC 7845 encoder and demuxer round-trip multi-packet and multi-se
 }
 
 test "WebM EBML demuxer extracts Opus frames from unlaced and Xiph-laced SimpleBlocks" {
-    // Minimal Segment(0x18538067) -> Cluster(0x1F43B675) -> 2 SimpleBlocks(0xA3)
-    // SimpleBlock 1 (no lacing): track=1 (0x81), timecode=0x0000, flags=0x80, payload=[0xAA, 0xBB, 0xCC]
-    // SimpleBlock 2 (Xiph lacing): track=1 (0x81), timecode=0x0014, flags=0x82, num_frames-1=1, sz0=2, frames=[1,2] + [3,4,5]
+    // EBML header(0x1A45DFA3) + Segment(0x18538067) -> Tracks(0x1654AE6B) + Cluster(0x1F43B675)
+    // TrackEntry 1: TrackNumber=1, CodecID="A_OPUS"; TrackEntry 2: TrackNumber=2, CodecID="V_VP8" (ignored)
+    let ebml_hdr: Vec<u8> = [0x1Au8, 0x45, 0xDF, 0xA3, 0x80]
+    let trk1: Vec<u8> = [0xAEu8, 0x8B, 0xD7, 0x81, 0x01, 0x86, 0x86, 0x41, 0x5F, 0x4F, 0x50, 0x55, 0x53]
+    let trk2: Vec<u8> = [0xAEu8, 0x8A, 0xD7, 0x81, 0x02, 0x86, 0x85, 0x56, 0x5F, 0x56, 0x50, 0x38]
+    let tracks_body: Vec<u8> = []
+    for b in trk1 { tracks_body.push(b) }
+    for b in trk2 { tracks_body.push(b) }
+    let tracks: Vec<u8> = [0x16u8, 0x54, 0xAE, 0x6B, (0x80 | tracks_body.len()).to_u8()]
+    for b in tracks_body { tracks.push(b) }
     let sb1: Vec<u8> = [0xA3u8, 0x87, 0x81, 0x00, 0x00, 0x80, 0xAA, 0xBB, 0xCC]
+    let sb_vid: Vec<u8> = [0xA3u8, 0x86, 0x82, 0x00, 0x05, 0x80, 0xFF, 0xEE]
     let sb2: Vec<u8> = [0xA3u8, 0x8B, 0x81, 0x00, 0x14, 0x82, 0x01, 0x02, 0x01, 0x02, 0x03, 0x04, 0x05]
     let cluster_body: Vec<u8> = []
     for b in sb1 { cluster_body.push(b) }
+    for b in sb_vid { cluster_body.push(b) }
     for b in sb2 { cluster_body.push(b) }
     let cluster: Vec<u8> = [0x1Fu8, 0x43, 0xB6, 0x75, (0x80 | cluster_body.len()).to_u8()]
     for b in cluster_body { cluster.push(b) }
-    let webm: Vec<u8> = [0x18u8, 0x53, 0x80, 0x67, (0x80 | cluster.len()).to_u8()]
-    for b in cluster { webm.push(b) }
+    let seg_body: Vec<u8> = []
+    for b in tracks { seg_body.push(b) }
+    for b in cluster { seg_body.push(b) }
+    let webm: Vec<u8> = []
+    for b in ebml_hdr { webm.push(b) }
+    webm.push(0x18u8); webm.push(0x53); webm.push(0x80); webm.push(0x67)
+    webm.push((0x80 | seg_body.len()).to_u8())
+    for b in seg_body { webm.push(b) }
     let reader = WebmOpusReader.from_bytes(webm.view_of())?
     assert reader.remaining() == 3
     let .Some(a) = reader.next_frame() else { fail VoiceError.InvalidPacket }

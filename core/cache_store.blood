@@ -7,6 +7,7 @@ pub enum CacheDelta {
     RemoveGuild { guild_id: GuildId, unavailable: bool },
     UpsertChannel(Channel),
     RemoveChannel(ChannelId),
+    PruneThreads { guild_id: GuildId, channel_ids: Option<Vec<ChannelId>> },
     UpsertRole(Role),
     RemoveRole(RoleDelete),
     UpsertUser(User),
@@ -83,6 +84,7 @@ pub fn cache_deltas(event: Event) -> Vec<CacheDelta> {
             out.push(.UpsertChannel(ch.clone()))
         },
         .ThreadListSync(sync) => {
+            out.push(.PruneThreads { guild_id: sync.guild_id, channel_ids: sync.channel_ids.clone() })
             for thread in sync.threads { out.push(.UpsertChannel(thread.clone())) }
         },
         .ChannelDelete(ch) | .ThreadDelete(ch) => out.push(.RemoveChannel(ch.id)),
@@ -140,6 +142,7 @@ pub fn Cache.apply_delta(mut c: Cache, delta: CacheDelta) {
             forget_if(mut c.messages) { m => m.channel_id == id }
             forget_if(mut c.voices) { v => v.channel_id == .Some(id) }
         },
+        .PruneThreads { guild_id, channel_ids } => prune_threads(mut c, guild_id, channel_ids),
         .UpsertRole(role) => remember(mut c.roles, c.limits.roles, role.id, role),
         .RemoveRole(del) => { let _ = c.roles.remove(del.role_id) },
         .UpsertUser(user) => remember_user(mut c, user),
@@ -340,16 +343,17 @@ priv struct SnapGuild {
 }
 
 @derive(std.Json)
+@std.Json(deny_unknown_fields)
 priv struct CacheSnapshot {
-    version: u64 = 1,
-    guilds: Vec<SnapGuild> = [],
-    channels: Vec<SnapChannel> = [],
-    roles: Vec<SnapRole> = [],
-    users: Vec<SnapUser> = [],
-    members: Vec<SnapMember> = [],
-    messages: Vec<SnapMessage> = [],
-    voices: Vec<SnapVoiceState> = [],
-    presences: Vec<SnapPresence> = [],
+    version: u64,
+    guilds: Vec<SnapGuild>,
+    channels: Vec<SnapChannel>,
+    roles: Vec<SnapRole>,
+    users: Vec<SnapUser>,
+    members: Vec<SnapMember>,
+    messages: Vec<SnapMessage>,
+    voices: Vec<SnapVoiceState>,
+    presences: Vec<SnapPresence>,
 }
 
 priv fn to_snap_user(u: User) -> SnapUser {
@@ -436,7 +440,10 @@ priv fn from_snap_channel(ch: SnapChannel) -> Channel {
 
 /// Serialize all cached Discord objects into a versioned JSON snapshot for persistence or shard handoff.
 pub fn Cache.export_snapshot(cache: Cache) -> str {
-    let snap = CacheSnapshot {}
+    let snap = CacheSnapshot {
+        version: 1, guilds: [], channels: [], roles: [], users: [],
+        members: [], messages: [], voices: [], presences: [],
+    }
     cache.guilds.for_each { _, g =>
         snap.guilds.push(SnapGuild {
             id: g.id.value, name: g.name.clone(),
@@ -563,7 +570,8 @@ pub fn Cache.import_snapshot(mut cache: Cache, json: str) fails { sanguicord.res
             avatar: m.avatar.clone(), banner: m.banner.clone(), pending: m.pending,
             premium_since: m.premium_since.clone(), flags: m.flags,
         }
-        remember_member(mut cache, member)
+        let key = MemberKey { guild_id: member.guild_id, user_id: member.user.id }
+        remember(mut cache.members, cache.limits.members, key, member)
     }
     for m in snap.messages {
         let mentions: Vec<User> = []

@@ -243,11 +243,11 @@ test "typed dispatch from GuildSoundboardSoundCreate through VoiceServerUpdate" 
     expect_handler(client, mut session, "SOUNDBOARD_SOUNDS",
         r#"{"guild_id":"2","soundboard_sounds":[{"sound_id":"3","name":"Chirp"}]}"#)?
     expect_handler(client, mut session, "INTEGRATION_CREATE",
-        r#"{"id":"7","guild_id":"2","enabled":true}"#)?
+        r#"{"id":"twitch-partners","guild_id":"2","type":"twitch","enabled":true}"#)?
     expect_handler(client, mut session, "INTEGRATION_UPDATE",
         r#"{"id":"7","guild_id":"2","enabled":true}"#)?
     expect_handler(client, mut session, "INTEGRATION_DELETE",
-        r#"{"id":"7","guild_id":"2","enabled":true}"#)?
+        r#"{"id":"twitch-partners","guild_id":"2"}"#)?
     expect_handler(client, mut session, "VOICE_CHANNEL_EFFECT_SEND",
         r#"{"guild_id":"2","channel_id":"7","user_id":"7","emoji":{"name":"x","id":null}}"#)?
     expect_handler(client, mut session, "VOICE_SERVER_UPDATE",

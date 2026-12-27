@@ -41,8 +41,8 @@ pub fn RestClient.execute_paced_with(client: RestClient, request: sanguicord.res
     defer std.text.zeroize(mut auth)
     let retries: u64 = 0
     loop {
-        let wait: u64 = client.limits.with { mut table => table.wait_ms(key, now_ms()) }
-        if wait > 0 { pause(wait)? }
+        let wait: u64 = client.limits.with { mut table => table.reserve_slot(key, now_ms()) }
+        if wait > 0 { pause(wait)?; continue }
         let response = send_once(auth, API_ORIGIN, request)?
         let outcome = client.limits.with { mut table =>
             try table.observe(key, response, retries, now_ms())

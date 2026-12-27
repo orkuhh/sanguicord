@@ -116,27 +116,80 @@ priv fn contains_boundary(contents: [u8], boundary: str) -> bool {
     false
 }
 
+priv fn boundary_is_free(request: Request, boundary: str) -> bool {
+    if request.body.contains(boundary) { return false }
+    if request.form is .Some(.Sticker { name, tags, description }) {
+        if name.contains(boundary) || tags.contains(boundary) || description.contains(boundary) { return false }
+    }
+    for file in request.files {
+        if contains_boundary(file.bytes, boundary) { return false }
+    }
+    true
+}
+
+priv fn push_hex_bytes(mut out: std.bytes.Bytes, digest: [u8; 32], count: u64) {
+    let hex = "0123456789abcdef"
+    for i in 0..count {
+        let b = digest[i]
+        let hi = (b >> 4).to_u64()
+        let lo = (b & 15u8).to_u64()
+        out.push_byte(hex.byte(hi))
+        out.push_byte(hex.byte(lo))
+    }
+}
+
 priv fn safe_boundary(request: Request) -> str fails { BuildError } {
     for attempt in 0..16 {
         let boundary = "Sanguicord-Part-$attempt-Discord"
-        if request.body.contains(boundary) { continue }
-        if request.form is .Some(.Sticker { name, tags, description }) {
-            if name.contains(boundary) || tags.contains(boundary) || description.contains(boundary) { continue }
-        }
-        let ok = for file in request.files {
-            if contains_boundary(file.bytes, boundary) { break false }
-        } else { true }
-        if ok { return boundary }
+        if boundary_is_free(request, boundary) { return boundary }
+    }
+    // Derive collision-free 43-byte boundaries from a SHA-256 digest of all parts.
+    let feed = std.bytes.Bytes.new()
+    feed.push_str(request.body)
+    feed.push_byte(0u8)
+    if request.form is .Some(.Sticker { name, tags, description }) {
+        feed.push_str(name)
+        feed.push_byte(0u8)
+        feed.push_str(tags)
+        feed.push_byte(0u8)
+        feed.push_str(description)
+        feed.push_byte(0u8)
+    }
+    for file in request.files {
+        feed.push_bytes(file.bytes)
+        feed.push_byte(0u8)
+    }
+    let seed = std.crypto.sha256(feed.view_of())
+    let ctr: u64 = 0
+    while true {
+        let step = std.bytes.Bytes.new()
+        for b in seed { step.push_byte(b) }
+        for s in 0..8 { step.push_byte(((ctr >> (s * 8)) & 0xFF).to_u8()) }
+        let digest = std.crypto.sha256(step.view_of())
+        let b = std.bytes.Bytes.new()
+        b.push_str("Sanguicord-")
+        push_hex_bytes(mut b, digest, 16)
+        let candidate = b.to_str() ?? fail .InvalidAttachment
+        if boundary_is_free(request, candidate) { return candidate }
+        ctr = std.u64.wrapping_add(ctr, 1)
     }
     fail .InvalidAttachment
 }
 
-pub fn Request.multipart(request: Request) -> Multipart fails { BuildError } {
+/// Validate upload count, single-file form constraints, and every attached filename and description.
+pub fn Request.validate_uploads(request: Request) fails { BuildError } {
     if request.files.is_empty() || request.files.len() > 10 { fail .InvalidAttachment }
+    if request.form is .Some(_) && (request.files.len() != 1 || !request.body.is_empty()) {
+        fail .InvalidAttachment
+    }
+    for file in request.files { file.validate()? }
+}
+
+pub fn Request.multipart(request: Request) -> Multipart fails { BuildError } {
+    request.validate_uploads()?
     let boundary = safe_boundary(request)?
     let out = std.bytes.Bytes.new()
     if request.form is .Some(form) {
-        if request.files.len() != 1 || !request.body.is_empty() { fail .InvalidAttachment }
         write_field_form(mut out, form, boundary, request.files[0])?
         return Multipart {
             content_type: "multipart/form-data; boundary=$boundary",
@@ -148,7 +201,6 @@ pub fn Request.multipart(request: Request) -> Multipart fails { BuildError } {
     out.push_str(request.body)
     for n in 0..request.files.len() {
         let file = request.files[n]
-        file.validate()?
         out.push_str("\r\n--$boundary\r\nContent-Disposition: form-data; name=\"files[$n]\"; filename=\"${file.filename}\"\r\n")
         out.push_str("Content-Type: application/octet-stream\r\n\r\n")
         out.push_bytes(file.bytes)

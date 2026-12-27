@@ -1,6 +1,6 @@
 namespace sanguicord
 
-/// Granularity at which command cooldowns are tracked inside `Context.state`.
+/// Granularity at which command cooldowns are tracked inside `Context`.
 @derive(Copy, Eq, Show)
 pub enum CooldownScope { Global, Guild, Channel, User, Member }
 
@@ -39,22 +39,39 @@ priv fn cooldown_key(command: str, target: CooldownTarget) -> str {
     }
 }
 
+/// Remove all cooldown entries on `ctx` whose deadline has elapsed at `now_ms`.
+pub fn Context.sweep_cooldowns(mut ctx: Context, now_ms: u64) {
+    let expired: Vec<str> = []
+    ctx.cooldowns.for_each { key, expires_at =>
+        if now_ms >= expires_at { expired.push(key.clone()) }
+    }
+    for key in expired { let _ = ctx.cooldowns.remove(key) }
+}
+
 /// Check whether `command` is off cooldown for `target` at `now_ms`, recording the new window when ready.
 pub fn Context.check_cooldown(mut ctx: Context, command: str, target: CooldownTarget,
     duration_ms: u64, now_ms: u64) -> CooldownStatus {
     if duration_ms == 0 { return .Ready }
     let key = cooldown_key(command, target)
-    let stored: Option<u64> = ctx.state.get<u64>(key) ?? .None
-    if stored is .Some(expires_at) && now_ms < expires_at {
-        return .Limited { retry_after_ms: expires_at - now_ms }
+    if ctx.cooldowns.get_view(key) is .Some(expires_at) {
+        if now_ms < expires_at {
+            return .Limited { retry_after_ms: expires_at - now_ms }
+        }
+        let _ = ctx.cooldowns.remove(key)
     }
-    ctx.state.set(key, std.u64.saturating_add(now_ms, duration_ms))
+    if ctx.cooldowns.len() >= 256 { ctx.sweep_cooldowns(now_ms) }
+    if ctx.cooldowns.len() >= 4096 && !ctx.cooldowns.contains(key) {
+        if (try ctx.cooldowns.key_at(0)) is .Ok(oldest) {
+            let _ = ctx.cooldowns.remove(oldest)
+        }
+    }
+    ctx.cooldowns.insert(key, std.u64.saturating_add(now_ms, duration_ms))
     .Ready
 }
 
 /// Clear a previously recorded cooldown window for `command` and `target`.
 pub fn Context.reset_cooldown(mut ctx: Context, command: str, target: CooldownTarget) {
-    ctx.state.remove(cooldown_key(command, target))
+    let _ = ctx.cooldowns.remove(cooldown_key(command, target))
 }
 
 /// Check and record a cooldown for an incoming interaction using its command name and context IDs.

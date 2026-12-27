@@ -119,31 +119,46 @@ pub fn LibDaveSession.remove_recognized_user(s: LibDaveSession, user_id: sanguic
     if LibDaveFfi.session_remove_user(s.handle, uid.view_of()) != 0 { fail .MlsFailed }
 }
 
+priv fn fetch_key_package(handle: u64) -> Vec<u8> needs { LibDaveFfi } fails { LibDaveError } {
+    for cap in [16_384u64, 65_536, 262_144, 1_048_576] {
+        let buf: Vec<u8> = []
+        for _ in 0..cap { buf.push(0u8) }
+        let n = LibDaveFfi.session_key_package(handle, mut buf)
+        if n == -2 { continue }
+        if n < 0 { fail .MlsFailed }
+        let out: Vec<u8> = []
+        for i in 0..n.to_u64() { out.push(buf[i]) }
+        return out
+    }
+    fail .BufferTooSmall
+}
+
+priv fn fetch_proposals(handle: u64, proposals: [u8])
+    -> Option<Vec<u8>> needs { LibDaveFfi } fails { LibDaveError } {
+    for cap in [65_536u64, 262_144, 1_048_576] {
+        let buf: Vec<u8> = []
+        for _ in 0..cap { buf.push(0u8) }
+        let n = LibDaveFfi.session_process_proposals(handle, proposals, mut buf)
+        if n == -2 { continue }
+        if n < 0 { fail .MlsFailed }
+        if n == 0 { return .None }
+        let out: Vec<u8> = []
+        for i in 0..n.to_u64() { out.push(buf[i]) }
+        return .Some(move out)
+    }
+    fail .BufferTooSmall
+}
+
 /// Generate a marshalled MLS KeyPackage to send in Voice binary Op 26.
 pub fn LibDaveSession.marshalled_key_package(s: LibDaveSession)
     -> Vec<u8> needs { LibDaveFfi } fails { LibDaveError } {
-    let buf: Vec<u8> = []
-    for _ in 0..16_384 { buf.push(0u8) }
-    let n = LibDaveFfi.session_key_package(s.handle, mut buf)
-    if n == -2 { fail .BufferTooSmall }
-    if n < 0 { fail .MlsFailed }
-    let out: Vec<u8> = []
-    for i in 0..n.to_u64() { out.push(buf[i]) }
-    out
+    fetch_key_package(s.handle)?
 }
 
 /// Process MLS proposals from Voice binary Op 27, returning optional Commit+Welcome bytes for Op 28.
 pub fn LibDaveSession.process_proposals(s: LibDaveSession, proposals: [u8])
     -> Option<Vec<u8>> needs { LibDaveFfi } fails { LibDaveError } {
-    let buf: Vec<u8> = []
-    for _ in 0..65_536 { buf.push(0u8) }
-    let n = LibDaveFfi.session_process_proposals(s.handle, proposals, mut buf)
-    if n == -2 { fail .BufferTooSmall }
-    if n < 0 { fail .MlsFailed }
-    if n == 0 { return .None }
-    let out: Vec<u8> = []
-    for i in 0..n.to_u64() { out.push(buf[i]) }
-    .Some(move out)
+    fetch_proposals(s.handle, proposals)?
 }
 
 /// Process an MLS Commit from Voice binary Op 29.
@@ -252,18 +267,19 @@ pub fn LibDaveDecryptor.destroy(move dec: LibDaveDecryptor) needs { LibDaveFfi }
 /// `DaveMlsProvider` layer delegating Voice Gateway v8 MLS handshakes directly to `discord/libdave`.
 pub layer LibDaveMlsLayer(sess: LibDaveRef): sanguicord.voice.DaveMlsProvider needs { LibDaveFfi } {
     fn on_prepare_epoch(protocol_version: u64, epoch: u64) -> sanguicord.voice.DaveMlsAction {
-        if epoch != 1 || protocol_version == 0 { return .None }
+        if protocol_version > 65535 { return .None }
+        if protocol_version == 0 {
+            if sess.handle != 0 { LibDaveFfi.session_reset(sess.handle) }
+            return .DisableDave
+        }
+        if epoch != 1 { return .None }
         let uid = std.bytes.of_str("${sess.self_user_id.value}")
         if LibDaveFfi.session_init(sess.handle, protocol_version.to_u16(), sess.group_id, uid.view_of()) != 0 {
             return .None
         }
-        let buf: Vec<u8> = []
-        for _ in 0..16_384 { buf.push(0u8) }
-        let n = LibDaveFfi.session_key_package(sess.handle, mut buf)
-        if n <= 0 { return .None }
-        let out: Vec<u8> = []
-        for i in 0..n.to_u64() { out.push(buf[i]) }
-        .SendKeyPackage(move out)
+        let .Ok(kp) = try fetch_key_package(sess.handle) else { return .None }
+        if kp.is_empty() { return .None }
+        .SendKeyPackage(move kp)
     }
 
     fn on_external_sender(payload: [u8]) -> sanguicord.voice.DaveMlsAction {
@@ -272,26 +288,55 @@ pub layer LibDaveMlsLayer(sess: LibDaveRef): sanguicord.voice.DaveMlsProvider ne
     }
 
     fn on_proposals(payload: [u8]) -> sanguicord.voice.DaveMlsAction {
-        let buf: Vec<u8> = []
-        for _ in 0..65_536 { buf.push(0u8) }
-        let n = LibDaveFfi.session_process_proposals(sess.handle, payload, mut buf)
-        if n <= 0 { return .None }
-        let out: Vec<u8> = []
-        for i in 0..n.to_u64() { out.push(buf[i]) }
-        .SendCommitWelcome(move out)
+        let .Ok(.Some(cw)) = try fetch_proposals(sess.handle, payload) else { return .None }
+        if cw.is_empty() { return .None }
+        .SendCommitWelcome(move cw)
     }
 
     fn on_commit(transition_id: u16, commit: [u8]) -> sanguicord.voice.DaveMlsAction {
         let rc = LibDaveFfi.session_process_commit(sess.handle, commit)
-        if rc == 0 { return .TransitionReady(transition_id) }
+        if rc == 0 {
+            if transition_id == 0 { return .None }
+            return .TransitionReady(transition_id)
+        }
         if rc == 1 { return .None }
         .InvalidCommitWelcome(transition_id)
     }
 
     fn on_welcome(transition_id: u16, welcome: [u8]) -> sanguicord.voice.DaveMlsAction {
         if LibDaveFfi.session_process_welcome(sess.handle, welcome) == 0 {
+            if transition_id == 0 { return .None }
             return .TransitionReady(transition_id)
         }
         .InvalidCommitWelcome(transition_id)
+    }
+
+    fn on_clients_connect(user_ids: Vec<sanguicord.UserId>) -> sanguicord.voice.DaveMlsAction {
+        for user_id in user_ids {
+            let uid = std.bytes.of_str("${user_id.value}")
+            let _ = LibDaveFfi.session_add_user(sess.handle, uid.view_of())
+        }
+        .None
+    }
+
+    fn on_client_disconnect(user_id: sanguicord.UserId) -> sanguicord.voice.DaveMlsAction {
+        let uid = std.bytes.of_str("${user_id.value}")
+        let _ = LibDaveFfi.session_remove_user(sess.handle, uid.view_of())
+        .None
+    }
+
+    fn on_prepare_transition(protocol_version: u64, transition_id: u16) -> sanguicord.voice.DaveMlsAction {
+        if protocol_version > 65535 { return .None }
+        if protocol_version == 0 && transition_id == 0 {
+            if sess.handle != 0 { LibDaveFfi.session_reset(sess.handle) }
+            return .DisableDave
+        }
+        if transition_id == 0 { return .None }
+        .TransitionReady(transition_id)
+    }
+
+    fn on_execute_transition(transition_id: u16) -> sanguicord.voice.DaveMlsAction {
+        let _ = transition_id
+        .None
     }
 }
