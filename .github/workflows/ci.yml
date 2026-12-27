@@ -29,8 +29,11 @@ jobs:
           curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz" -o /tmp/blood.tar.gz
           echo "${BLOOD_LINUX_SHA256}  /tmp/blood.tar.gz" | sha256sum -c -
           mkdir -p "$HOME/.local/blood"
-          tar -xzf /tmp/blood.tar.gz -C "$HOME/.local/blood" --strip-components=1
-          echo "$HOME/.local/blood/bin" >> "$GITHUB_PATH"
+          tar -xzf /tmp/blood.tar.gz -C "$HOME/.local/blood"
+          BLOOD_BIN="$(find "$HOME/.local/blood" -type f -name blood | head -n 1)"
+          test -n "$BLOOD_BIN"
+          chmod +x "$BLOOD_BIN"
+          dirname "$BLOOD_BIN" >> "$GITHUB_PATH"
 
       - name: Verify toolchain and fetch locked dependencies
         run: |
@@ -59,27 +62,30 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Clang, LLD, and Chromium
+      - name: Install Clang and LLD
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang lld chromium-browser
+          sudo apt-get install -y --no-install-recommends clang lld
 
       - name: Install Blood ${{ env.BLOOD_VERSION }}
         run: |
           curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz" -o /tmp/blood.tar.gz
           echo "${BLOOD_LINUX_SHA256}  /tmp/blood.tar.gz" | sha256sum -c -
           mkdir -p "$HOME/.local/blood"
-          tar -xzf /tmp/blood.tar.gz -C "$HOME/.local/blood" --strip-components=1
-          echo "$HOME/.local/blood/bin" >> "$GITHUB_PATH"
+          tar -xzf /tmp/blood.tar.gz -C "$HOME/.local/blood"
+          BLOOD_BIN="$(find "$HOME/.local/blood" -type f -name blood | head -n 1)"
+          test -n "$BLOOD_BIN"
+          chmod +x "$BLOOD_BIN"
+          dirname "$BLOOD_BIN" >> "$GITHUB_PATH"
 
       - uses: actions/setup-node@v4
         with:
           node-version: 22
 
       - name: Build and verify offline and public docs
-        env:
-          DOCS_BROWSER: /usr/bin/chromium-browser
         run: |
+          export DOCS_BROWSER="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
+          test -n "$DOCS_BROWSER"
           blood pkg fetch
           npm --prefix docs/site ci --ignore-scripts
           npm --prefix docs/site run build
