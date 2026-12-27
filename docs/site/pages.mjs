@@ -168,6 +168,8 @@ ${slice(quickstart,'## Current boundaries')}`],
   ['about','About this release','info','Resources',
     `{{versions}}
 
+Sanguicord is distributed under the [MIT License](../LICENSE).
+
 ${slice(quickstart,'## Current boundaries')}
 
 ## Third-party notices

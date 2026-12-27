@@ -53,6 +53,8 @@ try {
   await p.evaluate(async()=>document.fonts.ready)
   data = JSON.parse(await text('#catalog'))
   assert.equal(!!data.declarations,hosted)
+  assert.equal(data.files.LICENSE,read('LICENSE'))
+  assert.ok(data.pages.find(p=>p.id==='about').html.includes('href="#/source/LICENSE"'))
   const install = data.pages.find(p=>p.id==='installation')
   assert.match(install.source,/git clone https:\/\/github\.com\/orkuhh\/sanguicord\.git\ncd sanguicord/)
   assert.doesNotMatch(install.source,/repository is private|url: "REPOSITORY"|rev: "COMMIT"/)
@@ -64,7 +66,7 @@ try {
       assert.notEqual(source,read(file))
     } else {
       assert.equal(read(file)===source,true,'Rebuild the site after editing '+file)
-      if (hosted) assert.match(file,/^(?:examples\/(?!.*_tests\.)(?:board\/)?\w+\.blood|(?:(?:core|live)\/)?package\.blood|workspace\.blood|blood-lint\.json|docs\/discord-api-spec-license\.txt)$/)
+      if (hosted) assert.match(file,/^(?:LICENSE|examples\/(?!.*_tests\.)(?:board\/)?\w+\.blood|(?:(?:core|live)\/)?package\.blood|workspace\.blood|blood-lint\.json|docs\/discord-api-spec-license\.txt)$/)
     }
   }
   if (hosted) {

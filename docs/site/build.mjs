@@ -22,6 +22,7 @@ const toolchain = read('workspace.blood').match(/toolchain: "([^"]+)"/)[1]
 const compiler = blood(['--version']).trim()
 if (!compiler.includes('blood ' + toolchain + ' ')) throw new Error('Expected Blood ' + toolchain)
 const files = sources()
+files['LICENSE'] = read('LICENSE')
 files['blood-lint.json'] = read('blood-lint.json')
 const data = catalog(files)
 explain(data,site('notes.md'))

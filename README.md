@@ -80,4 +80,8 @@ blood run
 
 The [test suite](https://sanguicord.cc/#/testing) uses synthetic data and local loopback services. The [offline documentation](docs/index.html) includes source listings and playable WebAssembly demos. Open the downloaded file in a browser and press `Ctrl+K` or `/` to search.
 
-[Rebuild the documentation](docs/site/README.md) · [Regenerate the route table](docs/rest.md#schema-coverage-and-regeneration) · [Discord API specification license](docs/discord-api-spec-license.txt)
+[Rebuild the documentation](docs/site/README.md) · [Regenerate the route table](docs/rest.md#schema-coverage-and-regeneration)
+
+## License
+
+Sanguicord is distributed under the [MIT License](LICENSE). The [Discord API specification](docs/discord-api-spec-license.txt) and bundled documentation assets retain their own licenses.

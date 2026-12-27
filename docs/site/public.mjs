@@ -19,7 +19,7 @@ const examples = [
   'examples/board/offline.blood','examples/board/live.blood'
 ]
 const files = Object.create(null)
-for (const name of [...examples,'workspace.blood','package.blood','core/package.blood',
+for (const name of [...examples,'LICENSE','workspace.blood','package.blood','core/package.blood',
   'live/package.blood','blood-lint.json','docs/discord-api-spec-license.txt']) {
   if (!data.files[name]) throw new Error('Missing public file '+name)
   files[name] = data.files[name]
