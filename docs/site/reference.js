@@ -6,7 +6,6 @@ const contains = (label, query) => {
 const kindNames = {struct:'Struct',enum:'Enum',fn:'Function',const:'Constant'}
 const common = ['Client','Client.new','Action','Message','MessageCreate','Interaction','Command','Embed',
   'Button','Intents','Context','gateway.Session','rest.Request','live.RestClient','live.login']
-const describe = item => item.summary
 
 function relevantGuide(item) {
   const n = item.name
@@ -26,7 +25,7 @@ function relevantGuide(item) {
 }
 
 function symRow(item) {
-  const detail = item.path ? item.method+' '+item.path : describe(item) || item.sig
+  const detail = item.path ? item.method+' '+item.path : item.summary || item.sig
   return `<a class="sym-row" href="#/api/${item.name}">
     <span class="kind k-${item.kind}">${kindNames[item.kind]}</span>
     <span><strong>${escapeHTML(item.name)}</strong><small>${escapeHTML(detail)}</small></span>${icon('chevron-right',16)}</a>`
@@ -116,7 +115,7 @@ function symbolPage(item) {
   const related = docs.events.filter(e=>e.type===item.name || 'Client.'+e.hook===item.name)
   const signature = item.sig + (item.value ? ' = '+item.value : '')
   const guide = relevantGuide(item)
-  const detail = describe(item)
+  const detail = item.summary
   const fields = item.fields || []
   const fieldsTitle = item.kind==='struct'?'Public fields':'Variants'
   const example = docs.snippets.find(s=>s.symbols.includes(item.name))

@@ -6,7 +6,12 @@ priv fn read_command_permissions_event(d: std.json.Cursor) -> sanguicord.Command
         id: sanguicord.CommandId { value: id_at(d, "id")? },
         application_id: sanguicord.ApplicationId { value: id_at(d, "application_id")? },
         guild_id: sanguicord.GuildId { value: id_at(d, "guild_id")? },
-        permissions: read_permissions(d, "permissions")?,
+        permissions: read_list(d, "permissions") { item =>
+            sanguicord.CommandPermission {
+                id: id_at(item, "id")?, kind: item.field("type")?.as_u64()?,
+                permission: item.field("permission")?.as_bool()?,
+            }
+        }?,
     }
 }
 
@@ -44,7 +49,14 @@ priv fn read_channel_info_event(d: std.json.Cursor) -> sanguicord.ChannelInfo
     let guild_id = sanguicord.GuildId { value: id_at(d, "guild_id")? }
     sanguicord.ChannelInfo {
         guild_id,
-        channels: read_voice_channels(d, "channels", guild_id)?,
+        channels: read_list(d, "channels") { item =>
+            sanguicord.VoiceChannelStatus {
+                id: sanguicord.ChannelId { value: id_at(item, "id")? },
+                guild_id,
+                status: item.opt_str("status")?,
+                voice_start_time: item.opt_u64("voice_start_time")?,
+            }
+        }?,
     }
 }
 
@@ -63,20 +75,11 @@ priv fn read_thread_sync_event(d: std.json.Cursor) -> sanguicord.ThreadSync
     let guild_id = sanguicord.GuildId { value: id_at(d, "guild_id")? }
     sanguicord.ThreadSync {
         guild_id,
-        channel_ids: read_channel_ids(d, "channel_ids")?,
-        threads: read_threads(d, "threads", .Some(guild_id))?,
-        members: read_thread_members(d, "members", guild_id)?,
-    }
-}
-
-priv fn read_thread_member_event(d: std.json.Cursor) -> sanguicord.ThreadMember
-    fails { Error, std.json.Bad } {
-    sanguicord.ThreadMember {
-        guild_id: sanguicord.GuildId { value: id_at(d, "guild_id")? },
-        id: optional_channel(d, "id")?,
-        user_id: optional_user(d, "user_id")?,
-        join_timestamp: d.opt_str("join_timestamp")?,
-        flags: d.u64_or("flags", 0)?,
+        channel_ids: read_opt_list(d, "channel_ids") { item =>
+            sanguicord.ChannelId { value: snowflake(item.as_str()?)? }
+        }?,
+        threads: read_list(d, "threads") { item => channel(item, .Some(guild_id))? }?,
+        members: read_opt_list(d, "members") { item => thread_member(item, guild_id)? }? ?? [],
     }
 }
 
@@ -87,18 +90,15 @@ priv fn read_thread_members_event(d: std.json.Cursor) -> sanguicord.ThreadMember
         guild_id,
         id: sanguicord.ChannelId { value: id_at(d, "id")? },
         member_count: d.u64_or("member_count", 0)?,
-        added_members: read_thread_members(d, "added_members", guild_id)?,
-        removed_member_ids: read_user_ids(d, "removed_member_ids")?,
+        added_members: read_opt_list(d, "added_members") { item => thread_member(item, guild_id)? }? ?? [],
+        removed_member_ids: read_opt_list(d, "removed_member_ids") { item =>
+            sanguicord.UserId { value: snowflake(item.as_str()?)? }
+        }? ?? [],
     }
 }
 
 /// Decode an entitlement record from Gateway dispatch or REST response.
 pub fn entitlement(d: std.json.Cursor) -> sanguicord.Entitlement
-    fails { Error, std.json.Bad } {
-    read_entitlement_event(d)?
-}
-
-priv fn read_entitlement_event(d: std.json.Cursor) -> sanguicord.Entitlement
     fails { Error, std.json.Bad } {
     sanguicord.Entitlement {
         id: sanguicord.EntitlementId { value: id_at(d, "id")? },
@@ -129,7 +129,7 @@ priv fn read_guild_emojis_event(d: std.json.Cursor) -> sanguicord.GuildEmojis
     fails { Error, std.json.Bad } {
     sanguicord.GuildEmojis {
         guild_id: sanguicord.GuildId { value: id_at(d, "guild_id")? },
-        emojis: read_emojis(d, "emojis")?,
+        emojis: read_list(d, "emojis") { item => emoji(item)? }?,
     }
 }
 
@@ -137,7 +137,7 @@ priv fn read_guild_stickers_event(d: std.json.Cursor) -> sanguicord.GuildSticker
     fails { Error, std.json.Bad } {
     sanguicord.GuildStickers {
         guild_id: sanguicord.GuildId { value: id_at(d, "guild_id")? },
-        stickers: read_stickers(d, "stickers")?,
+        stickers: read_list(d, "stickers") { item => sticker(item)? }?,
     }
 }
 
@@ -196,7 +196,7 @@ priv fn read_sounds_event(d: std.json.Cursor) -> sanguicord.Sounds
     fails { Error, std.json.Bad } {
     sanguicord.Sounds {
         guild_id: sanguicord.GuildId { value: id_at(d, "guild_id")? },
-        soundboard_sounds: read_sounds(d, "soundboard_sounds")?,
+        soundboard_sounds: read_list(d, "soundboard_sounds") { item => read_sound_event(item)? }?,
     }
 }
 
@@ -257,7 +257,9 @@ priv fn read_subscription_event(d: std.json.Cursor) -> sanguicord.Subscription
     sanguicord.Subscription {
         id: sanguicord.SubscriptionId { value: id_at(d, "id")? },
         user_id: sanguicord.UserId { value: id_at(d, "user_id")? },
-        sku_ids: read_sku_ids(d, "sku_ids")?,
+        sku_ids: read_list(d, "sku_ids") { item =>
+            sanguicord.SkuId { value: snowflake(item.as_str()?)? }
+        }?,
         status: d.u64_or("status", 0)?,
         current_period_end: d.opt_str("current_period_end")?,
     }
@@ -273,118 +275,26 @@ priv fn read_rate_limited_event(d: std.json.Cursor) -> sanguicord.RateLimited
     }
 }
 
-priv fn read_permissions(d: std.json.Cursor, key: str) -> Vec<sanguicord.CommandPermission>
-    fails { Error, std.json.Bad } {
-    let result: Vec<sanguicord.CommandPermission> = []
-    let .Some(list) = d.opt_field(key)? else { return result }
-    while list.next_elem()? is .Some(item) {
-        result.push(sanguicord.CommandPermission {
-            id: id_at(item, "id")?, kind: item.field("type")?.as_u64()?,
-            permission: item.field("permission")?.as_bool()?,
-        })
+priv fn read_array_items<T>(list: std.json.Cursor,
+    decode: std.json.Cursor -> T fails E)
+    -> Vec<T> fails { E, std.json.Bad } {
+    let cursor = list
+    let result: Vec<T> = []
+    while cursor.next_elem()? is .Some(item) {
+        result.push(decode(item)?)
     }
     result
 }
 
-priv fn read_voice_channels(d: std.json.Cursor, key: str, guild_id: sanguicord.GuildId) -> Vec<sanguicord.VoiceChannelStatus>
-    fails { Error, std.json.Bad } {
-    let result: Vec<sanguicord.VoiceChannelStatus> = []
-    let .Some(list) = d.opt_field(key)? else { return result }
-    while list.next_elem()? is .Some(item) {
-        result.push(sanguicord.VoiceChannelStatus {
-            id: sanguicord.ChannelId { value: id_at(item, "id")? },
-            guild_id,
-            status: item.opt_str("status")?, voice_start_time: item.opt_u64("voice_start_time")?,
-        })
-    }
-    result
+priv fn read_list<T>(d: std.json.Cursor, key: str,
+    decode: std.json.Cursor -> T fails E)
+    -> Vec<T> fails { E, std.json.Bad } {
+    read_array_items(d.field(key)?, decode)?
 }
 
-priv fn read_threads(d: std.json.Cursor, key: str, guild_id: Option<sanguicord.GuildId>) -> Vec<sanguicord.Channel>
-    fails { Error, std.json.Bad } {
-    let result: Vec<sanguicord.Channel> = []
-    let .Some(list) = d.opt_field(key)? else { return result }
-    while list.next_elem()? is .Some(item) {
-        result.push(channel(item, guild_id)?)
-    }
-    result
-}
-
-priv fn read_thread_members(d: std.json.Cursor, key: str, guild_id: sanguicord.GuildId) -> Vec<sanguicord.ThreadMember>
-    fails { Error, std.json.Bad } {
-    let result: Vec<sanguicord.ThreadMember> = []
-    let .Some(list) = d.opt_field(key)? else { return result }
-    while list.next_elem()? is .Some(item) {
-        result.push(sanguicord.ThreadMember {
-            id: optional_channel(item, "id")?,
-            guild_id,
-            user_id: optional_user(item, "user_id")?,
-            join_timestamp: item.opt_str("join_timestamp")?,
-            flags: item.u64_or("flags", 0)?,
-        })
-    }
-    result
-}
-
-priv fn read_user_ids(d: std.json.Cursor, key: str) -> Vec<sanguicord.UserId>
-    fails { Error, std.json.Bad } {
-    let result: Vec<sanguicord.UserId> = []
-    let .Some(list) = d.opt_field(key)? else { return result }
-    while list.next_elem()? is .Some(item) {
-        result.push(sanguicord.UserId { value: snowflake(item.as_str()?)? })
-    }
-    result
-}
-
-priv fn read_channel_ids(d: std.json.Cursor, key: str) -> Option<Vec<sanguicord.ChannelId>>
-    fails { Error, std.json.Bad } {
-    let result: Vec<sanguicord.ChannelId> = []
+priv fn read_opt_list<T>(d: std.json.Cursor, key: str,
+    decode: std.json.Cursor -> T fails E)
+    -> Option<Vec<T>> fails { E, std.json.Bad } {
     let .Some(list) = d.opt_field(key)? else { return .None }
-    while list.next_elem()? is .Some(item) {
-        result.push(sanguicord.ChannelId { value: snowflake(item.as_str()?)? })
-    }
-    .Some(move result)
-}
-
-priv fn read_sku_ids(d: std.json.Cursor, key: str) -> Vec<sanguicord.SkuId>
-    fails { Error, std.json.Bad } {
-    let result: Vec<sanguicord.SkuId> = []
-    let .Some(list) = d.opt_field(key)? else { return result }
-    while list.next_elem()? is .Some(item) {
-        result.push(sanguicord.SkuId { value: snowflake(item.as_str()?)? })
-    }
-    result
-}
-
-priv fn read_emojis(d: std.json.Cursor, key: str) -> Vec<sanguicord.Emoji>
-    fails { Error, std.json.Bad } {
-    let result: Vec<sanguicord.Emoji> = []
-    let .Some(list) = d.opt_field(key)? else { return result }
-    while list.next_elem()? is .Some(item) {
-        result.push(emoji(item)?)
-    }
-    result
-}
-
-priv fn read_stickers(d: std.json.Cursor, key: str) -> Vec<sanguicord.Sticker>
-    fails { Error, std.json.Bad } {
-    let result: Vec<sanguicord.Sticker> = []
-    let .Some(list) = d.opt_field(key)? else { return result }
-    while list.next_elem()? is .Some(item) {
-        result.push(sanguicord.Sticker {
-            id: sanguicord.StickerId { value: id_at(item, "id")? },
-            name: item.field("name")?.as_str()?, description: item.opt_str("description")?,
-        })
-    }
-    result
-}
-
-priv fn read_sounds(d: std.json.Cursor, key: str) -> Vec<sanguicord.Sound>
-    fails { Error, std.json.Bad } {
-    let result: Vec<sanguicord.Sound> = []
-    let .Some(list) = d.opt_field(key)? else { return result }
-    while list.next_elem()? is .Some(item) {
-        result.push(read_sound_event(item)?)
-    }
-    result
+    .Some(read_array_items(list, decode)?)
 }

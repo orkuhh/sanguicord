@@ -10,8 +10,8 @@ pub struct DeferredReply { priv source: Interaction }
 pub fn Interaction.defer_for(move i: Interaction, visibility: Visibility, move request: sanguicord.rest.Request,
     handler: fn(move DeferredReply, move Result<sanguicord.rest.Response, sanguicord.rest.Error>) -> Action)
     -> Action {
-    let response = i.defer_reply(visibility)
-    let .Request(ack) = move response else { return .Invalid(.InvalidInteraction) }
+    let data = if visibility is .Ephemeral { "{\"flags\":64}" } else { "" }
+    let ack = callback(i, 5, data) catch { e => return .Invalid(e) }
     ack.defer_work(move request, DeferredReply { source: move i }, handler)
 }
 

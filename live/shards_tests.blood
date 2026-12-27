@@ -52,7 +52,7 @@ priv fn sharded_fixture(listener: std.os.Fd, root: Vec<u8>, validity: tls.CertVa
     for tag in 1u8..3u8 {
         let ws = accept_tls(listener, server, tag, until)?
         defer ws.close_before(0)
-        upgrade(mut ws, until)?
+        upgrade_path(mut ws, "/?v=10&encoding=json", until)?
         let pending = std.bytes.Bytes.new()
         emit(mut ws, r#"{"op":10,"d":{"heartbeat_interval":60000}}"#, until)?
         let login = next_text(mut ws, mut pending, until)?
@@ -74,19 +74,8 @@ priv fn sharded_fixture(listener: std.os.Fd, root: Vec<u8>, validity: tls.CertVa
 test "multi-shard supervisor connects concurrent shards with distinct shard partitions" {
     provide { Loopback } {
         provide { http.ClientFetch(http.ClientFetchConfig { allow_private_ips: true }) } {
-            let now = std.sys.Clock.wall().ns
-            let validity = tls.CertValidity {
-                not_before: std.time.Timestamp { ns: now - 86_400_000_000_000 },
-                not_after: std.time.Timestamp { ns: now + 86_400_000_000_000 },
-            }
-            let root = tls.cert_ca_p256(tls.CertAuthority {
-                common_name: "Sanguicord sharded loopback", key: [1; 32], serial: [1; 16], validity,
-            })?
-            std.sys.TlsRoots.Test.set_der([root.clone()])
-            let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{ backlog: 8 })?
+            let (root, validity, listener, port) = loopback_ca_and_listener("Sanguicord sharded loopback", 8)?
             defer std.sys.Net.close_quiet(move listener)
-            std.sys.Net.set_nonblocking(listener, true)?
-            let port = std.sys.Net.local_port(listener)?
             let origin = "https://127.0.0.1:$port"
             let url = "wss://127.0.0.1:$port/"
             let token = Token { raw: "loopback.dummy" }

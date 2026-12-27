@@ -1,7 +1,6 @@
 namespace sanguicord.live
 
-// Only this test opens listeners. The TLS trust store and credentials are
-// private fixtures, and LiteralLookup prevents any DNS queries.
+// Shared loopback TLS fixtures use private test roots and LiteralLookup to prevent DNS queries.
 @derive(Copy, Eq, Show)
 priv enum FixtureError {
     Certificate, Accept, Handshake, Read, Write, Timeout, BadRequest,
@@ -10,6 +9,34 @@ priv enum FixtureError {
 
 @derive(Copy, Eq)
 priv enum Scenario { RateLimited, Forbidden, DisallowedIntent, Resume, Tracked, TrackedDenied, Buckets, Deferred, Stop, ZstdStream }
+
+priv fn loopback_ca_and_listener(common_name: str, backlog: i32)
+    -> (Vec<u8>, tls.CertValidity, std.os.Fd, u16)
+    needs { std.sys.Net, std.sys.Clock, std.sys.TlsRoots.TestControl }
+    fails { std.sys.IoError, tls.CertWriteError } {
+    let now = std.sys.Clock.wall().ns
+    let validity = tls.CertValidity {
+        not_before: std.time.Timestamp { ns: now - 86_400_000_000_000 },
+        not_after: std.time.Timestamp { ns: now + 86_400_000_000_000 },
+    }
+    let root = tls.cert_ca_p256(tls.CertAuthority {
+        common_name: common_name.clone(), key: [1; 32], serial: [1; 16], validity,
+    })?
+    std.sys.TlsRoots.Test.set_der([root.clone()])
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{ backlog })?
+    let setup = try {
+        std.sys.Net.set_nonblocking(listener, true)?
+        std.sys.Net.local_port(listener)?
+    }
+    let port = match setup {
+        .Ok(p) => p,
+        .Err(err) => {
+            std.sys.Net.close_quiet(move listener)
+            fail err
+        },
+    }
+    (root, validity, move listener, port)
+}
 
 priv fn fixture_server(root: Vec<u8>, validity: tls.CertValidity) -> tls.TlsServer
     fails { FixtureError } {
@@ -95,11 +122,6 @@ priv fn upgrade_path(mut ws: http.Socket, expected_path: str, until: u64)
     ws.write_all(head, until) ?? fail .Write
 }
 
-priv fn upgrade(mut ws: http.Socket, until: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
-    upgrade_path(mut ws, "/?v=10&encoding=json", until)?
-}
-
 priv fn emit(mut ws: http.Socket, text: str, until: u64)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
     let frame = http.ws_encode_frame(true, 1, text, .None)
@@ -115,7 +137,7 @@ priv fn emit_zstd(mut ws: http.Socket, mut enc: std.compress.zstd.Encoder, text:
     ws.write_all(frame.view_of(), until) ?? fail .Write
 }
 
-priv fn next_text(mut ws: http.Socket, mut pending: std.bytes.Bytes, until: u64) -> str
+priv fn next_ws_payload(mut ws: http.Socket, mut pending: std.bytes.Bytes, until: u64, opcode: u8) -> Vec<u8>
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
     loop {
         let decoded = http.ws_decode_frame(pending.view_of(), 8192)
@@ -125,13 +147,19 @@ priv fn next_text(mut ws: http.Socket, mut pending: std.bytes.Bytes, until: u64)
                 if count == 0 { fail .Read }
             },
             .Frame { frame, consumed } => {
-                if !frame.masked || frame.opcode != 1 { fail .BadFrame }
+                if !frame.masked || frame.opcode != opcode { fail .BadFrame }
                 pending.consume(consumed)
-                return std.text.from_utf8(frame.payload) ?? fail .BadFrame
+                return move frame.payload
             },
             _ => fail .BadFrame,
         }
     }
+}
+
+priv fn next_text(mut ws: http.Socket, mut pending: std.bytes.Bytes, until: u64) -> str
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
+    let payload = next_ws_payload(mut ws, mut pending, until, 1)?
+    std.text.from_utf8(payload) ?? fail .BadFrame
 }
 
 priv fn check_identify(frame: str) -> bool fails { std.json.Bad } {
@@ -187,7 +215,7 @@ priv fn resume_fixture(listener: std.os.Fd, server: tls.TlsServer, mut first: ht
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
     let resumed = accept_tls(listener, server, 5, until)?
     defer resumed.close_before(0)
-    upgrade(mut resumed, until)?
+    upgrade_path(mut resumed, "/?v=10&encoding=json", until)?
     let pending = std.bytes.Bytes.new()
     emit(mut resumed, r#"{"op":10,"d":{"heartbeat_interval":60000}}"#, until)?
     let login = next_text(mut resumed, mut pending, until)?
@@ -231,22 +259,10 @@ priv fn deferred_fixture(listener: std.os.Fd, server: tls.TlsServer, mut ws: htt
 
 priv fn expect_shutdown(mut ws: http.Socket, mut pending: std.bytes.Bytes, until: u64)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
-    loop {
-        let decoded = http.ws_decode_frame(pending.view_of(), 8192)
-        match move decoded {
-            .Incomplete => {
-                if (ws.read(mut pending, 4096, until) ?? 0) == 0 { fail .BadFrame }
-            },
-            .Frame { frame, .. } => {
-                if !frame.masked || frame.opcode != 8 || frame.payload.len() < 2 ||
-                    frame.payload[0] != 3 || frame.payload[1] != 232 { fail .BadFrame }
-                let close = http.ws_encode_frame(true, 8, frame.payload, .None)
-                ws.write_all(close.view_of(), until) ?? fail .Write
-                return
-            },
-            _ => fail .BadFrame,
-        }
-    }
+    let payload = next_ws_payload(mut ws, mut pending, until, 8)?
+    if payload.len() < 2 || payload[0] != 3 || payload[1] != 232 { fail .BadFrame }
+    let close = http.ws_encode_frame(true, 8, payload, .None)
+    ws.write_all(close.view_of(), until) ?? fail .Write
 }
 
 priv fn fixture(listener: std.os.Fd, root: Vec<u8>, validity: tls.CertValidity, scenario: Scenario)
@@ -275,7 +291,7 @@ priv fn fixture(listener: std.os.Fd, root: Vec<u8>, validity: tls.CertValidity, 
         emit_zstd(mut ws, mut enc, r#"{"op":7,"d":null}"#, until)?
         return
     }
-    upgrade(mut ws, until)?
+    upgrade_path(mut ws, "/?v=10&encoding=json", until)?
     let pending = std.bytes.Bytes.new()
     emit(mut ws, r#"{"op":10,"d":{"heartbeat_interval":1500}}"#, until)?
     let login_frame = next_text(mut ws, mut pending, until)?
@@ -380,19 +396,8 @@ priv fn exercise(scenario: Scenario) -> (Result<(), FixtureError>, Result<(), Er
         std.sys.TlsRoots, std.sys.TlsRoots.TestControl, std.tasks.Tasks, http.HostLookup }
     fails { tls.CertWriteError, std.sys.IoError } {
     provide { http.ClientFetch(http.ClientFetchConfig { allow_private_ips: true }) } {
-        let now = std.sys.Clock.wall().ns
-        let validity = tls.CertValidity {
-            not_before: std.time.Timestamp { ns: now - 86_400_000_000_000 },
-            not_after: std.time.Timestamp { ns: now + 86_400_000_000_000 },
-        }
-        let root = tls.cert_ca_p256(tls.CertAuthority {
-            common_name: "Sanguicord loopback only", key: [1; 32], serial: [1; 16], validity,
-        })?
-        std.sys.TlsRoots.Test.set_der([root.clone()])
-        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{ backlog: 4 })?
+        let (root, validity, listener, port) = loopback_ca_and_listener("Sanguicord loopback only", 4)?
         defer std.sys.Net.close_quiet(move listener)
-        std.sys.Net.set_nonblocking(listener, true)?
-        let port = std.sys.Net.local_port(listener)?
         let origin = "https://127.0.0.1:$port"
         let url = if scenario is .ZstdStream {
             "wss://127.0.0.1:$port/?v=10&encoding=json&compress=zstd-stream"

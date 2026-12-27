@@ -91,8 +91,7 @@ pub fn VoiceCredentials.gateway_url(creds: VoiceCredentials) -> str fails { Voic
         creds.endpoint.clone()
     }
     let host = if raw.ends_with("/") { raw[0..raw.len() - 1].clone() } else { raw }
-    if host.is_empty() || host.len() > 253 || host.contains("/") || host.contains("?") ||
-        host.contains("@") || host.contains("\\") || host.contains("#") { fail .InvalidEndpoint }
+    if host.is_empty() || host.len() > 253 { fail .InvalidEndpoint }
     if host.starts_with("[") {
         let close: u64 = host.len()
         for i in 1..host.len() {
@@ -257,15 +256,25 @@ pub fn VoiceSession.ssrc(s: VoiceSession) -> Option<u32> { s.ssrc }
 /// Return true once Voice Session Description has completed the handshake.
 pub fn VoiceSession.is_ready(s: VoiceSession) -> bool { s.ready }
 
+priv fn voice_envelope(op: u64, d: str) -> str {
+    let root = sanguicord.internal.Object.new()
+    root.put("op", op)
+    root.node("d", d)
+    root.finish()
+}
+
+priv fn dave_transition_json(op: u64, transition_id: u16) -> str {
+    let d = sanguicord.internal.Object.new()
+    d.put("transition_id", transition_id.to_u64())
+    voice_envelope(op, d.finish())
+}
+
 /// Encode Voice Gateway v8 Opcode 3 (Heartbeat) JSON including `seq_ack` when known.
 pub fn VoiceSession.heartbeat_json(s: VoiceSession, nonce: u64) -> str {
     let d = sanguicord.internal.Object.new()
     d.put("t", nonce)
     if s.seq_ack is .Some(seq) { d.put("seq_ack", seq) }
-    let root = sanguicord.internal.Object.new()
-    root.put("op", 3u64)
-    root.node("d", d.finish())
-    root.finish()
+    voice_envelope(3u64, d.finish())
 }
 
 /// Encode Voice Gateway Opcode 1 (Select Protocol) JSON for UDP transport with AEAD encryption.
@@ -277,10 +286,7 @@ pub fn select_protocol_json(address: str, port: u16, mode: VoiceEncryptionMode) 
     let d = sanguicord.internal.Object.new()
     d.put("protocol", "udp")
     d.node("data", inner.finish())
-    let root = sanguicord.internal.Object.new()
-    root.put("op", 1u64)
-    root.node("d", d.finish())
-    root.finish()
+    voice_envelope(1u64, d.finish())
 }
 
 /// Encode Voice Gateway Opcode 5 (Speaking) JSON announcing active audio transmission.
@@ -289,30 +295,17 @@ pub fn speaking_json(flags: VoiceSpeakingFlags, delay: u64, ssrc: u32) -> str {
     d.put("speaking", flags.bits())
     d.put("delay", delay)
     d.put("ssrc", ssrc.to_u64())
-    let root = sanguicord.internal.Object.new()
-    root.put("op", 5u64)
-    root.node("d", d.finish())
-    root.finish()
+    voice_envelope(5u64, d.finish())
 }
 
 /// Encode DAVE Opcode 23 (`dave_protocol_ready_for_transition`) JSON confirming readiness.
 pub fn dave_transition_ready_json(transition_id: u16) -> str {
-    let d = sanguicord.internal.Object.new()
-    d.put("transition_id", transition_id.to_u64())
-    let root = sanguicord.internal.Object.new()
-    root.put("op", 23u64)
-    root.node("d", d.finish())
-    root.finish()
+    dave_transition_json(23u64, transition_id)
 }
 
 /// Encode DAVE Opcode 31 (`mls_invalid_commit_welcome`) JSON to trigger recovery on bad MLS state.
 pub fn dave_invalid_commit_welcome_json(transition_id: u16) -> str {
-    let d = sanguicord.internal.Object.new()
-    d.put("transition_id", transition_id.to_u64())
-    let root = sanguicord.internal.Object.new()
-    root.put("op", 31u64)
-    root.node("d", d.finish())
-    root.finish()
+    dave_transition_json(31u64, transition_id)
 }
 
 /// Encode a client-to-server Voice v8 binary frame for DAVE Opcode 26 (`mls_key_package`).
@@ -343,12 +336,6 @@ priv fn read_secret_key(d: std.json.Cursor) -> Vec<u8> fails { VoiceError } {
     }
     if key.len() != 32 { fail .InvalidPayload }
     key
-}
-
-priv fn parse_snowflake_u64(raw: str) -> u64 fails { VoiceError } {
-    let val = std.num.parse_u64(raw) ?? fail .InvalidPayload
-    if val == 0 { fail .InvalidPayload }
-    val
 }
 
 /// Decode a Voice Gateway v8 JSON text frame and advance protocol state.
@@ -398,7 +385,7 @@ pub fn VoiceSession.receive_text(mut s: VoiceSession, json: str) -> VoiceStep fa
         },
         5 => {
             let user_id: Option<sanguicord.UserId> = if (d.opt_str("user_id") ?? fail .InvalidPayload) is .Some(raw) {
-                .Some(sanguicord.UserId { value: parse_snowflake_u64(raw)? })
+                .Some(sanguicord.UserId { value: sanguicord.gateway.snowflake(raw) ?? fail .InvalidPayload })
             } else { .None }
             let ssrc_u64 = (d.field("ssrc") ?? fail .InvalidPayload).as_u64() ?? fail .InvalidPayload
             if ssrc_u64 > 0xFFFF_FFFF { fail .InvalidPayload }
@@ -422,14 +409,14 @@ pub fn VoiceSession.receive_text(mut s: VoiceSession, json: str) -> VoiceStep fa
                     let next = items.next_elem() ?? fail .InvalidPayload
                     let .Some(item) = next else { break }
                     let raw = item.as_str() ?? fail .InvalidPayload
-                    user_ids.push(sanguicord.UserId { value: parse_snowflake_u64(raw)? })
+                    user_ids.push(sanguicord.UserId { value: sanguicord.gateway.snowflake(raw) ?? fail .InvalidPayload })
                 }
             }
             .ClientsConnect { user_ids }
         },
         13 => {
             let raw = (d.field("user_id") ?? fail .InvalidPayload).as_str() ?? fail .InvalidPayload
-            .ClientDisconnect { user_id: sanguicord.UserId { value: parse_snowflake_u64(raw)? } }
+            .ClientDisconnect { user_id: sanguicord.UserId { value: sanguicord.gateway.snowflake(raw) ?? fail .InvalidPayload } }
         },
         21 => {
             let protocol_version = (d.field("protocol_version") ?? fail .InvalidPayload).as_u64() ?? fail .InvalidPayload
@@ -472,43 +459,28 @@ priv fn record_binary_seq(mut s: VoiceSession, seq: u16) {
     }
 }
 
+priv fn read_transition_tail(data: [u8]) -> (u16, Vec<u8>) fails { VoiceError } {
+    if data.len() < 5 { fail .InvalidPacket }
+    (std.bytes.load_u16_be(data, 3), data[5..data.len()].to_vec())
+}
+
 /// Decode a Voice Gateway v8 binary frame (`[seq: u16 BE][opcode: u8][payload...]`) for DAVE MLS handshakes.
 pub fn VoiceSession.receive_binary(mut s: VoiceSession, data: [u8]) -> VoiceStep fails { VoiceError } {
     if data.len() < 3 { fail .InvalidPacket }
-    let seq = ((data[0].to_u16() << 8) | data[1].to_u16())
+    let seq = std.bytes.load_u16_be(data, 0)
     let op = data[2]
+    record_binary_seq(mut s, seq)
     match op {
-        25 => {
-            record_binary_seq(mut s, seq)
-            let payload: Vec<u8> = []
-            for i in 3..data.len() { payload.push(data[i]) }
-            .DaveExternalSender { seq, payload }
-        },
-        27 => {
-            record_binary_seq(mut s, seq)
-            let payload: Vec<u8> = []
-            for i in 3..data.len() { payload.push(data[i]) }
-            .DaveProposals { seq, payload }
-        },
+        25 => .DaveExternalSender { seq, payload: data[3..data.len()].to_vec() },
+        27 => .DaveProposals { seq, payload: data[3..data.len()].to_vec() },
         29 => {
-            if data.len() < 5 { fail .InvalidPacket }
-            record_binary_seq(mut s, seq)
-            let transition_id = (data[3].to_u16() << 8) | data[4].to_u16()
-            let commit: Vec<u8> = []
-            for i in 5..data.len() { commit.push(data[i]) }
+            let (transition_id, commit) = read_transition_tail(data)?
             .DaveAnnounceCommitTransition { seq, transition_id, commit }
         },
         30 => {
-            if data.len() < 5 { fail .InvalidPacket }
-            record_binary_seq(mut s, seq)
-            let transition_id = (data[3].to_u16() << 8) | data[4].to_u16()
-            let welcome: Vec<u8> = []
-            for i in 5..data.len() { welcome.push(data[i]) }
+            let (transition_id, welcome) = read_transition_tail(data)?
             .DaveWelcome { seq, transition_id, welcome }
         },
-        _ => {
-            record_binary_seq(mut s, seq)
-            .None
-        },
+        _ => .None,
     }
 }

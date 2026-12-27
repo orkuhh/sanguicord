@@ -173,12 +173,12 @@ priv fn mentions_json(m: Message) -> str fails { sanguicord.rest.BuildError } {
     if m.users.len() > 100 || m.roles.len() > 100 { fail .InvalidLimit }
     let users: Vec<str> = []
     for id in m.users {
-        check_id(id.value)?
+        let _ = sanguicord.rest.path_id(id.value)?
         users.push("${id.value}")
     }
     let roles: Vec<str> = []
     for id in m.roles {
-        check_id(id.value)?
+        let _ = sanguicord.rest.path_id(id.value)?
         roles.push("${id.value}")
     }
     if !users.is_empty() { allowed.put("users", users) }
@@ -190,7 +190,7 @@ priv fn attachments_json(kept: Vec<AttachmentId>, files: Vec<Upload>) -> str fai
     if kept.len() + files.len() > 10 { fail .InvalidAttachment }
     let items: Vec<str> = []
     for id in kept {
-        check_id(id.value)?
+        let _ = sanguicord.rest.path_id(id.value)?
         let obj = object()
         obj.put("id", "${id.value}")
         items.push(obj.finish())
@@ -206,24 +206,24 @@ priv fn attachments_json(kept: Vec<AttachmentId>, files: Vec<Upload>) -> str fai
         if !file.description.is_empty() { obj.put("description", file.description) }
         items.push(obj.finish())
     }
-    json_array(items)
+    sanguicord.internal.json_array(items)
 }
 
 priv fn message_json(m: Message, reference: Option<Reference>, editing: bool, ephemeral: bool) -> str
     fails { sanguicord.rest.BuildError } {
     let obj = object()
     if m.forward_ref is .Some(fwd) {
-        if editing || ephemeral || reference is .Some(_) || m.content is .Some(_) || m.layout is .Some(_) ||
+        if editing || ephemeral || reference is .Some(_) || m.content is .Some(_) ||
             !m.embeds.is_empty() || !m.rows.is_empty() || !m.files.is_empty() || !m.stickers.is_empty() ||
             m.poll is .Some(_) || m.tts { fail .InvalidPayload }
-        check_id(fwd.channel_id.value)?
-        check_id(fwd.message_id.value)?
+        let _ = sanguicord.rest.path_id(fwd.channel_id.value)?
+        let _ = sanguicord.rest.path_id(fwd.message_id.value)?
         let ref_obj = object()
         ref_obj.put("type", 1u64)
         ref_obj.put("channel_id", "${fwd.channel_id.value}")
         ref_obj.put("message_id", "${fwd.message_id.value}")
         if fwd.guild_id is .Some(gid) {
-            check_id(gid.value)?
+            let _ = sanguicord.rest.path_id(gid.value)?
             ref_obj.put("guild_id", "${gid.value}")
         }
         obj.node("message_reference", ref_obj.finish())
@@ -259,7 +259,7 @@ priv fn message_json(m: Message, reference: Option<Reference>, editing: bool, ep
         if editing || ephemeral || m.stickers.len() > 3 { fail .InvalidPayload }
         let ids: Vec<str> = []
         for sid in m.stickers {
-            check_id(sid.value)?
+            let _ = sanguicord.rest.path_id(sid.value)?
             ids.push("${sid.value}")
         }
         obj.put("sticker_ids", ids)
@@ -292,15 +292,15 @@ pub fn Message.json(m: Message) -> str fails { sanguicord.rest.BuildError } {
 
 pub fn Message.send_to(move m: Message, channel: ChannelId) -> sanguicord.rest.Request
     fails { sanguicord.rest.BuildError } {
-    check_id(channel.value)?
+    let _ = sanguicord.rest.path_id(channel.value)?
     let req = sanguicord.rest.Request.post("/channels/${channel.value}/messages", m.json()?)
     req.with_uploads(move m.files)
 }
 
 pub fn Message.reply_to(move m: Message, channel: ChannelId, id: MessageId) -> sanguicord.rest.Request
     fails { sanguicord.rest.BuildError } {
-    check_id(channel.value)?
-    check_id(id.value)?
+    let _ = sanguicord.rest.path_id(channel.value)?
+    let _ = sanguicord.rest.path_id(id.value)?
     let reference = Reference {
         channel_id: "${channel.value}", message_id: "${id.value}",
         fail_if_not_exists: m.fail_if_not_exists,
@@ -312,8 +312,8 @@ pub fn Message.reply_to(move m: Message, channel: ChannelId, id: MessageId) -> s
 
 pub fn Message.edit(move m: Message, channel: ChannelId, id: MessageId) -> sanguicord.rest.Request
     fails { sanguicord.rest.BuildError } {
-    check_id(channel.value)?
-    check_id(id.value)?
+    let _ = sanguicord.rest.path_id(channel.value)?
+    let _ = sanguicord.rest.path_id(id.value)?
     let body = message_json(m, .None, true, false)?
     let req = sanguicord.rest.Request.patch("/channels/${channel.value}/messages/${id.value}", body)
     req.with_uploads(move m.files)

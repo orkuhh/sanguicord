@@ -85,19 +85,8 @@ priv fn resume_and_player_fixture(listener: std.os.Fd, udp_server: std.os.Fd, ud
 @timeout(ms: 20000)
 test "AudioPlayer streams Ogg-Opus track with silence burst and VoiceConnection resumes with seq_ack" {
     provide { Loopback, sanguicord.voice.PassthroughDaveMls } {
-        let now = std.sys.Clock.wall().ns
-        let validity = tls.CertValidity {
-            not_before: std.time.Timestamp { ns: now - 86_400_000_000_000 },
-            not_after: std.time.Timestamp { ns: now + 86_400_000_000_000 },
-        }
-        let root = tls.cert_ca_p256(tls.CertAuthority {
-            common_name: "Sanguicord voice resume loopback", key: [1; 32], serial: [1; 16], validity,
-        })?
-        std.sys.TlsRoots.Test.set_der([root.clone()])
-        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{ backlog: 4 })?
+        let (root, validity, listener, ws_port) = loopback_ca_and_listener("Sanguicord voice resume loopback", 4)?
         defer std.sys.Net.close_quiet(move listener)
-        std.sys.Net.set_nonblocking(listener, true)?
-        let ws_port = std.sys.Net.local_port(listener)?
         let udp_server = std.sys.Net.socket(.V4, .Datagram)?
         defer std.sys.Net.close_quiet(move udp_server)
         std.sys.Net.bind(udp_server, std.sys.SocketAddr.localhost(0))?

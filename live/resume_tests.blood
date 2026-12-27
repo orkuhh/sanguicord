@@ -2,14 +2,14 @@ namespace sanguicord.live
 
 test "resume hosts do not let an untrusted URL choose where credentials go" {
     let base = "wss://gateway.discord.gg/?v=10&encoding=json"
-    assert resume_url("wss://gateway.discord.gg/", base)? == base
+    assert resume_url_for("wss://gateway.discord.gg/", base, .None)? == base
     let regional = "wss://gateway-us-east1-b.discord.gg"
-    assert resume_url(regional, base)? == "$regional/?v=10&encoding=json"
+    assert resume_url_for(regional, base, .None)? == "$regional/?v=10&encoding=json"
     for other in ["wss://gateway.discord.gg.example", "wss://gateway-a@other.discord.gg",
         "wss://gateway-evil/path.discord.gg", "ws://gateway.discord.gg",
         "wss://gateway-other.discord.gg:443", "wss://gateway-x.discord.gg?x=1",
         "wss://gateway-x.example.discord.gg", "wss://gateway-discord.gg"] {
-        assert (try resume_url(other, base)) is .Err(.InvalidDiscovery)
+        assert (try resume_url_for(other, base, .None)) is .Err(.InvalidDiscovery)
     }
     assert recovery(.GatewayClosed { code: 4004 }) is .Stop
     assert recovery(.GatewayClosed { code: 4009 }) is .Identify
@@ -23,11 +23,11 @@ test "shard discovery and wire Identify match the selected partition and presenc
     defer token.clear()
     let shard = sanguicord.Shard { index: 1, count: 2 }
     let body = INFO.replace("\"shards\":1", "\"shards\":2")
-    let info = discovery(body, .Some(shard))?
+    let info = discovery_for(body, .Some(shard), .None)?
     assert info.session_start_limit.remaining == 29
-    assert (try discovery(body, .None)) is .Err(.ShardsRequired)
+    assert (try discovery_for(body, .None, .None)) is .Err(.ShardsRequired)
     let invalid = sanguicord.Shard { index: 2, count: 2 }
-    assert (try discovery(body, .Some(invalid))) is .Err(.InvalidShard)
+    assert (try discovery_for(body, .Some(invalid), .None)) is .Err(.InvalidShard)
     let initial = identify(token, .{}, .{})?
     let defaults = std.json.Cursor.new(initial).field("d")?
     assert defaults.get_field("shard")? is .None

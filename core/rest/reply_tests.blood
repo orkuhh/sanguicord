@@ -21,7 +21,7 @@ test "reply JSON escapes arbitrary content and never enables pings" {
     let mentions = json.field("allowed_mentions")?
     assert mentions.field("parse")?.decode<Vec<str>>()?.is_empty()
     assert !mentions.field("replied_user")?.as_bool()?
-    assert json.get_field("token")? is .None
+    assert request.requires_auth()
 }
 
 test "reply size limit counts UTF-16 units without splitting Unicode" {

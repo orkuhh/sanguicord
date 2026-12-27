@@ -46,29 +46,19 @@ priv fn header_seconds(header: Option<str>) -> Option<f64> fails { Error } {
     .Some(seconds)
 }
 
-priv fn json_delay(body: str) -> Option<f64> fails { std.json.Bad } {
-    let doc = std.json.Cursor.new(body)
-    doc.opt_f64("retry_after")?
-}
-
-priv fn error_code(body: str) -> Option<u64> fails { std.json.Bad } {
-    let doc = std.json.Cursor.new(body)
-    doc.opt_u64("code")?
-}
-
 /// One decision per HTTP response. Only explicit rate-limit responses are
 /// retried. Retrying an ambiguous POST failure could create a second message.
 pub fn Response.outcome(response: Response, retries: u64) -> Outcome fails { Error } {
     if response.status == 429 {
         let header = header_seconds(response.retry_after)?
-        let body = json_delay(response.body) ?? Option.None
+        let body = (std.json.Cursor.new(response.body).opt_f64("retry_after") ?? Option.None)
         if header is .None && body is .None { fail .MissingRetryDelay }
         let wait = std.num.max(milliseconds(header ?? 0.0)?, milliseconds(body ?? 0.0)?)
         if retries >= MAX_RETRIES { fail .RetryExhausted { after_ms: wait } }
         return .Retry { after_ms: wait }
     }
     if response.status < 200 || response.status >= 300 {
-        let code = error_code(response.body) ?? Option.None
+        let code = (std.json.Cursor.new(response.body).opt_u64("code") ?? Option.None)
         fail .Rejected { status: response.status, code }
     }
     if response.remaining is .Some(left) {

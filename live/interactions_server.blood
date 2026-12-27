@@ -48,23 +48,6 @@ pub fn InteractionsHandler.release(move handler: InteractionsHandler) {
     }
 }
 
-priv fn request_path(head: http.RequestHead, rx: [u8]) -> str {
-    let off = head.target.off.to_u64()
-    let len = head.path_len.to_u64()
-    if off + len > rx.len() { return "" }
-    std.text.from_utf8_slice(rx[off..off + len]) ?? ""
-}
-
-priv fn write_json_reply(mut tx: std.bytes.Bytes, status: u16, body: str, date: [u8], close: bool) {
-    let resp = http.Response {
-        status,
-        content_type: "application/json",
-        headers: "",
-        body: .Text(body.clone()),
-    }
-    http.write_response(mut tx, move resp, date, close, .Full)
-}
-
 priv fn write_status_reply(mut tx: std.bytes.Bytes, status: u16, message: str, date: [u8], close: bool) {
     let resp = http.Response {
         status,
@@ -84,7 +67,7 @@ priv fn enqueue_follow_ups(queue: Option<std.sync.Sink<sanguicord.rest.Request>>
 impl http.Handler for InteractionsHandler {
     fn check_head(mut h: InteractionsHandler, head: http.RequestHead, rx: [u8], date: [u8],
         mut tx: std.bytes.Bytes) -> bool {
-        let path = request_path(head, rx)
+        let path = http.path(rx, head)
         if path != h.path {
             write_status_reply(mut tx, 404, "not found", date, true)
             return false
@@ -121,10 +104,10 @@ impl http.Handler for InteractionsHandler {
         match move outcome {
             .Unauthorized => write_status_reply(mut tx, 401, "invalid request signature", date, close),
             .BadRequest => write_status_reply(mut tx, 400, "bad request", date, close),
-            .Pong => write_json_reply(mut tx, 200, r#"{"type":1}"#, date, close),
+            .Pong => http.write_bytes_response(mut tx, 200, "application/json", r#"{"type":1}"#, date, close),
             .Json { body, follow_ups, .. } => {
                 enqueue_follow_ups(h.follow_ups, move follow_ups)
-                write_json_reply(mut tx, 200, body, date, close)
+                http.write_bytes_response(mut tx, 200, "application/json", body, date, close)
             },
             .Multipart { content_type, bytes, follow_ups, .. } => {
                 enqueue_follow_ups(h.follow_ups, move follow_ups)

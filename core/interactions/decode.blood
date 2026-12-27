@@ -18,8 +18,8 @@ priv fn read_options(mut i: Interaction, data: std.json.Cursor, depth: u64, pare
         let v = arg.field("value")?
         let focused = arg.bool_or("focused", false)?
         // During autocomplete, Discord skips type validation on all options (focused or not).
-        let value: OptionValue = if (is_autocomplete || focused) && (try v.as_str()) is .Ok(_) {
-            .Text(v.as_str()?)
+        let value: OptionValue = if (is_autocomplete || focused) && (try v.as_str()) is .Ok(text) {
+            .Text(move text)
         } else {
             match kind {
                 3 => .Text(v.as_str()?),
@@ -47,8 +47,7 @@ priv fn read_modal_input(mut i: Interaction, input: std.json.Cursor)
         } else if (try v.as_i64()) is .Ok(n) {
             .Integer(n)
         } else {
-            let .Some(s) = input.opt_str("value")? else { return }
-            .Text(move s)
+            .Text(v.as_str()?)
         }
         i.arguments.push(Argument { name, value, focused: false })
     } else if input.opt_field("values")? is .Some(values) {

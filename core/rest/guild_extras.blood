@@ -136,17 +136,24 @@ pub fn GuildId.templates(guild: GuildId) -> sanguicord.rest.Request fails { sang
     sanguicord.rest.routes.list_guild_templates(guild)?
 }
 
+priv fn template_body(name: Option<str>, description: Option<str>) -> str fails { sanguicord.rest.BuildError } {
+    if name is .None && description is .None { fail .Empty }
+    let obj = sanguicord.internal.Object.new()
+    if name is .Some(n) {
+        if !fits(n, 100) { fail .InvalidPayload }
+        obj.put("name", n)
+    }
+    if description is .Some(d) {
+        if units(d) > 120 { fail .TooLong }
+        obj.put("description", d)
+    }
+    obj.finish()
+}
+
 /// Create a reusable guild template via `POST /guilds/{guild}/templates`.
 pub fn GuildId.create_template(guild: GuildId, name: str, description: Option<str>)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
-    if !fits(name, 100) { fail .InvalidPayload }
-    let obj = sanguicord.internal.Object.new()
-    obj.put("name", name)
-    if description is .Some(desc) {
-        if units(desc) > 120 { fail .TooLong }
-        obj.put("description", desc)
-    }
-    sanguicord.rest.routes.create_guild_template(guild)?.with_body(obj.finish())?
+    sanguicord.rest.routes.create_guild_template(guild)?.with_body(template_body(.Some(name.clone()), description)?)?
 }
 
 /// Sync a guild template to the guild's current state via `PUT /guilds/{guild}/templates/{code}`.
@@ -158,17 +165,7 @@ pub fn GuildId.sync_template(guild: GuildId, code: str)
 /// Edit a guild template's name or description via `PATCH /guilds/{guild}/templates/{code}`.
 pub fn GuildId.edit_template(guild: GuildId, code: str, name: Option<str>, description: Option<str>)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
-    if name is .None && description is .None { fail .Empty }
-    let obj = sanguicord.internal.Object.new()
-    if name is .Some(n) {
-        if !fits(n, 100) { fail .InvalidPayload }
-        obj.put("name", n)
-    }
-    if description is .Some(d) {
-        if units(d) > 120 { fail .TooLong }
-        obj.put("description", d)
-    }
-    sanguicord.rest.routes.update_guild_template(guild, code)?.with_body(obj.finish())?
+    sanguicord.rest.routes.update_guild_template(guild, code)?.with_body(template_body(name, description)?)?
 }
 
 /// Delete a guild template via `DELETE /guilds/{guild}/templates/{code}`.

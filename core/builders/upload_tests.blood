@@ -16,7 +16,10 @@ test "single-file forms use the endpoint's field name and never a message file a
     let app = ApplicationId { value: 3 }
     let attachment = app.upload_attachment(Upload.new("doc.txt", [65, 66]))?
     assert attachment.path.ends_with("/applications/3/attachment")
-    assert (try attachment.multipart()) is .Ok(_)
+    let app_form = attachment.multipart()?
+    assert app_form.content_type.starts_with("multipart/form-data; boundary=")
+    let app_body = std.text.from_utf8_slice(app_form.bytes)?
+    assert app_body.contains("filename=\"doc.txt\"") && app_body.contains("\r\n\r\nAB\r\n--")
 }
 
 test "interaction attachment metadata is nested in callback data" {

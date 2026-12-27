@@ -8,21 +8,7 @@ priv fn emit_binary_ws(mut ws: http.Socket, payload: [u8], until: u64)
 
 priv fn next_binary_ws(mut ws: http.Socket, mut pending: std.bytes.Bytes, until: u64) -> Vec<u8>
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
-    loop {
-        let decoded = http.ws_decode_frame(pending.view_of(), 8192)
-        match move decoded {
-            .Incomplete => {
-                let count = ws.read(mut pending, 4096, until) ?? fail .Read
-                if count == 0 { fail .Read }
-            },
-            .Frame { frame, consumed } => {
-                if !frame.masked || frame.opcode != 2 { fail .BadFrame }
-                pending.consume(consumed)
-                return move frame.payload
-            },
-            _ => fail .BadFrame,
-        }
-    }
+    next_ws_payload(mut ws, mut pending, until, 2)?
 }
 
 priv fn voice_fixture(listener: std.os.Fd, udp_server: std.os.Fd, udp_port: u16, mode_name: str,
@@ -35,18 +21,14 @@ priv fn voice_fixture(listener: std.os.Fd, udp_server: std.os.Fd, udp_port: u16,
     defer ws.close_before(0)
     upgrade_path(mut ws, "/?v=8", until)?
     let pending = std.bytes.Bytes.new()
-    // 1. Send Voice Hello (Op 8)
     emit(mut ws, r#"{"op":8,"d":{"heartbeat_interval":60000}}"#, until)?
-    // 2. Expect Voice Identify (Op 0)
     let id_msg = next_text(mut ws, mut pending, until)?
     let id_cur = std.json.Cursor.new(id_msg)
     let op_val = (id_cur.field("op") ?? fail .BadIdentify).as_u64() ?? fail .BadIdentify
     if op_val != 0 { fail .BadIdentify }
-    // 3. Send Voice Ready (Op 2) pointing at our loopback UDP port
     emit(mut ws,
         "{\"op\":2,\"d\":{\"ssrc\":4242,\"ip\":\"127.0.0.1\",\"port\":$udp_port,\"modes\":[\"$mode_name\"]}}",
         until)?
-    // 4. Serve 74-byte UDP IP Discovery on loopback
     let dgram = std.bytes.Bytes.new()
     let client_addr: Option<std.sys.SocketAddr> = .None
     loop {
@@ -76,17 +58,13 @@ priv fn voice_fixture(listener: std.os.Fd, udp_server: std.os.Fd, udp_port: u16,
         }
     }
     let .Some(peer) = client_addr else { fail .Read }
-    // 5. Expect Select Protocol (Op 1)
     let sp_msg = next_text(mut ws, mut pending, until)?
     if !sp_msg.contains(mode_name) || !sp_msg.contains("\"127.0.0.1\"") { fail .BadFrame }
-    // 6. Send Session Description (Op 4) with 32-byte key [7; 32] and DAVE v1
     emit(mut ws,
         "{\"op\":4,\"d\":{\"mode\":\"$mode_name\",\"secret_key\":[7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7],\"dave_protocol_version\":1}}",
         until)?
-    // 7. Expect Speaking (Op 5)
     let spk = next_text(mut ws, mut pending, until)?
     if !spk.contains("\"op\":5") || !spk.contains("\"ssrc\":4242") { fail .BadFrame }
-    // 8. Receive encrypted UDP RTP packet from client, verify AEAD decryption, and echo encrypted reply
     let key: [u8; 32] = [7u8; 32]
     let mode = sanguicord.voice.VoiceEncryptionMode.from_str(mode_name) ?? fail .BadFrame
     let recv_dec = sanguicord.voice.RtpReceiver.new(mode, key)
@@ -111,7 +89,6 @@ priv fn voice_fixture(listener: std.os.Fd, udp_server: std.os.Fd, udp_port: u16,
     }
     recv_dec.clear()
     send_enc.clear()
-    // 9. Send Voice v8 binary DAVE ExternalSender (seq=3, op=25) and expect MLS KeyPackage (op=26)
     let ext_bin: Vec<u8> = [0x00, 0x03, 25, 0xDE, 0xAD, 0xBE, 0xEF]
     emit_binary_ws(mut ws, ext_bin.view_of(), until)?
     let kp = next_binary_ws(mut ws, mut pending, until)?
@@ -123,19 +100,8 @@ priv fn run_voice_loopback_mode(mode_name: str, expected_mode: sanguicord.voice.
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
         std.sys.TlsRoots.TestControl, std.tasks.Tasks, http.HostLookup }
     fails { Error, std.sys.IoError, tls.CertWriteError } {
-    let now = std.sys.Clock.wall().ns
-    let validity = tls.CertValidity {
-        not_before: std.time.Timestamp { ns: now - 86_400_000_000_000 },
-        not_after: std.time.Timestamp { ns: now + 86_400_000_000_000 },
-    }
-    let root = tls.cert_ca_p256(tls.CertAuthority {
-        common_name: "Sanguicord voice loopback", key: [1; 32], serial: [1; 16], validity,
-    })?
-    std.sys.TlsRoots.Test.set_der([root.clone()])
-    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{ backlog: 4 })?
+    let (root, validity, listener, ws_port) = loopback_ca_and_listener("Sanguicord voice loopback", 4)?
     defer std.sys.Net.close_quiet(move listener)
-    std.sys.Net.set_nonblocking(listener, true)?
-    let ws_port = std.sys.Net.local_port(listener)?
     let udp_server = std.sys.Net.socket(.V4, .Datagram)?
     defer std.sys.Net.close_quiet(move udp_server)
     std.sys.Net.bind(udp_server, std.sys.SocketAddr.localhost(0))?

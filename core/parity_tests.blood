@@ -44,16 +44,11 @@ test "client routes dynamic component prefixes with exact and longest-prefix pre
     client.on_select_prefix("role:") { move i => .Log("select:${i.strip_prefix("role:") ?? ""}") }
     client.on_modal_prefix("form:") { move i => .Log("modal:${i.strip_prefix("form:") ?? ""}") }
 
-    let exact_ix = Interaction.decode(std.json.Cursor.new(
-        r#"{"id":"1","application_id":"2","token":"tok.ok","user":{"id":"3","username":"u"},"type":3,"data":{"component_type":2,"custom_id":"ticket:special"}}"#))?
-    let close_ix = Interaction.decode(std.json.Cursor.new(
-        r#"{"id":"1","application_id":"2","token":"tok.ok","user":{"id":"3","username":"u"},"type":3,"data":{"component_type":2,"custom_id":"ticket:close:42"}}"#))?
-    let gen_ix = Interaction.decode(std.json.Cursor.new(
-        r#"{"id":"1","application_id":"2","token":"tok.ok","user":{"id":"3","username":"u"},"type":3,"data":{"component_type":2,"custom_id":"ticket:open:7"}}"#))?
-    let sel_ix = Interaction.decode(std.json.Cursor.new(
-        r#"{"id":"1","application_id":"2","token":"tok.ok","user":{"id":"3","username":"u"},"type":3,"data":{"component_type":3,"custom_id":"role:pick","values":["a"]}}"#))?
-    let mod_ix = Interaction.decode(std.json.Cursor.new(
-        r#"{"id":"1","application_id":"2","token":"tok.ok","user":{"id":"3","username":"u"},"type":5,"data":{"custom_id":"form:77","components":[]}}"#))?
+    let exact_ix = interaction(3, r#"{"component_type":2,"custom_id":"ticket:special"}"#)?
+    let close_ix = interaction(3, r#"{"component_type":2,"custom_id":"ticket:close:42"}"#)?
+    let gen_ix = interaction(3, r#"{"component_type":2,"custom_id":"ticket:open:7"}"#)?
+    let sel_ix = interaction(3, r#"{"component_type":3,"custom_id":"role:pick","values":["a"]}"#)?
+    let mod_ix = interaction(5, r#"{"custom_id":"form:77","components":[]}"#)?
 
     assert client.dispatch(.InteractionCreate(move exact_ix)).prepare()?.logs == ["exact"]
     assert client.dispatch(.InteractionCreate(move close_ix)).prepare()?.logs == ["close:42"]
@@ -81,7 +76,6 @@ test "premium buttons custom emojis entity defaults modal descriptions and poll 
     let s2 = doc.field("components")?.index(2)?.field("components")?.index(0)?
     assert s2.field("options")?.index(0)?.field("emoji")?.field("id")?.as_str()? == "555"
 
-    // Invalid default entity type rejected
     assert (try Message.new().select(SelectMenu.entities("u", .User).default_role(RoleId { value: 1 })).json()) is .Err(.InvalidComponent)
 
     let modal = Modal.new("m", "Form")
@@ -110,10 +104,8 @@ test "message forwarding stickers tts attachment retention and mention opt-ins v
     assert !rdoc.field("message_reference")?.field("fail_if_not_exists")?.as_bool()?
     assert rdoc.field("allowed_mentions")?.field("parse")?.decode<Vec<str>>()? == ["everyone"]
 
-    // Conflicting allow_all_users + mention_user rejected
     assert (try Message.text("hi").allow_all_users().mention_user(UserId { value: 1 }).json()) is .Err(.InvalidPayload)
 
-    // Edit retaining an existing attachment alongside a new upload
     let edit_req = Message.new()
         .keep_attachment(AttachmentId { value: 9001 })
         .upload(Upload.new("new.txt", std.bytes.of_str("hi")))

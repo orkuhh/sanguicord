@@ -56,22 +56,30 @@ pub fn InteractionFilter.matches(filter: InteractionFilter, interaction: Interac
     true
 }
 
-priv struct MessageCollector {
+priv enum CollectorKind {
+    Message {
+        filter: MessageFilter,
+        on_collect: fn(mut Context, CollectorId, MessageCreate) -> Action,
+    },
+    Interaction {
+        filter: InteractionFilter,
+        on_collect: fn(mut Context, CollectorId, Interaction) -> Action,
+    },
+}
+
+priv struct Collector {
     id: CollectorId,
-    filter: MessageFilter,
     config: CollectorConfig,
     matched: u64,
-    on_collect: fn(mut Context, CollectorId, MessageCreate) -> Action,
+    kind: CollectorKind,
     on_end: Option<fn(mut Context, CollectorId, CollectorEnd) -> Action>,
 }
 
-priv struct InteractionCollector {
-    id: CollectorId,
-    filter: InteractionFilter,
-    config: CollectorConfig,
-    matched: u64,
-    on_collect: fn(mut Context, CollectorId, Interaction) -> Action,
-    on_end: Option<fn(mut Context, CollectorId, CollectorEnd) -> Action>,
+priv fn find_collector(collectors: Vec<Collector>, id: CollectorId) -> Option<u64> {
+    for i in 0..collectors.len() {
+        if collectors[i].id == id { return .Some(i) }
+    }
+    .None
 }
 
 priv fn next_collector_id(mut ctx: Context) -> CollectorId {
@@ -79,98 +87,73 @@ priv fn next_collector_id(mut ctx: Context) -> CollectorId {
     CollectorId { value: ctx.next_collector }
 }
 
+priv fn add_collector(mut ctx: Context, config: CollectorConfig, move kind: CollectorKind,
+    on_end: Option<fn(mut Context, CollectorId, CollectorEnd) -> Action>) -> CollectorId {
+    let id = next_collector_id(mut ctx)
+    ctx.collectors.push(Collector { id, config, matched: 0, kind, on_end })
+    id
+}
+
 /// Register a message collector on `ctx` that fires `on_collect` for matching messages.
 pub fn Context.collect_message(mut ctx: Context, filter: MessageFilter, config: CollectorConfig,
     on_collect: fn(mut Context, CollectorId, MessageCreate) -> Action) -> CollectorId {
-    let id = next_collector_id(mut ctx)
-    ctx.msg_collectors.push(MessageCollector {
-        id, filter: filter.clone(), config, matched: 0, on_collect, on_end: .None,
-    })
-    id
+    add_collector(mut ctx, config, .Message { filter: filter.clone(), on_collect }, .None)
 }
 
 /// Register a message collector with an `on_end` callback invoked on limit reached, timeout, or cancellation.
 pub fn Context.collect_message_until(mut ctx: Context, filter: MessageFilter, config: CollectorConfig,
     on_collect: fn(mut Context, CollectorId, MessageCreate) -> Action,
     on_end: fn(mut Context, CollectorId, CollectorEnd) -> Action) -> CollectorId {
-    let id = next_collector_id(mut ctx)
-    ctx.msg_collectors.push(MessageCollector {
-        id, filter: filter.clone(), config, matched: 0, on_collect, on_end: .Some(on_end),
-    })
-    id
+    add_collector(mut ctx, config, .Message { filter: filter.clone(), on_collect }, .Some(on_end))
 }
 
 /// Register an interaction collector on `ctx` (for pagination buttons, confirmations, select menus, or modals).
 pub fn Context.collect_interaction(mut ctx: Context, filter: InteractionFilter, config: CollectorConfig,
     on_collect: fn(mut Context, CollectorId, Interaction) -> Action) -> CollectorId {
-    let id = next_collector_id(mut ctx)
-    ctx.int_collectors.push(InteractionCollector {
-        id, filter: filter.clone(), config, matched: 0, on_collect, on_end: .None,
-    })
-    id
+    add_collector(mut ctx, config, .Interaction { filter: filter.clone(), on_collect }, .None)
 }
 
 /// Register an interaction collector with an `on_end` callback invoked on limit reached, timeout, or cancellation.
 pub fn Context.collect_interaction_until(mut ctx: Context, filter: InteractionFilter, config: CollectorConfig,
     on_collect: fn(mut Context, CollectorId, Interaction) -> Action,
     on_end: fn(mut Context, CollectorId, CollectorEnd) -> Action) -> CollectorId {
-    let id = next_collector_id(mut ctx)
-    ctx.int_collectors.push(InteractionCollector {
-        id, filter: filter.clone(), config, matched: 0, on_collect, on_end: .Some(on_end),
-    })
-    id
+    add_collector(mut ctx, config, .Interaction { filter: filter.clone(), on_collect }, .Some(on_end))
 }
 
 /// Return the total number of active message and interaction collectors registered on `ctx`.
 pub fn Context.collector_count(ctx: Context) -> u64 {
-    ctx.msg_collectors.len() + ctx.int_collectors.len()
+    ctx.collectors.len()
 }
 
 priv fn collapse_actions(move actions: Vec<Action>) -> Action {
     if actions.is_empty() { return .Ignore }
-    if actions.len() == 1 { return actions[0].clone() }
+    if actions.len() == 1 { return actions.try_pop() ?? .Ignore }
     .Batch(move actions)
 }
 
 /// Cancel an active collector by ID and invoke its `on_end` handler with `CollectorEnd.Cancelled`.
 pub fn Context.cancel_collector(mut ctx: Context, id: CollectorId) -> Action {
-    let msg_idx: Option<u64> = .None
-    for i in 0..ctx.msg_collectors.len() {
-        if ctx.msg_collectors[i].id == id { msg_idx = .Some(i); break }
-    }
-    if msg_idx is .Some(i) {
-        let .Ok(removed) = try ctx.msg_collectors.remove(i) else { return .Ignore }
-        if removed.on_end is .Some(end_fn) { return end_fn(mut ctx, id, .Cancelled).clone() }
-        return .Ignore
-    }
-    let int_idx: Option<u64> = .None
-    for i in 0..ctx.int_collectors.len() {
-        if ctx.int_collectors[i].id == id { int_idx = .Some(i); break }
-    }
-    if int_idx is .Some(i) {
-        let .Ok(removed) = try ctx.int_collectors.remove(i) else { return .Ignore }
-        if removed.on_end is .Some(end_fn) { return end_fn(mut ctx, id, .Cancelled).clone() }
-    }
+    let .Some(i) = find_collector(ctx.collectors, id) else { return .Ignore }
+    let .Some(removed) = ctx.collectors.try_remove(i) else { return .Ignore }
+    if removed.on_end is .Some(end_fn) { return end_fn(mut ctx, id, .Cancelled).clone() }
     .Ignore
 }
 
 /// Remove every collector whose `expires_at_ms` is `<= now_ms` and invoke their `on_end` handlers with `.Expired`.
 pub fn Context.sweep_collectors(mut ctx: Context, now_ms: u64) -> Action {
+    let any_expired = for item in ctx.collectors {
+        if item.config.expires_at_ms is .Some(deadline) && now_ms >= deadline { break true }
+    } else { false }
+    if !any_expired { return .Ignore }
     let expired_ends: Vec<(CollectorId, Option<fn(mut Context, CollectorId, CollectorEnd) -> Action>)> = []
-    let kept_msgs: Vec<MessageCollector> = []
-    for item in ctx.msg_collectors {
+    let kept: Vec<Collector> = []
+    let old = move ctx.collectors
+    for item in move old {
         if item.config.expires_at_ms is .Some(deadline) && now_ms >= deadline {
             expired_ends.push((item.id, item.on_end))
-        } else { kept_msgs.push(item.clone()) }
+        } else { kept.push(move item) }
     }
-    ctx.msg_collectors = move kept_msgs
-    let kept_ints: Vec<InteractionCollector> = []
-    for item in ctx.int_collectors {
-        if item.config.expires_at_ms is .Some(deadline) && now_ms >= deadline {
-            expired_ends.push((item.id, item.on_end))
-        } else { kept_ints.push(item.clone()) }
-    }
-    ctx.int_collectors = move kept_ints
+    ctx.collectors = move kept
     let actions: Vec<Action> = []
     for pair in expired_ends {
         let (cid, end_opt) = pair
@@ -182,81 +165,48 @@ pub fn Context.sweep_collectors(mut ctx: Context, now_ms: u64) -> Action {
     collapse_actions(move actions)
 }
 
+priv fn collector_matches(item: Collector, event: Event) -> bool {
+    match (item.kind, event) {
+        (.Message { filter, .. }, .MessageCreate(msg)) => filter.matches(msg),
+        (.Interaction { filter, .. }, .InteractionCreate(inter)) => filter.matches(inter),
+        _ => false,
+    }
+}
+
 priv fn run_collectors(mut ctx: Context, event: Event) -> (Vec<Action>, bool) {
     let actions: Vec<Action> = []
     let consumed = false
-    match event {
-        .MessageCreate(msg) => {
-            let matched_ids: Vec<CollectorId> = []
-            for item in ctx.msg_collectors {
-                if item.filter.matches(msg) { matched_ids.push(item.id) }
-            }
-            for id in matched_ids {
-                let idx: Option<u64> = .None
-                for i in 0..ctx.msg_collectors.len() {
-                    if ctx.msg_collectors[i].id == id { idx = .Some(i); break }
-                }
-                let .Some(pos) = idx else { continue }
-                let next_count = ctx.msg_collectors[pos].matched + 1
-                let max_m = ctx.msg_collectors[pos].config.max_matches
-                let done = max_m > 0 && next_count >= max_m
-                if ctx.msg_collectors[pos].config.consume_event { consumed = true }
-                let on_collect = ctx.msg_collectors[pos].on_collect
-                let on_end = ctx.msg_collectors[pos].on_end
-                ctx.msg_collectors[pos].matched = next_count
-                let act = on_collect(mut ctx, id, msg)
-                if !(act is .Ignore) { actions.push(act.clone()) }
-                if done {
-                    let rem_idx: Option<u64> = .None
-                    for i in 0..ctx.msg_collectors.len() {
-                        if ctx.msg_collectors[i].id == id { rem_idx = .Some(i); break }
-                    }
-                    if rem_idx is .Some(rpos) {
-                        let .Ok(_) = try ctx.msg_collectors.remove(rpos) else { continue }
-                        if on_end is .Some(end_fn) {
-                            let end_act = end_fn(mut ctx, id, .LimitReached)
-                            if !(end_act is .Ignore) { actions.push(end_act.clone()) }
-                        }
-                    }
+    let matched_ids: Vec<CollectorId> = []
+    for item in ctx.collectors {
+        if collector_matches(item, event) { matched_ids.push(item.id) }
+    }
+    for id in matched_ids {
+        let .Some(pos) = find_collector(ctx.collectors, id) else { continue }
+        let next_count = ctx.collectors[pos].matched + 1
+        let max_m = ctx.collectors[pos].config.max_matches
+        let done = max_m > 0 && next_count >= max_m
+        if ctx.collectors[pos].config.consume_event { consumed = true }
+        let on_end = ctx.collectors[pos].on_end
+        ctx.collectors[pos].matched = next_count
+        let act: Action = .Ignore
+        match ctx.collectors[pos].kind {
+            .Message { on_collect, .. } => {
+                if event is .MessageCreate(msg) { act = on_collect(mut ctx, id, msg).clone() }
+            },
+            .Interaction { on_collect, .. } => {
+                if event is .InteractionCreate(inter) { act = on_collect(mut ctx, id, inter).clone() }
+            },
+        }
+        if !(act is .Ignore) { actions.push(move act) }
+        if done {
+            if find_collector(ctx.collectors, id) is .Some(rpos) {
+                let .Some(_) = ctx.collectors.try_remove(rpos) else { continue }
+                if on_end is .Some(end_fn) {
+                    let end_act = end_fn(mut ctx, id, .LimitReached)
+                    if !(end_act is .Ignore) { actions.push(end_act.clone()) }
                 }
             }
-        },
-        .InteractionCreate(inter) => {
-            let matched_ids: Vec<CollectorId> = []
-            for item in ctx.int_collectors {
-                if item.filter.matches(inter) { matched_ids.push(item.id) }
-            }
-            for id in matched_ids {
-                let idx: Option<u64> = .None
-                for i in 0..ctx.int_collectors.len() {
-                    if ctx.int_collectors[i].id == id { idx = .Some(i); break }
-                }
-                let .Some(pos) = idx else { continue }
-                let next_count = ctx.int_collectors[pos].matched + 1
-                let max_m = ctx.int_collectors[pos].config.max_matches
-                let done = max_m > 0 && next_count >= max_m
-                if ctx.int_collectors[pos].config.consume_event { consumed = true }
-                let on_collect = ctx.int_collectors[pos].on_collect
-                let on_end = ctx.int_collectors[pos].on_end
-                ctx.int_collectors[pos].matched = next_count
-                let act = on_collect(mut ctx, id, inter)
-                if !(act is .Ignore) { actions.push(act.clone()) }
-                if done {
-                    let rem_idx: Option<u64> = .None
-                    for i in 0..ctx.int_collectors.len() {
-                        if ctx.int_collectors[i].id == id { rem_idx = .Some(i); break }
-                    }
-                    if rem_idx is .Some(rpos) {
-                        let .Ok(_) = try ctx.int_collectors.remove(rpos) else { continue }
-                        if on_end is .Some(end_fn) {
-                            let end_act = end_fn(mut ctx, id, .LimitReached)
-                            if !(end_act is .Ignore) { actions.push(end_act.clone()) }
-                        }
-                    }
-                }
-            }
-        },
-        _ => (),
+        }
     }
     (move actions, consumed)
 }
@@ -264,15 +214,7 @@ priv fn run_collectors(mut ctx: Context, event: Event) -> (Vec<Action>, bool) {
 /// Return the earliest `expires_at_ms` across active message and interaction collectors, if any.
 pub fn Context.next_collector_deadline(ctx: Context) -> Option<u64> {
     let earliest: Option<u64> = .None
-    for item in ctx.msg_collectors {
-        if item.config.expires_at_ms is .Some(ts) {
-            earliest = match earliest {
-                .Some(cur) => .Some(std.num.min(cur, ts)),
-                .None => .Some(ts),
-            }
-        }
-    }
-    for item in ctx.int_collectors {
+    for item in ctx.collectors {
         if item.config.expires_at_ms is .Some(ts) {
             earliest = match earliest {
                 .Some(cur) => .Some(std.num.min(cur, ts)),

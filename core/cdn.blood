@@ -41,12 +41,17 @@ priv fn sized(path: str, format: ImageFormat, size: Option<u64>) -> str fails { 
     "$BASE$path.$ext"
 }
 
+priv fn hashed(prefix: str, raw_id: u64, hash: str, format: ImageFormat, size: Option<u64>)
+    -> str fails { sanguicord.rest.BuildError } {
+    let id = sanguicord.rest.path_id(raw_id)?
+    if !valid_hash(hash) { fail .InvalidPath }
+    sized("/$prefix/$id/$hash", format, size)?
+}
+
 /// Build the CDN URL for a user's custom avatar hash.
 pub fn user_avatar(user: sanguicord.UserId, hash: str, format: ImageFormat, size: Option<u64>)
     -> str fails { sanguicord.rest.BuildError } {
-    let id = sanguicord.rest.path_id(user.value)?
-    if !valid_hash(hash) { fail .InvalidPath }
-    sized("/avatars/$id/$hash", format, size)?
+    hashed("avatars", user.value, hash, format, size)?
 }
 
 /// Build the CDN URL for a user's default Discord avatar.
@@ -64,9 +69,7 @@ pub fn default_avatar(user: sanguicord.UserId, discriminator: str) -> str fails 
 /// Build the CDN URL for a user's profile banner hash.
 pub fn user_banner(user: sanguicord.UserId, hash: str, format: ImageFormat, size: Option<u64>)
     -> str fails { sanguicord.rest.BuildError } {
-    let id = sanguicord.rest.path_id(user.value)?
-    if !valid_hash(hash) { fail .InvalidPath }
-    sized("/banners/$id/$hash", format, size)?
+    hashed("banners", user.value, hash, format, size)?
 }
 
 /// Build the CDN URL for a guild member's per-server avatar hash.
@@ -81,33 +84,25 @@ pub fn member_avatar(guild: sanguicord.GuildId, user: sanguicord.UserId, hash: s
 /// Build the CDN URL for a guild's icon hash.
 pub fn guild_icon(guild: sanguicord.GuildId, hash: str, format: ImageFormat, size: Option<u64>)
     -> str fails { sanguicord.rest.BuildError } {
-    let id = sanguicord.rest.path_id(guild.value)?
-    if !valid_hash(hash) { fail .InvalidPath }
-    sized("/icons/$id/$hash", format, size)?
+    hashed("icons", guild.value, hash, format, size)?
 }
 
 /// Build the CDN URL for a guild's banner hash.
 pub fn guild_banner(guild: sanguicord.GuildId, hash: str, format: ImageFormat, size: Option<u64>)
     -> str fails { sanguicord.rest.BuildError } {
-    let id = sanguicord.rest.path_id(guild.value)?
-    if !valid_hash(hash) { fail .InvalidPath }
-    sized("/banners/$id/$hash", format, size)?
+    hashed("banners", guild.value, hash, format, size)?
 }
 
 /// Build the CDN URL for a guild's invite splash hash.
 pub fn guild_splash(guild: sanguicord.GuildId, hash: str, format: ImageFormat, size: Option<u64>)
     -> str fails { sanguicord.rest.BuildError } {
-    let id = sanguicord.rest.path_id(guild.value)?
-    if !valid_hash(hash) { fail .InvalidPath }
-    sized("/splashes/$id/$hash", format, size)?
+    hashed("splashes", guild.value, hash, format, size)?
 }
 
 /// Build the CDN URL for a role's custom icon hash.
 pub fn role_icon(role: sanguicord.RoleId, hash: str, format: ImageFormat, size: Option<u64>)
     -> str fails { sanguicord.rest.BuildError } {
-    let id = sanguicord.rest.path_id(role.value)?
-    if !valid_hash(hash) { fail .InvalidPath }
-    sized("/role-icons/$id/$hash", format, size)?
+    hashed("role-icons", role.value, hash, format, size)?
 }
 
 /// Build the CDN URL for a custom emoji snowflake.
@@ -131,17 +126,13 @@ pub fn sticker_url(sticker: sanguicord.StickerId, format: ImageFormat) -> str fa
 /// Build the CDN URL for an application's icon hash.
 pub fn application_icon(app: sanguicord.ApplicationId, hash: str, format: ImageFormat, size: Option<u64>)
     -> str fails { sanguicord.rest.BuildError } {
-    let id = sanguicord.rest.path_id(app.value)?
-    if !valid_hash(hash) { fail .InvalidPath }
-    sized("/app-icons/$id/$hash", format, size)?
+    hashed("app-icons", app.value, hash, format, size)?
 }
 
 /// Build the CDN URL for a guild scheduled event's cover image hash.
 pub fn scheduled_event_cover(event: sanguicord.ScheduledEventId, hash: str, format: ImageFormat, size: Option<u64>)
     -> str fails { sanguicord.rest.BuildError } {
-    let id = sanguicord.rest.path_id(event.value)?
-    if !valid_hash(hash) { fail .InvalidPath }
-    sized("/guild-events/$id/$hash", format, size)?
+    hashed("guild-events", event.value, hash, format, size)?
 }
 
 namespace sanguicord

@@ -32,7 +32,6 @@ pub fn main() -> u8 {
             }
             let prepared = client.dispatch_in(mut ctx, .MessageCreate(move msg)).prepare_in(mut ctx)?
             for line in prepared.logs { std.sys.Stdio.write_out("$line\n")? }
-            // Verify cooldown check + cache snapshot export/import
             let cd = ctx.check_cooldown(
                 "deploy",
                 sanguicord.CooldownTarget { scope: .User, user_id: sanguicord.UserId { value: 7 } },

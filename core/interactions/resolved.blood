@@ -14,10 +14,13 @@ priv fn read_resolved(input: std.json.Cursor, guild_id: Option<GuildId>) -> Reso
     Resolved { data, guild_id }
 }
 
+priv fn resolved_entry(r: Resolved, section: str, id: u64) -> Vec<u8> fails { std.json.Bad } {
+    std.json.Cursor.new(r.data).field(section)?.field("$id")?.raw()?.to_vec()
+}
+
 pub fn Resolved.user(r: Resolved, id: UserId) -> Option<User> {
-    let fields = std.json.Cursor.new(r.data).field("users") ?? return .None
-    let data = fields.field("${id.value}") ?? return .None
-    let account = sanguicord.gateway.user(data) ?? return .None
+    let raw = resolved_entry(r, "users", id.value) ?? return .None
+    let account = sanguicord.gateway.user(std.json.Cursor.new(raw.view_of())) ?? return .None
     if account.id != id { return .None }
     .Some(move account)
 }
@@ -25,25 +28,22 @@ pub fn Resolved.user(r: Resolved, id: UserId) -> Option<User> {
 pub fn Resolved.member(r: Resolved, id: UserId) -> Option<Member> {
     let .Some(guild) = r.guild_id else { return .None }
     let .Some(account) = r.user(id) else { return .None }
-    let fields = std.json.Cursor.new(r.data).field("members") ?? return .None
-    let data = fields.field("${id.value}") ?? return .None
-    let m = sanguicord.gateway.member_for(data, guild, move account) ?? return .None
+    let raw = resolved_entry(r, "members", id.value) ?? return .None
+    let m = sanguicord.gateway.member_for(std.json.Cursor.new(raw.view_of()), guild, move account) ?? return .None
     .Some(move m)
 }
 
 pub fn Resolved.role(r: Resolved, id: RoleId) -> Option<Role> {
     let .Some(guild) = r.guild_id else { return .None }
-    let fields = std.json.Cursor.new(r.data).field("roles") ?? return .None
-    let data = fields.field("${id.value}") ?? return .None
-    let role = sanguicord.gateway.role(data, guild) ?? return .None
+    let raw = resolved_entry(r, "roles", id.value) ?? return .None
+    let role = sanguicord.gateway.role(std.json.Cursor.new(raw.view_of()), guild) ?? return .None
     if role.id != id { return .None }
     .Some(move role)
 }
 
 pub fn Resolved.channel(r: Resolved, id: ChannelId) -> Option<Channel> {
-    let fields = std.json.Cursor.new(r.data).field("channels") ?? return .None
-    let data = fields.field("${id.value}") ?? return .None
-    let channel = sanguicord.gateway.channel(data, .None) ?? return .None
+    let raw = resolved_entry(r, "channels", id.value) ?? return .None
+    let channel = sanguicord.gateway.channel(std.json.Cursor.new(raw.view_of()), .None) ?? return .None
     if channel.id != id { return .None }
     if channel.guild_id is .None { channel.guild_id = r.guild_id }
     if r.guild_id is .Some(_) && channel.guild_id != r.guild_id { return .None }
@@ -51,9 +51,8 @@ pub fn Resolved.channel(r: Resolved, id: ChannelId) -> Option<Channel> {
 }
 
 pub fn Resolved.message(r: Resolved, id: MessageId) -> Option<MessageCreate> {
-    let fields = std.json.Cursor.new(r.data).field("messages") ?? return .None
-    let data = fields.field("${id.value}") ?? return .None
-    let message = sanguicord.gateway.message(data) ?? return .None
+    let raw = resolved_entry(r, "messages", id.value) ?? return .None
+    let message = sanguicord.gateway.message(std.json.Cursor.new(raw.view_of())) ?? return .None
     if message.id != id { return .None }
     if message.guild_id is .None { message.guild_id = r.guild_id }
     if r.guild_id is .Some(_) && message.guild_id != r.guild_id { return .None }
@@ -61,9 +60,8 @@ pub fn Resolved.message(r: Resolved, id: MessageId) -> Option<MessageCreate> {
 }
 
 pub fn Resolved.attachment(r: Resolved, id: AttachmentId) -> Option<Attachment> {
-    let fields = std.json.Cursor.new(r.data).field("attachments") ?? return .None
-    let data = fields.field("${id.value}") ?? return .None
-    let attachment = sanguicord.gateway.attachment(data) ?? return .None
+    let raw = resolved_entry(r, "attachments", id.value) ?? return .None
+    let attachment = sanguicord.gateway.attachment(std.json.Cursor.new(raw.view_of())) ?? return .None
     if attachment.id != id { return .None }
     .Some(move attachment)
 }

@@ -25,10 +25,6 @@ priv fn resume_url_for(url: str, original: str, compression: sanguicord.GatewayC
     "$base/$query"
 }
 
-priv fn resume_url(url: str, original: str) -> str fails { Error } {
-    resume_url_for(url, original, .None)?
-}
-
 priv fn recovery(error: Error) -> sanguicord.gateway.Recovery {
     match error {
         .GatewayClosed { code } => sanguicord.gateway.after_close(code),
@@ -115,6 +111,22 @@ pub fn check_login(intents: sanguicord.Intents, move token: Token) -> sanguicord
 // Interaction callbacks have a short acknowledgement deadline. Keep them
 // on a separate FIFO so bot-token 429s cannot block them. Both queues live
 // through resumable disconnects. No ambiguous POST is retried.
+priv fn run_rest_worker_task(stop: std.tasks.CancelToken, auth: str, origin: str, strict: bool,
+    capacity: u64, queue: std.sync.Channel<sanguicord.rest.Request>,
+    completed: std.sync.Channel<sanguicord.rest.Completion>) -> Result<(), Error>
+    needs { std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, http.Client } {
+    let result = try rest_worker(auth, origin, strict, capacity, queue, completed)
+    match result {
+        .Ok(()) => Result<(), Error>.Ok(()),
+        .Err(.Cancelled) => if stop.is_cancelled() {
+            Result<(), Error>.Ok(())
+        } else {
+            Result<(), Error>.Err(.Cancelled)
+        },
+        .Err(e) => { stop.cancel(); Result<(), Error>.Err(e) },
+    }
+}
+
 priv fn run_session(client: sanguicord.Client, token: Token, url: str,
     config: http.WsDialConfig, origin: str, budget: u64)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
@@ -132,30 +144,8 @@ priv fn run_session(client: sanguicord.Client, token: Token, url: str,
     let strict = client.gateway.stop_on_http_error
     scope {
         let stop = std.tasks.scope_token()
-        let worker = fork {
-            let result = try rest_worker(auth, origin, strict, capacity, queue, completed)
-            match result {
-                .Ok(()) => Result<(), Error>.Ok(()),
-                .Err(.Cancelled) => if stop.is_cancelled() {
-                    Result<(), Error>.Ok(())
-                } else {
-                    Result<(), Error>.Err(.Cancelled)
-                },
-                .Err(e) => { stop.cancel(); Result<(), Error>.Err(e) },
-            }
-        }
-        let fast = fork {
-            let result = try rest_worker("", origin, strict, capacity, callbacks, completed)
-            match result {
-                .Ok(()) => Result<(), Error>.Ok(()),
-                .Err(.Cancelled) => if stop.is_cancelled() {
-                    Result<(), Error>.Ok(())
-                } else {
-                    Result<(), Error>.Err(.Cancelled)
-                },
-                .Err(e) => { stop.cancel(); Result<(), Error>.Err(e) },
-            }
-        }
+        let worker = fork { run_rest_worker_task(stop, auth, origin, strict, capacity, queue, completed) }
+        let fast = fork { run_rest_worker_task(stop, "", origin, strict, capacity, callbacks, completed) }
         let gateway = try gateway_worker(client, token, url, config, queue, callbacks, completed, budget)
         stop.cancel()
         let normal_result = std.tasks.Task.join_ok(move worker)

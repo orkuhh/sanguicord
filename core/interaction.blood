@@ -123,15 +123,20 @@ priv struct Route {
     call: fn(move Interaction) -> Action,
 }
 
-priv fn register(mut client: Client, kind: InteractionKind, name: str,
+priv fn upsert_route(mut routes: Vec<Route>, kind: InteractionKind, name: str,
     handler: fn(move Interaction) -> Action) {
-    for index in 0..client.routes.len() {
-        if client.routes[index].kind == kind && client.routes[index].name == name {
-            client.routes[index].call = handler
+    for index in 0..routes.len() {
+        if routes[index].kind == kind && routes[index].name == name {
+            routes[index].call = handler
             return
         }
     }
-    client.routes.push(Route { kind, name: name.clone(), call: handler })
+    routes.push(Route { kind, name: name.clone(), call: handler })
+}
+
+priv fn register(mut client: Client, kind: InteractionKind, name: str,
+    handler: fn(move Interaction) -> Action) {
+    upsert_route(mut client.routes, kind, name, handler)
 }
 
 pub fn Client.on_command(mut client: Client, name: str, handler: fn(move Interaction) -> Action) {
@@ -161,13 +166,7 @@ pub fn Client.on_modal(mut client: Client, name: str, handler: fn(move Interacti
 priv fn register_prefix(mut client: Client, kind: InteractionKind, prefix: str,
     handler: fn(move Interaction) -> Action) {
     if prefix.is_empty() { return }
-    for index in 0..client.prefix_routes.len() {
-        if client.prefix_routes[index].kind == kind && client.prefix_routes[index].name == prefix {
-            client.prefix_routes[index].call = handler
-            return
-        }
-    }
-    client.prefix_routes.push(Route { kind, name: prefix.clone(), call: handler })
+    upsert_route(mut client.prefix_routes, kind, prefix, handler)
 }
 
 /// Route button interactions whose custom ID starts with the given prefix. Exact routes take precedence.
@@ -218,6 +217,5 @@ priv fn route_interaction(client: Client, move interaction: Interaction) -> Acti
         let handler = client.prefix_routes[index].call
         return handler(move interaction)
     }
-    let fallback = client.interaction_create
-    fallback(move interaction)
+    invoke(client.interaction_create, move interaction)
 }

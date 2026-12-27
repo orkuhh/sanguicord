@@ -70,7 +70,7 @@ pub linear struct LibDaveSession {
     priv self_user_id: sanguicord.UserId,
 }
 
-/// Create and initialize a `discord/libdave` MLS session for `group_id` (channel ID) and `self_user_id`.
+/// Allocate an uninitialized `discord/libdave` `DAVESessionHandle` for `group_id` and `self_user_id`. Call `init` to start an epoch (for example on Voice Op 24 `PrepareEpoch`).
 pub fn LibDaveSession.new(auth_session_id: str, group_id: u64, self_user_id: sanguicord.UserId)
     -> LibDaveSession needs { LibDaveFfi } fails { LibDaveError } {
     if !is_libdave_loaded() { load_libdave(.None)? }
@@ -121,14 +121,12 @@ pub fn LibDaveSession.remove_recognized_user(s: LibDaveSession, user_id: sanguic
 
 priv fn fetch_key_package(handle: u64) -> Vec<u8> needs { LibDaveFfi } fails { LibDaveError } {
     for cap in [16_384u64, 65_536, 262_144, 1_048_576] {
-        let buf: Vec<u8> = []
-        for _ in 0..cap { buf.push(0u8) }
+        let buf = std.Vec.filled<u8>(cap, 0u8)
         let n = LibDaveFfi.session_key_package(handle, mut buf)
         if n == -2 { continue }
         if n <= 0 { fail .MlsFailed }
-        let out: Vec<u8> = []
-        for i in 0..n.to_u64() { out.push(buf[i]) }
-        return out
+        buf.truncate(n.to_u64())
+        return buf
     }
     fail .BufferTooSmall
 }
@@ -136,15 +134,13 @@ priv fn fetch_key_package(handle: u64) -> Vec<u8> needs { LibDaveFfi } fails { L
 priv fn fetch_proposals(handle: u64, proposals: [u8])
     -> Option<Vec<u8>> needs { LibDaveFfi } fails { LibDaveError } {
     for cap in [65_536u64, 262_144, 1_048_576] {
-        let buf: Vec<u8> = []
-        for _ in 0..cap { buf.push(0u8) }
+        let buf = std.Vec.filled<u8>(cap, 0u8)
         let n = LibDaveFfi.session_process_proposals(handle, proposals, mut buf)
         if n == -2 { continue }
         if n < 0 { fail .MlsFailed }
         if n == 0 { return .None }
-        let out: Vec<u8> = []
-        for i in 0..n.to_u64() { out.push(buf[i]) }
-        return .Some(move out)
+        buf.truncate(n.to_u64())
+        return .Some(move buf)
     }
     fail .BufferTooSmall
 }
@@ -208,13 +204,11 @@ pub fn LibDaveEncryptor.bind_session(enc: LibDaveEncryptor, session: LibDaveSess
 pub fn LibDaveEncryptor.encrypt_opus(enc: LibDaveEncryptor, ssrc: u32, frame: [u8])
     -> Vec<u8> needs { LibDaveFfi } fails { LibDaveError } {
     let cap = frame.len() + 256
-    let buf: Vec<u8> = []
-    for _ in 0..cap { buf.push(0u8) }
+    let buf = std.Vec.filled<u8>(cap, 0u8)
     let n = LibDaveFfi.encryptor_encrypt_opus(enc.handle, ssrc, frame, mut buf)
     if n < 0 { fail .CryptoFailed }
-    let out: Vec<u8> = []
-    for i in 0..n.to_u64() { out.push(buf[i]) }
-    out
+    buf.truncate(n.to_u64())
+    buf
 }
 
 /// Destroy the native `DAVEEncryptorHandle`.
@@ -249,13 +243,11 @@ pub fn LibDaveDecryptor.bind_peer(dec: LibDaveDecryptor, session: LibDaveSession
 pub fn LibDaveDecryptor.decrypt_opus(dec: LibDaveDecryptor, encrypted: [u8])
     -> Vec<u8> needs { LibDaveFfi } fails { LibDaveError } {
     let cap = encrypted.len() + 64
-    let buf: Vec<u8> = []
-    for _ in 0..cap { buf.push(0u8) }
+    let buf = std.Vec.filled<u8>(cap, 0u8)
     let n = LibDaveFfi.decryptor_decrypt_opus(dec.handle, encrypted, mut buf)
     if n < 0 { fail .CryptoFailed }
-    let out: Vec<u8> = []
-    for i in 0..n.to_u64() { out.push(buf[i]) }
-    out
+    buf.truncate(n.to_u64())
+    buf
 }
 
 /// Destroy the native `DAVEDecryptorHandle`.

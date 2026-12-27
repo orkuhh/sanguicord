@@ -1,9 +1,5 @@
 namespace sanguicord
 
-priv fn ok_json(body: str) -> sanguicord.rest.Response {
-    sanguicord.rest.Response { status: 200, body: body.clone() }
-}
-
 test "profile edit, group DM, sticker packs, join requests, event exceptions, invites, and lobbies" {
     let prof = User.edit_me(UserProfileEdit { username: .Some("BloodBot") })?
     assert prof.method is .Patch && prof.path == "/api/v10/users/@me" && prof.body.contains("BloodBot")
@@ -15,7 +11,7 @@ test "profile edit, group DM, sticker packs, join requests, event exceptions, in
     // Sticker packs
     assert StickerPack.list()?.path == "/api/v10/sticker-packs"
     assert StickerPack.get(StickerPackId { value: 7 })?.path == "/api/v10/sticker-packs/7"
-    let packs = ok_json(
+    let packs = ok_resp(
         r#"{"sticker_packs":[{"id":"7","name":"Wumpus","sku_id":"8","description":"Cute","stickers":[{"id":"9","name":"Wave"}]}]}"#
     ).sticker_packs()?
     assert packs.len() == 1 && packs[0].name == "Wumpus" && packs[0].stickers.len() == 1
@@ -25,7 +21,7 @@ test "profile edit, group DM, sticker packs, join requests, event exceptions, in
     assert jr_list.path.contains("/guilds/50/requests") && jr_list.path.contains("status=SUBMITTED")
     let jr_act = g.action_join_request(JoinRequestId { value: 99 }, .Rejected, .Some("Incomplete"))?
     assert jr_act.method is .Patch && jr_act.body.contains("REJECTED")
-    let reqs = ok_json(
+    let reqs = ok_resp(
         r#"{"guild_join_requests":[{"join_request_id":"99","guild_id":"50","user_id":"34","application_status":"SUBMITTED"}]}"#
     ).join_requests()?
     assert reqs.len() == 1 && reqs[0].id == JoinRequestId { value: 99 }
@@ -54,7 +50,7 @@ test "profile edit, group DM, sticker packs, join requests, event exceptions, in
     assert (try Lobby.add_member(lob_id, uid, 2)) is .Err(.InvalidPayload)
     assert Lobby.link_channel(lob_id, .Some(ch))?.method is .Patch
     assert Lobby.send_message(lob_id, "GLHF!")?.path == "/api/v10/lobbies/600/messages"
-    let lob = ok_json(
+    let lob = ok_resp(
         r#"{"id":"600","application_id":"10","linked_channel":{"id":"12"},"members":[{"id":"34","flags":1}]}"#
     ).lobby()?
     assert lob.id == lob_id && lob.linked_channel_id == .Some(ch) && lob.members.len() == 1
@@ -64,12 +60,9 @@ priv fn on_mod_ban(move i: Interaction) -> Action { .Log("ban:${i.text("reason")
 priv fn on_cfg_set(move i: Interaction) -> Action { .Log("cfg:${i.text("key") ?? ""}") }
 
 test "CommandGuard checks guild, permissions, roles, allowlist, and scoped cooldowns; CommandGroup routes subcommands" {
-    let session = sanguicord.gateway.Session.new(0, 0)
-    let _ = session.receive(r#"{"op":10,"d":{"heartbeat_interval":45000}}"#, 1)?
-    let _ = session.receive(r#"{"op":0,"s":1,"t":"READY","d":{"user":{"id":"2","username":"Bot","bot":true},"session_id":"s1","resume_gateway_url":"wss://gateway.discord.gg"}}"#, 2)?
-    let payload = r#"{"op":0,"s":2,"t":"INTERACTION_CREATE","d":{"id":"10","application_id":"2","type":2,"guild_id":"50","channel_id":"12","app_permissions":"2048","token":"tok","member":{"user":{"id":"34","username":"Ada"},"roles":["700"],"permissions":"4"},"data":{"id":"1","name":"admin","type":1,"options":[{"name":"config","type":2,"options":[{"name":"set","type":1,"options":[{"name":"key","type":3,"value":"prefix"}]}]}]}}}"#
-    let .Dispatch(.InteractionCreate(inter)) = session.receive(payload, 3)?
-        else { fail sanguicord.rest.DecodeError.InvalidResponse }
+    let inter = Interaction.decode(std.json.Cursor.new(
+        r#"{"id":"10","application_id":"2","type":2,"guild_id":"50","channel_id":"12","app_permissions":"2048","token":"tok","member":{"user":{"id":"34","username":"Ada"},"roles":["700"],"permissions":"4"},"data":{"id":"1","name":"admin","type":1,"options":[{"name":"config","type":2,"options":[{"name":"set","type":1,"options":[{"name":"key","type":3,"value":"prefix"}]}]}]}}"#,
+    ))?
     let client = Client.new(Intents {})
     let ctx = client.context()
     let guard = CommandGuard {
@@ -81,17 +74,13 @@ test "CommandGuard checks guild, permissions, roles, allowlist, and scoped coold
         cooldown_scope: .Member,
     }
     assert inter.check_guard(guard, mut ctx, 10_000) == .Allowed
-    // Second call within 5s window is rejected with exact retry_after_ms
     let second = inter.check_guard(guard, mut ctx, 12_000)
     assert second == .Denied(.OnCooldown { retry_after_ms: 3_000 })
     let .Denied(reason) = second else { fail sanguicord.rest.DecodeError.InvalidResponse }
     assert reason.message().contains("3s")
-    // After 5s passes, allowed again
     assert inter.check_guard(guard, mut ctx, 15_000) == .Allowed
-    // Missing role rejected
     let strict_role = CommandGuard { allowed_roles: [RoleId { value: 999 }] }
     assert inter.check_guard(strict_role, mut ctx, 20_000) == .Denied(.MissingRequiredRole)
-    // Declarative CommandGroup builds nested command JSON and dispatches grouped subcommand
     let group = CommandGroup.new("admin", "Admin tools")
         .permissions(sanguicord.permissions.BAN_MEMBERS)
         .subcommand(SubcommandSpec {

@@ -132,56 +132,43 @@ pub fn Cache.stats(cache: Cache) -> CacheStats {
     }
 }
 
+priv fn collect_if<K: std.Copy + std.Eq + std.Hash, V: std.Clone>(
+    entries: std.OrderedMap<K, V>, matches: V -> bool) -> Vec<V> {
+    let out: Vec<V> = []
+    entries.for_each { _, item =>
+        if matches(item) { out.push(item.clone()) }
+    }
+    out
+}
+
 /// Return all cached guild summaries in insertion order.
 pub fn Cache.guilds(cache: Cache) -> Vec<Guild> {
-    let out: Vec<Guild> = []
-    cache.guilds.for_each { _, item => out.push(item.clone()) }
-    out
+    collect_if(cache.guilds) { _ => true }
 }
 
 /// Return all cached channels belonging to `guild_id`.
 pub fn Cache.guild_channels(cache: Cache, guild_id: GuildId) -> Vec<Channel> {
-    let out: Vec<Channel> = []
-    cache.channels.for_each { _, item =>
-        if item.guild_id == .Some(guild_id) { out.push(item.clone()) }
-    }
-    out
+    collect_if(cache.channels) { item => item.guild_id == .Some(guild_id) }
 }
 
 /// Return all cached roles belonging to `guild_id`.
 pub fn Cache.guild_roles(cache: Cache, guild_id: GuildId) -> Vec<Role> {
-    let out: Vec<Role> = []
-    cache.roles.for_each { _, item =>
-        if item.guild_id == guild_id { out.push(item.clone()) }
-    }
-    out
+    collect_if(cache.roles) { item => item.guild_id == guild_id }
 }
 
 /// Return all cached members belonging to `guild_id`.
 pub fn Cache.guild_members(cache: Cache, guild_id: GuildId) -> Vec<Member> {
-    let out: Vec<Member> = []
-    cache.members.for_each { _, item =>
-        if item.guild_id == guild_id { out.push(item.clone()) }
-    }
-    out
+    collect_if(cache.members) { item => item.guild_id == guild_id }
 }
 
 /// Return all cached messages belonging to `channel_id`.
 pub fn Cache.channel_messages(cache: Cache, channel_id: ChannelId) -> Vec<MessageCreate> {
-    let out: Vec<MessageCreate> = []
-    cache.messages.for_each { _, item =>
-        if item.channel_id == channel_id { out.push(item.clone()) }
-    }
-    out
+    collect_if(cache.messages) { item => item.channel_id == channel_id }
 }
 
 /// Return all cached voice states belonging to `guild_id`.
 pub fn Cache.guild_voice_states(cache: Cache, guild_id: GuildId) -> Vec<VoiceState> {
-    let out: Vec<VoiceState> = []
-    cache.voices.for_each { _, item =>
-        if item.guild_id == .Some(guild_id) { out.push(item.clone()) }
-    }
-    out
+    collect_if(cache.voices) { item => item.guild_id == .Some(guild_id) }
 }
 
 /// Return the user IDs currently connected to a cached voice channel.

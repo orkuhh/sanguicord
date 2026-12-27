@@ -52,20 +52,21 @@ pub linear struct OpusEncoder {
     priv channels_val: u64,
 }
 
-/// Create a 48 kHz (or 8/12/16/24 kHz) Opus encoder via dynamically loaded `libopus`.
-pub fn OpusEncoder.new(sample_rate: u32, channels: u8, app: OpusApplication)
-    -> OpusEncoder needs { OpusFfi } fails { OpusError } {
+priv fn prepare_opus(sample_rate: u32, channels: u8) needs { OpusFfi } fails { OpusError } {
     if !(sample_rate == 8000 || sample_rate == 12000 || sample_rate == 16000 ||
         sample_rate == 24000 || sample_rate == 48000) || !(channels == 1 || channels == 2) {
         fail .InvalidConfig
     }
     if !is_opus_loaded() { load_opus(.None)? }
+}
+
+/// Create a 48 kHz (or 8/12/16/24 kHz) Opus encoder via dynamically loaded `libopus`.
+pub fn OpusEncoder.new(sample_rate: u32, channels: u8, app: OpusApplication)
+    -> OpusEncoder needs { OpusFfi } fails { OpusError } {
+    prepare_opus(sample_rate, channels)?
     let err: i32 = 0
     let handle = OpusFfi.encoder_create(sample_rate.to_i32(), channels.to_i32(), app.code(), mut err)
-    if handle == 0 || err != 0 {
-        if err == -1000 { fail .NotLoaded }
-        fail .CodecError { code: err }
-    }
+    if handle == 0 || err != 0 { fail .CodecError { code: err } }
     OpusEncoder { handle, channels_val: channels.to_u64() }
 }
 
@@ -80,13 +81,11 @@ pub fn OpusEncoder.encode(enc: OpusEncoder, pcm: [i16], frame_size: u64)
     if frame_size == 0 || frame_size > 65536 || pcm.len() < frame_size * enc.channels_val {
         fail .InvalidConfig
     }
-    let buf: Vec<u8> = []
-    for _ in 0..4000 { buf.push(0u8) }
+    let buf = std.Vec.filled<u8>(4000, 0u8)
     let written = OpusFfi.encode(enc.handle, pcm, frame_size.to_i32(), mut buf)
     if written < 0 { fail .CodecError { code: written } }
-    let out: Vec<u8> = []
-    for i in 0..written.to_u64() { out.push(buf[i]) }
-    out
+    buf.truncate(written.to_u64())
+    buf
 }
 
 /// Free the underlying native `OpusEncoder*`.
@@ -104,17 +103,10 @@ pub linear struct OpusDecoder {
 /// Create an Opus decoder for the given sample rate and channel count (1 or 2).
 pub fn OpusDecoder.new(sample_rate: u32, channels: u8)
     -> OpusDecoder needs { OpusFfi } fails { OpusError } {
-    if !(sample_rate == 8000 || sample_rate == 12000 || sample_rate == 16000 ||
-        sample_rate == 24000 || sample_rate == 48000) || !(channels == 1 || channels == 2) {
-        fail .InvalidConfig
-    }
-    if !is_opus_loaded() { load_opus(.None)? }
+    prepare_opus(sample_rate, channels)?
     let err: i32 = 0
     let handle = OpusFfi.decoder_create(sample_rate.to_i32(), channels.to_i32(), mut err)
-    if handle == 0 || err != 0 {
-        if err == -1000 { fail .NotLoaded }
-        fail .CodecError { code: err }
-    }
+    if handle == 0 || err != 0 { fail .CodecError { code: err } }
     OpusDecoder { handle, channels_val: channels.to_u64() }
 }
 
@@ -128,14 +120,11 @@ pub fn OpusDecoder.decode(dec: OpusDecoder, packet: [u8], frame_size: u64)
     -> Vec<i16> needs { OpusFfi } fails { OpusError } {
     if frame_size == 0 || frame_size > 65536 { fail .InvalidConfig }
     let needed = frame_size * dec.channels_val
-    let buf: Vec<i16> = []
-    for _ in 0..needed { buf.push(0i16) }
+    let buf = std.Vec.filled<i16>(needed, 0i16)
     let samples = OpusFfi.decode(dec.handle, packet, mut buf, frame_size.to_i32(), 0)
     if samples < 0 { fail .CodecError { code: samples } }
-    let total = samples.to_u64() * dec.channels_val
-    let out: Vec<i16> = []
-    for i in 0..total { out.push(buf[i]) }
-    out
+    buf.truncate(samples.to_u64() * dec.channels_val)
+    buf
 }
 
 /// Free the underlying native `OpusDecoder*`.

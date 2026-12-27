@@ -23,13 +23,11 @@ pub fn main() -> u8 {
             }
             defer creds.clear()
             std.sys.Stdio.write_out("Voice Gateway URL: ${creds.gateway_url()?}\n")?
-            // Build and demux an RFC 7845 Ogg-Opus container
             let sample_opus = std.bytes.of_str("demo-opus-audio-frame")
             let ogg = sanguicord.voice.encode_ogg_opus(
                 sanguicord.voice.OpusHead { channels: 2 }, [sample_opus.clone()],
             )
             let track = sanguicord.voice.AudioTrack.from_ogg_opus("demo.opus", ogg.view_of())?
-            // Seal with DAVE E2EE + AEAD AES-256-GCM RTP, then decrypt both layers
             let dave_secret: [u8; 16] = [0x33u8; 16]
             let rtp_key: [u8; 32] = [0x77u8; 32]
             let dave_tx = sanguicord.voice.DaveSession.new(1, 1, dave_secret)

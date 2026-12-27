@@ -2,22 +2,18 @@ namespace sanguicord.live
 
 /// Linear owner of a Discord OAuth2 user bearer token. Cleared on `clear()`.
 pub linear struct BearerToken {
-    priv raw: str,
+    priv inner: Token,
 }
 
 /// Validate and take ownership of a raw OAuth2 bearer token without a `Bearer ` prefix.
 pub fn BearerToken.take(move raw: str) -> BearerToken fails { TokenError } {
-    if !valid_token(raw) {
-        std.text.zeroize(mut raw)
-        fail .InvalidToken
-    }
-    BearerToken { raw }
+    BearerToken { inner: Token.take(move raw)? }
 }
 
 /// Zeroize and consume this OAuth2 bearer token.
 pub fn BearerToken.clear(move token: BearerToken) {
-    let BearerToken { raw } = move token
-    std.text.zeroize(mut raw)
+    let BearerToken { inner } = move token
+    inner.clear()
 }
 
 /// Standalone REST client authenticated with an OAuth2 user `Bearer` token.
@@ -41,7 +37,7 @@ pub fn BearerClient.close(move client: BearerClient) {
 /// Execute a user-scoped request through a caller-provided HTTP client layer.
 pub fn BearerClient.execute_with(client: BearerClient, request: sanguicord.rest.Request)
     -> sanguicord.rest.Response needs { http.Client, std.tasks.Tasks } fails { Error } {
-    let auth = "Bearer ${client.token.raw}"
+    let auth = "Bearer ${client.token.inner.raw}"
     defer std.text.zeroize(mut auth)
     perform(auth, API_ORIGIN, request)?
 }
@@ -50,7 +46,7 @@ pub fn BearerClient.execute_with(client: BearerClient, request: sanguicord.rest.
 pub fn BearerClient.execute_paced_with(client: BearerClient, request: sanguicord.rest.Request)
     -> sanguicord.rest.Response needs { http.Client, std.sys.Clock, std.tasks.Tasks } fails { Error } {
     let key = request.rate_key()
-    let auth = if request.requires_auth() { "Bearer ${client.token.raw}" } else { "" }
+    let auth = if request.requires_auth() { "Bearer ${client.token.inner.raw}" } else { "" }
     defer std.text.zeroize(mut auth)
     let retries: u64 = 0
     loop {

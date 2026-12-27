@@ -84,7 +84,6 @@ pub fn RoleId.mention(id: RoleId) -> str { "<@&${id.value}>" }
 /// UTC milliseconds since the Unix epoch, using Discord's snowflake epoch.
 pub fn created_at_ms(snowflake: u64) -> u64 { (snowflake >> 22) + 1_420_070_400_000 }
 
-/// A Discord user account.
 pub struct User {
     pub id: UserId,
     pub username: str,
@@ -109,7 +108,6 @@ pub struct Ready {
     pub guild_ids: Vec<GuildId> = [],
 }
 
-/// Metadata for an incoming file attached to a message or modal upload.
 pub struct Attachment {
     pub id: AttachmentId,
     pub filename: str,
@@ -124,7 +122,6 @@ pub struct Attachment {
     pub waveform: Option<str> = .None,
 }
 
-/// An incoming Discord message from Gateway dispatch or REST fetch.
 pub struct MessageCreate {
     pub id: MessageId,
     pub channel_id: ChannelId,
@@ -182,7 +179,6 @@ pub struct MessageDeleteBulk {
     pub guild_id: Option<GuildId>,
 }
 
-/// A Discord channel, DM, category, forum, or thread.
 pub struct Channel {
     pub id: ChannelId,
     pub guild_id: Option<GuildId> = .None,
@@ -207,7 +203,6 @@ pub struct Channel {
 
 pub fn Channel.is_thread(c: Channel) -> bool { c.kind >= 10 && c.kind <= 12 }
 
-/// A guild role with permission bits and display settings.
 pub struct Role {
     pub id: RoleId,
     pub guild_id: GuildId,
@@ -226,7 +221,6 @@ pub struct Role {
 @derive(Copy, Eq)
 pub struct RoleDelete { pub guild_id: GuildId, pub role_id: RoleId }
 
-/// A member of a specific Discord guild.
 pub struct Member {
     pub guild_id: GuildId,
     pub user: User,
@@ -248,7 +242,6 @@ pub fn Member.display_name(m: Member) -> str {
 
 pub struct GuildUser { pub guild_id: GuildId, pub user: User }
 
-/// A Discord server (guild), including optional nested snapshots on GuildCreate.
 pub struct Guild {
     pub id: GuildId,
     pub name: str = "",
@@ -313,7 +306,6 @@ pub struct Presence {
     pub activities: Vec<str>,
 }
 
-/// A member's current voice channel connection state.
 pub struct VoiceState {
     pub guild_id: Option<GuildId>,
     pub user_id: UserId,
@@ -335,7 +327,6 @@ pub struct Pins {
     pub last_pin_timestamp: Option<str>,
 }
 
-/// An invite code targeting a Discord channel or guild.
 pub struct Invite {
     pub code: str,
     pub channel_id: Option<ChannelId> = .None,

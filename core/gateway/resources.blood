@@ -125,10 +125,6 @@ priv fn role_id_list(data: std.json.Cursor, field: str) -> Vec<sanguicord.RoleId
     ids
 }
 
-priv fn role_ids(data: std.json.Cursor) -> Vec<sanguicord.RoleId> fails { Error, std.json.Bad } {
-    role_id_list(data, "roles")?
-}
-
 pub fn message(data: std.json.Cursor) -> sanguicord.MessageCreate fails { Error, std.json.Bad } {
     let m = sanguicord.MessageCreate {
         id: sanguicord.MessageId { value: id_at(data, "id")? },
@@ -154,7 +150,7 @@ pub fn message(data: std.json.Cursor) -> sanguicord.MessageCreate fails { Error,
     }
     if data.opt_field("mentions")? is .Some(items) { m.mentions = mentions(items)? }
     if data.opt_field("attachments")? is .Some(items) { m.attachments = attachments(items)? }
-    if data.opt_field("member")? is .Some(member) { m.member_roles = role_ids(member)? }
+    if data.opt_field("member")? is .Some(member) { m.member_roles = role_id_list(member, "roles")? }
     m
 }
 
@@ -264,7 +260,7 @@ pub fn member_for(data: std.json.Cursor, guild_id: sanguicord.GuildId, move acco
         guild_id,
         user: move account,
         nick: data.opt_str("nick")?,
-        roles: role_ids(data)?,
+        roles: role_id_list(data, "roles")?,
         joined_at: data.opt_str("joined_at")?,
         communication_disabled_until: data.opt_str("communication_disabled_until")?,
         avatar: data.opt_str("avatar")?,

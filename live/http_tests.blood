@@ -3,14 +3,14 @@ namespace sanguicord.live
 priv const INFO: str = r#"{"url":"wss://gateway.discord.gg","shards":1,"session_start_limit":{"total":1000,"remaining":29,"reset_after":44,"max_concurrency":1}}"#
 
 test "discovery only accepts Discord's Gateway with an available session" {
-    assert gateway_url(INFO)? == "wss://gateway.discord.gg/?v=10&encoding=json"
+    assert discovery_for(INFO, .None, .None)?.url == "wss://gateway.discord.gg/?v=10&encoding=json"
     let exhausted = INFO.replace("29", "0")
-    assert (try gateway_url(exhausted)) is .Err(.NoSessions)
-    assert (try gateway_url(INFO.replace("shards\":1", "shards\":2"))) is .Err(.ShardsRequired)
-    assert (try gateway_url("{}")) is .Err(.InvalidDiscovery)
+    assert (try discovery_for(exhausted, .None, .None)) is .Err(.NoSessions)
+    assert (try discovery_for(INFO.replace("shards\":1", "shards\":2"), .None, .None)) is .Err(.ShardsRequired)
+    assert (try discovery_for("{}", .None, .None)) is .Err(.InvalidDiscovery)
     for endpoint in ["ws://gateway.discord.gg", "wss://gateway.discord.gg.example", "wss://example.org"] {
         let response = INFO.replace("wss://gateway.discord.gg", endpoint)
-        assert (try gateway_url(response)) is .Err(.InvalidDiscovery)
+        assert (try discovery_for(response, .None, .None)) is .Err(.InvalidDiscovery)
     }
 }
 
@@ -27,8 +27,8 @@ test "authenticated discovery uses GET, v10, a Bot header and a branded user age
         assert request.method is .Get
         assert request.url == "https://discord.com/api/v10/gateway/bot"
         assert request.headers.get("authorization") == .Some("Bot dummy.offline_only")
-        assert request.headers.get("User-Agent") == .Some(USER_AGENT)
-        assert USER_AGENT.contains("Sanguicord")
+        let ua = request.headers.get("User-Agent") ?? ""
+        assert ua.starts_with("DiscordBot (https://sanguicord.cc/") && ua.contains("Sanguicord/")
         assert request.body.is_empty()
         assert http.ClientStubCtrl.open_body_count() == 0
     }

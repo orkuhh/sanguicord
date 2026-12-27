@@ -78,39 +78,47 @@ priv fn validate_ranges(frame_len: u64, ranges: Vec<UnencryptedRange>) fails { V
     }
 }
 
+priv fn split_ranges(data: [u8], ranges: Vec<UnencryptedRange>) -> (Vec<u8>, Vec<u8>) {
+    let aad: Vec<u8> = []
+    let body: Vec<u8> = []
+    let pos: u64 = 0
+    for r in ranges {
+        while pos < r.offset { body.push(data[pos]); pos += 1 }
+        let end = r.offset + r.len
+        while pos < end { aad.push(data[pos]); pos += 1 }
+    }
+    while pos < data.len() { body.push(data[pos]); pos += 1 }
+    (move aad, move body)
+}
+
+priv fn interleave_ranges(frame: [u8], transformed: [u8], ranges: Vec<UnencryptedRange>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let src_pos: u64 = 0
+    let t_pos: u64 = 0
+    for r in ranges {
+        let span = r.offset - src_pos
+        for _ in 0..span { out.push(transformed[t_pos]); t_pos += 1 }
+        let end = r.offset + r.len
+        for i in r.offset..end { out.push(frame[i]) }
+        src_pos = end
+    }
+    while t_pos < transformed.len() { out.push(transformed[t_pos]); t_pos += 1 }
+    out
+}
+
 /// Encrypt a media frame according to Discord DAVE E2EE (AES-128-GCM, 8-byte truncated tag, `0xFAFA` footer).
 pub fn dave_encrypt_frame(key: [u8; 16], truncated_nonce: u32, frame: [u8],
     unencrypted: Vec<UnencryptedRange>) -> Vec<u8> fails { VoiceError } {
     if is_opus_silence(frame) { return opus_silence() }
     validate_ranges(frame.len(), unencrypted)?
-    let aad: Vec<u8> = []
-    let plain: Vec<u8> = []
-    let pos: u64 = 0
-    for r in unencrypted {
-        while pos < r.offset { plain.push(frame[pos]); pos += 1 }
-        let end = r.offset + r.len
-        while pos < end { aad.push(frame[pos]); pos += 1 }
-    }
-    while pos < frame.len() { plain.push(frame[pos]); pos += 1 }
+    let (aad, plain) = split_ranges(frame, unencrypted)
     let nonce12 = expand_dave_nonce(truncated_nonce)
     let sealed = std.bytes.Bytes.new()
     std.crypto.aes_gcm_seal(key, nonce12, aad.view_of(), plain.view_of(), mut sealed)
         ?? fail .AuthenticationFailed
     let sealed_view = sealed.view_of()
     let cipher_len = plain.len()
-    if sealed_view.len() != cipher_len + 16 { fail .AuthenticationFailed }
-    // Re-interleave unencrypted and encrypted slices in original frame order.
-    let out: Vec<u8> = []
-    let src_pos: u64 = 0
-    let c_pos: u64 = 0
-    for r in unencrypted {
-        let enc_span = r.offset - src_pos
-        for _ in 0..enc_span { out.push(sealed_view[c_pos]); c_pos += 1 }
-        let end = r.offset + r.len
-        for i in r.offset..end { out.push(frame[i]) }
-        src_pos = end
-    }
-    while c_pos < cipher_len { out.push(sealed_view[c_pos]); c_pos += 1 }
+    let out = interleave_ranges(frame, sealed_view[0..cipher_len], unencrypted)
     // Append DAVE supplemental footer: [8-byte tag][ULEB128 nonce][ULEB128 ranges][1-byte size][0xFA, 0xFA].
     let footer: Vec<u8> = []
     for i in 0..8 { footer.push(sealed_view[cipher_len + i]) }
@@ -137,7 +145,6 @@ pub fn dave_decrypt_frame(key: [u8; 16], frame: [u8]) -> (Vec<u8>, u32) fails { 
     let media_len = total - supp_size
     let footer_start = media_len
     let footer_end = total - 3
-    if footer_end < footer_start + 9 { fail .InvalidPacket }
     let tag8: [u8; 8] = [0u8; 8]
     for i in 0..8 { tag8[i] = frame[footer_start + i] }
     let footer_slice = frame[0..footer_end]
@@ -154,15 +161,7 @@ pub fn dave_decrypt_frame(key: [u8; 16], frame: [u8]) -> (Vec<u8>, u32) fails { 
         pos = p2
     }
     validate_ranges(media_len, ranges)?
-    let aad: Vec<u8> = []
-    let cipher: Vec<u8> = []
-    let scan: u64 = 0
-    for r in ranges {
-        while scan < r.offset { cipher.push(frame[scan]); scan += 1 }
-        let end = r.offset + r.len
-        while scan < end { aad.push(frame[scan]); scan += 1 }
-    }
-    while scan < media_len { cipher.push(frame[scan]); scan += 1 }
+    let (aad, cipher) = split_ranges(frame[0..media_len], ranges)
     let nonce12 = expand_dave_nonce(truncated_nonce)
     // Recover candidate plaintext using AES-GCM CTR involution, then re-seal to compute and verify truncated 8-byte tag.
     let ctr_out = std.bytes.Bytes.new()
@@ -172,35 +171,17 @@ pub fn dave_decrypt_frame(key: [u8; 16], frame: [u8]) -> (Vec<u8>, u32) fails { 
         ?? fail .AuthenticationFailed
     let ctr_view = ctr_out.view_of()
     let plain_cand: Vec<u8> = []
+    defer plain_cand.zeroize()
     for i in 0..cipher.len() { plain_cand.push(ctr_view[i]) }
     let verify_out = std.bytes.Bytes.new()
     defer verify_out.zeroize()
     std.crypto.aes_gcm_seal(key, nonce12, aad.view_of(), plain_cand.view_of(), mut verify_out)
         ?? fail .AuthenticationFailed
     let v_view = verify_out.view_of()
-    if v_view.len() != cipher.len() + 16 {
-        plain_cand.zeroize()
-        fail .AuthenticationFailed
-    }
     let calc_tag8: [u8; 8] = [0u8; 8]
     for i in 0..8 { calc_tag8[i] = v_view[cipher.len() + i] }
-    if !std.crypto.ct_eq(calc_tag8, tag8) {
-        plain_cand.zeroize()
-        fail .AuthenticationFailed
-    }
-    // Re-interleave unencrypted slices and verified plaintext.
-    let out: Vec<u8> = []
-    let src_pos: u64 = 0
-    let p_pos: u64 = 0
-    for r in ranges {
-        let dec_span = r.offset - src_pos
-        for _ in 0..dec_span { out.push(plain_cand[p_pos]); p_pos += 1 }
-        let end = r.offset + r.len
-        for i in r.offset..end { out.push(frame[i]) }
-        src_pos = end
-    }
-    while p_pos < plain_cand.len() { out.push(plain_cand[p_pos]); p_pos += 1 }
-    plain_cand.zeroize()
+    if !std.crypto.ct_eq(calc_tag8, tag8) { fail .AuthenticationFailed }
+    let out = interleave_ranges(frame[0..media_len], plain_cand.view_of(), ranges)
     (move out, truncated_nonce)
 }
 
@@ -220,10 +201,8 @@ priv fn mls_derive_tree_secret(secret: [u8], label: str, generation: u32, out_le
     kdf_label.push(((generation >> 16) & 0xFF).to_u8())
     kdf_label.push(((generation >> 8) & 0xFF).to_u8())
     kdf_label.push((generation & 0xFF).to_u8())
-    let raw = std.crypto.hkdf_sha256_expand(secret, kdf_label.view_of(), out_len)
+    std.crypto.hkdf_sha256_expand(secret, kdf_label.view_of(), out_len)
         ?? fail .AuthenticationFailed
-    if raw.len() != out_len { fail .AuthenticationFailed }
-    move raw
 }
 
 priv fn to_key16(bytes: [u8]) -> [u8; 16] fails { VoiceError } {

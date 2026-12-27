@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { delimiter, join, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { createHash } from 'node:crypto'
 import { explain } from './explain.mjs'
@@ -8,11 +8,6 @@ import { read, blood, sources, catalog } from './catalog.mjs'
 
 const dir = fileURLToPath(new URL('.', import.meta.url))
 process.chdir(resolve(dir, '../..'))
-if (process.platform === 'win32') {
-  const hints = [join(process.env.LOCALAPPDATA || '', 'Programs/Blood/bin'),
-    join(process.env.USERPROFILE || '', 'scoop/apps/llvm/current/bin')]
-  process.env.PATH = [process.env.PATH,...hints.filter(existsSync)].join(delimiter)
-}
 const { makePages } = await import('./pages.mjs')
 const site = path => read(join(dir,path))
 const pkg = path => join(dir,'node_modules',path)
@@ -48,18 +43,12 @@ for (const page of pages) {
   }
 }
 
-const names = new Set(('search moon sun monitor copy clipboard-check check chevron-down chevron-right ' +
-  'chevron-left chevrons-up-down chevron-up arrow-left arrow-right arrow-up-right arrow-up arrow-down ' +
-  'menu x panel-left hash book-open book-open-text text-align-start list link external-link file-code ' +
-  'code-xml play terminal square-terminal mouse-pointer-click layers command circle-help circle-alert ' +
-  'message-square messages-square message-circle square-mouse-pointer box boxes shield shield-check ' +
-  'braces bot cpu globe earth cable plug wifi-off network webhook send send-horizontal circle-check ' +
-  'flask-conical info filter zap file-text file-search file-braces circle-dot dot slash book text ' +
-  'file-box folder folder-open database route activity corner-down-left loader circle-x settings-2 ' +
-  'triangle-alert archive list-filter scroll-text at-sign refresh-cw baseline keyboard pencil-line ' +
-  'layout-panel-top panels-top-left panel-top align-left expand wrap-text book-marked type ' +
-  'layers-2 shapes grip-vertical package package-open brackets function-square square-function ' +
-  'inbox radio sparkles minus plus undo-2 message-square-reply square-code tag binary toggle-right')
+const names = new Set(('search moon sun copy check chevron-down chevron-right arrow-left arrow-right ' +
+  'arrow-up-right arrow-up menu x hash book-open text-align-start list link file-code code-xml play ' +
+  'terminal square-terminal mouse-pointer-click layers command message-square box shield shield-check ' +
+  'braces bot cpu globe plug network send flask-conical info filter file-text circle-dot slash text ' +
+  'folder database route activity corner-down-left triangle-alert keyboard wrap-text type shapes ' +
+  'package radio sparkles tag binary')
   .split(' ').concat(pages.map(p => p.icon)))
 const icons = {}
 for (const name of names) {

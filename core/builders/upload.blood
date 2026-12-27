@@ -29,7 +29,6 @@ priv fn validate_sticker_fields(name: str, tags: str, description: str) fails { 
     }
 }
 
-/// Single-file forms use different field names from Discord message uploads.
 pub fn ApplicationId.upload_attachment(app: ApplicationId, move file: Upload)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
     file.validate()?

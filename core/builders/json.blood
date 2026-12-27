@@ -35,8 +35,6 @@ namespace sanguicord
 
 priv fn object() -> sanguicord.internal.Object { sanguicord.internal.Object.new() }
 
-priv fn json_array(items: Vec<str>) -> str { sanguicord.internal.json_array(items) }
-
 priv fn units(value: str) -> u64 {
     let n: u64 = 0
     for ch in value.chars() { n += if ch > 0xffff { 2 } else { 1 } }
@@ -59,10 +57,6 @@ priv fn web_url(url: str) -> bool {
         if url.byte(i) <= 32 || url.byte(i) == 127 { return false }
     }
     true
-}
-
-priv fn check_id(n: u64) fails { sanguicord.rest.BuildError } {
-    if n == 0 { fail .InvalidId }
 }
 
 priv fn is_ascii_digit(b: u8) -> bool { b >= '0' && b <= '9' }

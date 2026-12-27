@@ -85,7 +85,7 @@ priv fn decode_binary_frame(mut d: FrameDecoder, bytes: [u8]) -> str fails { Err
     std.text.from_utf8(out) ?? fail .GatewayRead
 }
 
-priv fn read_frame(mut ws: http.WsConn, mut decoder: FrameDecoder, deadline: u64) -> Option<str>
+priv fn next_ws_message(mut ws: http.WsConn, deadline: u64) -> Option<http.WsMessage>
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
     let event = ws.next_event(deadline) catch {
         http.WsConnError.Transport(.Timeout { .. }) => {
@@ -95,12 +95,21 @@ priv fn read_frame(mut ws: http.WsConn, mut decoder: FrameDecoder, deadline: u64
         _ => fail .GatewayRead,
     }
     match move event {
-        .Some(.Message(.Text(frame))) => .Some(move frame),
-        .Some(.Message(.Binary(bytes))) => .Some(decode_binary_frame(mut decoder, bytes.view_of())?),
+        .Some(.Message(.Text(text))) => .Some(.Text(move text)),
+        .Some(.Message(.Binary(bytes))) => .Some(.Binary(move bytes)),
         .Some(.Closed(.Clean(.Status { code, .. }))) => fail .GatewayClosed { code },
         .Some(.Closed(.Clean(.NoStatus))) => fail .GatewayClosed { code: 1005 },
         .Some(.Closed(.Abnormal)) | .None => fail .GatewayClosed { code: 1006 },
         .Some(.Opened { .. }) | .Some(.Ping(_)) | .Some(.Pong(_)) => .None,
+    }
+}
+
+priv fn read_frame(mut ws: http.WsConn, mut decoder: FrameDecoder, deadline: u64) -> Option<str>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    match next_ws_message(mut ws, deadline)? {
+        .Some(.Text(frame)) => .Some(move frame),
+        .Some(.Binary(bytes)) => .Some(decode_binary_frame(mut decoder, bytes.view_of())?),
+        .None => .None,
     }
 }
 

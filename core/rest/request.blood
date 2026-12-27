@@ -78,10 +78,14 @@ pub fn Request.with_reason(move r: Request, reason: str) -> Request fails { Buil
     r
 }
 
+priv fn valid_token_route(path: str) -> bool {
+    (path.starts_with("/api/v10/interactions/") || path.starts_with("/api/v10/webhooks/")) &&
+        path.contains("/{token}")
+}
+
 pub fn Request.authenticated_by(move r: Request, secret: str) -> Request fails { BuildError } {
     if !valid_secret(secret) { fail .InvalidToken }
-    if !(r.path.starts_with("/api/v10/interactions/") || r.path.starts_with("/api/v10/webhooks/")) ||
-        !r.path.contains("/{token}") { fail .InvalidPath }
+    if !valid_token_route(r.path) { fail .InvalidPath }
     r.credential = .Some(secret.clone())
     r
 }
@@ -144,8 +148,7 @@ pub fn Request.wire_path(r: Request) -> str fails { BuildError } {
     }
     validate_path_portion(r.path[0..q_idx])?
     if r.credential is .Some(token) {
-        if !(r.path.starts_with("/api/v10/interactions/") || r.path.starts_with("/api/v10/webhooks/")) ||
-            !r.path.contains("/{token}") { fail .InvalidPath }
+        if !valid_token_route(r.path) { fail .InvalidPath }
         return r.path.replace("{token}", token)
     }
     if r.path.contains("{token}") { fail .InvalidToken }

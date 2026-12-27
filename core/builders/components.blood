@@ -59,7 +59,7 @@ priv fn emoji_object_json(e: Emoji, require_name: bool) -> str fails { sanguicor
     if e.animated && e.id is .None { fail .InvalidEmoji }
     let obj = object()
     if e.id is .Some(id) {
-        check_id(id.value)?
+        let _ = sanguicord.rest.path_id(id.value)?
         obj.put("id", "${id.value}")
     }
     if e.name is .Some(name) {
@@ -84,8 +84,8 @@ priv fn button_json(button: Button, mut ids: Set<str>) -> str fails { sanguicord
     obj.put("style", style)
     if button.style is .Premium {
         let .Some(sku) = button.sku_id else { fail .InvalidComponent }
-        check_id(sku.value)?
-        if !button.label.is_empty() || button.emoji is .Some(_) { fail .InvalidComponent }
+        let _ = sanguicord.rest.path_id(sku.value)?
+        if button.emoji is .Some(_) { fail .InvalidComponent }
         obj.put("sku_id", "${sku.value}")
         if button.disabled { obj.put("disabled", true) }
         return obj.finish()
@@ -102,8 +102,7 @@ priv fn button_json(button: Button, mut ids: Set<str>) -> str fails { sanguicord
     }
     if !button.label.is_empty() { obj.put("label", button.label) }
     if button.emoji is .Some(emoji) {
-        let encoded = emoji_object_json(emoji, true) catch { _ => fail .InvalidComponent }
-        obj.node("emoji", encoded)
+        obj.node("emoji", emoji_object_json(emoji, true)?)
     }
     if button.disabled { obj.put("disabled", true) }
     obj.finish()
@@ -221,8 +220,7 @@ priv fn select_options(options_in: Vec<SelectOption>, max: u64, allow_emoji: boo
         if !opt.description.is_empty() { item.put("description", opt.description) }
         if opt.emoji is .Some(emoji) {
             if !allow_emoji { fail .InvalidComponent }
-            let encoded = emoji_object_json(emoji, true) catch { _ => fail .InvalidComponent }
-            item.node("emoji", encoded)
+            item.node("emoji", emoji_object_json(emoji, true)?)
         }
         if opt.selected {
             selected += 1
@@ -275,7 +273,7 @@ priv fn menu_json(menu: SelectMenu, mut ids: Set<str>, modal: bool) -> str fails
         let items: Vec<str> = []
         for entry in menu.defaults {
             if !default_allowed(menu.kind, entry.kind) { fail .InvalidComponent }
-            check_id(entry.id)?
+            let _ = sanguicord.rest.path_id(entry.id)?
             let item = object()
             item.put("id", "${entry.id}")
             item.put("type", entry.kind)
@@ -312,5 +310,5 @@ priv fn rows_json(rows: Vec<Row>) -> str fails { sanguicord.rest.BuildError } {
     let ids = Set.new<str>()
     let encoded: Vec<str> = []
     for row in rows { encoded.push(row_json(row, mut ids)?) }
-    json_array(encoded)
+    sanguicord.internal.json_array(encoded)
 }

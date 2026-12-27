@@ -104,7 +104,7 @@ pub fn Emoji.reaction(emoji: Emoji) -> str fails { sanguicord.rest.BuildError } 
     let .Some(name) = emoji.name else { fail .InvalidEmoji }
     if !fits(name, 64) { fail .InvalidEmoji }
     if emoji.id is .Some(id) {
-        check_id(id.value)?
+        let _ = sanguicord.rest.path_id(id.value)?
         return "$name:${id.value}"
     }
     name.clone()
@@ -128,13 +128,7 @@ pub fn UserId.open_dm(user: UserId) -> sanguicord.rest.Request fails { sanguicor
 
 pub fn WebhookId.execute(webhook: WebhookId, token: str, move message: Message, wait: bool)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
-    if message.forward_ref is .Some(_) || !message.stickers.is_empty() { fail .InvalidPayload }
-    let req = sanguicord.rest.routes.execute_webhook(webhook, token)?.query("wait", "$wait")?
-    if message.layout is .Some(_) || !message.rows.is_empty() {
-        req = req.query("with_components", "true")?
-    }
-    let body = req.with_body(message.json()?)?
-    body.with_uploads(move message.files)
+    webhook.execute_with(token, move message, WebhookExecute { wait })?
 }
 
 /// Optional overrides for executing an incoming webhook, including thread targeting.
@@ -450,10 +444,8 @@ pub fn ChannelId.thread_members(channel: ChannelId) -> sanguicord.rest.Request f
     sanguicord.rest.routes.list_thread_members(channel)?
 }
 
-/// List archived public threads in this channel, optionally paging before an ISO timestamp.
-pub fn ChannelId.archived_public_threads(channel: ChannelId, before: Option<str>, limit: Option<u64>)
+priv fn archived_threads_query(move req: sanguicord.rest.Request, before: Option<str>, limit: Option<u64>)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
-    let req = sanguicord.rest.routes.list_public_archived_threads(channel)?
     if before is .Some(ts) {
         if !iso_timestamp(ts) { fail .InvalidPayload }
         req = req.query("before", ts)?
@@ -465,19 +457,16 @@ pub fn ChannelId.archived_public_threads(channel: ChannelId, before: Option<str>
     req
 }
 
+/// List archived public threads in this channel, optionally paging before an ISO timestamp.
+pub fn ChannelId.archived_public_threads(channel: ChannelId, before: Option<str>, limit: Option<u64>)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    archived_threads_query(sanguicord.rest.routes.list_public_archived_threads(channel)?, before, limit)?
+}
+
 /// List archived private threads in this channel, optionally paging before an ISO timestamp.
 pub fn ChannelId.archived_private_threads(channel: ChannelId, before: Option<str>, limit: Option<u64>)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
-    let req = sanguicord.rest.routes.list_private_archived_threads(channel)?
-    if before is .Some(ts) {
-        if !iso_timestamp(ts) { fail .InvalidPayload }
-        req = req.query("before", ts)?
-    }
-    if limit is .Some(n) {
-        if n < 2 || n > 100 { fail .InvalidLimit }
-        req = req.query("limit", "$n")?
-    }
-    req
+    archived_threads_query(sanguicord.rest.routes.list_private_archived_threads(channel)?, before, limit)?
 }
 
 /// Fetch users who reacted to a message with the given Unicode or `name:id` emoji.

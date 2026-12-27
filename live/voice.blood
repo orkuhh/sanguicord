@@ -102,24 +102,10 @@ priv fn udp_discover(udp: std.os.Fd, remote: std.sys.SocketAddr, ssrc: u32, dead
 priv fn read_voice_step(mut ws: http.WsConn, mut session: sanguicord.voice.VoiceSession, deadline: u64)
     -> sanguicord.voice.VoiceStep
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
-    let event = ws.next_event(deadline) catch {
-        http.WsConnError.Transport(.Timeout { .. }) => {
-            if ws.phase() is .Open { return .None }
-            fail .GatewayRead
-        },
-        _ => fail .GatewayRead,
-    }
-    match move event {
-        .Some(.Message(.Text(text))) => {
-            session.receive_text(text) catch { e => fail .Voice(e) }
-        },
-        .Some(.Message(.Binary(bytes))) => {
-            session.receive_binary(bytes.view_of()) catch { e => fail .Voice(e) }
-        },
-        .Some(.Closed(.Clean(.Status { code, .. }))) => fail .GatewayClosed { code },
-        .Some(.Closed(.Clean(.NoStatus))) => fail .GatewayClosed { code: 1005 },
-        .Some(.Closed(.Abnormal)) | .None => fail .GatewayClosed { code: 1006 },
-        .Some(.Opened { .. }) | .Some(.Ping(_)) | .Some(.Pong(_)) => .None,
+    match next_ws_message(mut ws, deadline)? {
+        .Some(.Text(text)) => session.receive_text(text) catch { e => fail .Voice(e) },
+        .Some(.Binary(bytes)) => session.receive_binary(bytes.view_of()) catch { e => fail .Voice(e) },
+        .None => .None,
     }
 }
 
@@ -174,17 +160,13 @@ pub fn VoiceConnection.connect_with(creds: sanguicord.voice.VoiceCredentials, co
     let ws = connect(url, config.ws_config)?
     let session = sanguicord.voice.VoiceSession.new()
     let buffered: std.VecDeque<sanguicord.voice.VoiceStep> = std.VecDeque.new()
-    let ready_res = try wait_voice_ready(mut ws, mut session, creds, config.max_dave_version, deadline, mut buffered)
-    let ready = match move ready_res {
-        .Ok(info) => info,
-        .Err(err) => {
-            ws.abort()
-            fail err
-        },
+    let ready_res = try {
+        let info = wait_voice_ready(mut ws, mut session, creds, config.max_dave_version, deadline, mut buffered)?
+        let addr = parse_udp_addr(info.ip, info.port)?
+        (info, addr)
     }
-    let remote_res = try parse_udp_addr(ready.ip, ready.port)
-    let remote_udp = match remote_res {
-        .Ok(addr) => addr,
+    let (ready, remote_udp) = match move ready_res {
+        .Ok(pair) => pair,
         .Err(err) => {
             ws.abort()
             fail err
@@ -198,30 +180,20 @@ pub fn VoiceConnection.connect_with(creds: sanguicord.voice.VoiceCredentials, co
             fail err
         },
     }
-    let desc_res = try {
+    let finish_res = try {
         let ext = udp_discover(udp, remote_udp, ready.ssrc, deadline)?
         let sp = sanguicord.voice.select_protocol_json(ext.ip, ext.port, ready.preferred_mode)
         write_frame(mut ws, sp)?
-        wait_session_description(mut ws, mut session, deadline, mut buffered)?
-    }
-    let desc = match move desc_res {
-        .Ok(d) => d,
-        .Err(err) => {
-            std.sys.Net.close_quiet(move udp)
-            ws.abort()
-            fail err
-        },
-    }
-    let crypto_res = try {
+        let desc = wait_session_description(mut ws, mut session, deadline, mut buffered)?
+        defer desc.secret_key.zeroize()
         let sender = sanguicord.voice.RtpSender.from_bytes(
             desc.mode, ready.ssrc, desc.secret_key.view_of()) catch { e => fail Error.Voice(e) }
         let receiver = sanguicord.voice.RtpReceiver.from_bytes(
             desc.mode, desc.secret_key.view_of()) catch { e => fail Error.Voice(e) }
-        (move sender, move receiver)
+        (desc.mode, move sender, move receiver)
     }
-    desc.secret_key.zeroize()
-    let (sender, receiver) = match move crypto_res {
-        .Ok(pair) => move pair,
+    let (enc_mode, sender, receiver) = match move finish_res {
+        .Ok(tuple) => move tuple,
         .Err(err) => {
             std.sys.Net.close_quiet(move udp)
             ws.abort()
@@ -241,7 +213,7 @@ pub fn VoiceConnection.connect_with(creds: sanguicord.voice.VoiceCredentials, co
         ssrc_users: Map.new(),
         last_heartbeat_ms: now_ms(),
         ssrc_val: ready.ssrc,
-        enc_mode: desc.mode,
+        enc_mode,
     }
 }
 
@@ -545,18 +517,18 @@ pub fn VoiceConnection.resume_with(move conn: VoiceConnection, creds: sanguicord
         pending_steps, ssrc_users, last_heartbeat_ms: _, awaiting_ack: _, ssrc_val, enc_mode,
     } = move conn
     old_ws.abort()
-    let url_res = if ws_url_override is .Some(u) { Result<str, Error>.Ok(u.clone()) }
-        else { try { creds.gateway_url() catch { e => fail Error.Voice(e) } } }
-    let url = match move url_res {
-        .Ok(u) => u,
-        .Err(err) => {
-            sender.clear(); receiver.clear(); dave.clear()
-            std.sys.Net.close_quiet(move udp)
-            fail err
-        },
-    }
     let deadline = http.read_deadline(std.sys.Clock.now(), config.handshake_timeout_ms)
-    let ws_res = try connect(url, config.ws_config)
+    let ws_res = try {
+        let url = if ws_url_override is .Some(u) { u.clone() }
+            else { creds.gateway_url() catch { e => fail Error.Voice(e) } }
+        let w = connect(url, config.ws_config)?
+        let resumed = try wait_voice_resumed(mut w, mut session, creds, deadline, mut pending_steps)
+        if resumed is .Err(err) {
+            w.abort()
+            fail err
+        }
+        move w
+    }
     let ws = match move ws_res {
         .Ok(w) => move w,
         .Err(err) => {
@@ -564,13 +536,6 @@ pub fn VoiceConnection.resume_with(move conn: VoiceConnection, creds: sanguicord
             std.sys.Net.close_quiet(move udp)
             fail err
         },
-    }
-    let resumed = try wait_voice_resumed(mut ws, mut session, creds, deadline, mut pending_steps)
-    if resumed is .Err(err) {
-        ws.abort()
-        sender.clear(); receiver.clear(); dave.clear()
-        std.sys.Net.close_quiet(move udp)
-        fail err
     }
     VoiceConnection {
         ws: move ws, udp: move udp, remote_udp, session,

@@ -341,7 +341,7 @@ for (const e of docs.events) addHit(e.name,'Gateway event · '+e.type,'#/api/Cli
 for (const item of docs.api) addHit(item.name,
   item.method?item.method+' '+item.path:kindNames[item.kind]+' · '+item.file,'#/api/'+item.name,
   item.method?'route':item.kind==='fn'?'braces':item.kind==='const'?'binary':'box',
-  [item.sig,item.method,item.path,describe(item)].join(' '))
+  [item.sig,item.method,item.path,item.summary].join(' '))
 const defaults = ['installation','first-bot','commands','api/Client','events','endpoints'].map(id=>index.find(item=>item.href==='#/'+id))
 let selected = 0
 function selectHit(idx) {

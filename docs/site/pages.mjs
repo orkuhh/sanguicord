@@ -182,11 +182,7 @@ ${slice(quickstart,'## Current boundaries')}
 
 const targets = { 'packages.md':'installation', 'gateway.md':'gateway', 'messages.md':'messages', 'interactions.md':'interactions', 'rest.md':'rest', 'voice.md':'voice', 'oauth2.md':'oauth2', 'scaling.md':'scaling', 'README.md':'intro' }
 const namedAnchors = {
-  'use-only-the-protocol-library':'testing', 'event-index':'events',
-  'cache-and-state':'cache', 'configure-a-client':'client', 'how-a-dispatch-runs':'client',
-  'declare-and-route-a-command':'commands', 'resolve-discord-objects-locally':'commands',
-  'register-the-idea-board-in-a-test-guild':'commands', 'components-v2-with-an-attachment':'components',
-  'collapsible-panels-and-overflow-menus':'components', 'current-boundaries':'about'
+  'use-only-the-protocol-library':'testing', 'register-the-idea-board-in-a-test-guild':'commands', 'current-boundaries':'about'
 }
 
 export function makePages(files) {
@@ -196,9 +192,8 @@ export function makePages(files) {
     if (path === 'examples') return '#/examples'
     if (files[path]) return '#/source/' + path
     if (files['docs/'+path]) return '#/source/docs/' + path
-    if (path === 'blood-lint.json') return '#/source/blood-lint.json'
     const page = namedAnchors[anchor] || targets[path.replace(/^docs\//,'')]
-    if (page) return '#/' + page + (anchor && anchor !== 'event-index' ? '#' + anchor : '')
+    if (page) return '#/' + page + (anchor ? '#' + anchor : '')
     throw new Error('Unknown local link ' + href)
   }
   md.renderer.rules.link_open = (tokens,idx,options,env,self) => {

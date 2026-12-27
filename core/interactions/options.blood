@@ -257,5 +257,5 @@ priv fn options_json(options: Vec<CommandOption>, parent: u64) -> str
         }
         items.push(item.finish())
     }
-    json_array(items)
+    sanguicord.internal.json_array(items)
 }

@@ -18,11 +18,7 @@ pub fn GuildId.create_channel(guild: GuildId, name: str, kind: ChannelKind, pare
 
 pub fn GuildId.create_role(guild: GuildId, name: str, permissions: u64)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
-    if !fits(name, 100) { fail .InvalidPayload }
-    let obj = object()
-    obj.put("name", name)
-    obj.put("permissions", "$permissions")
-    sanguicord.rest.routes.create_guild_role(guild)?.with_body(obj.finish())?
+    guild.create_role_with(RolePatch.new().name(name).permissions(permissions))?
 }
 
 pub fn GuildId.members(guild: GuildId, limit: u64, after: Option<UserId>)
@@ -35,7 +31,8 @@ pub fn GuildId.members(guild: GuildId, limit: u64, after: Option<UserId>)
 
 pub fn GuildId.search_members(guild: GuildId, text: str, limit: u64)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
-    if !fits(text, 100) || limit == 0 || limit > 1000 { fail .InvalidLimit }
+    if !fits(text, 100) { fail .InvalidPayload }
+    if limit == 0 || limit > 1000 { fail .InvalidLimit }
     let req = sanguicord.rest.routes.search_guild_members(guild)?.query("limit", "$limit")?
     req.query("query", text)?
 }
@@ -62,31 +59,20 @@ pub fn GuildId.unban(guild: GuildId, user: UserId) -> sanguicord.rest.Request
 /// its 28-day horizon and the target's role hierarchy at execution time.
 pub fn GuildId.timeout(guild: GuildId, user: UserId, until: Option<str>)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
-    if until is .Some(value) {
-        if !fits(value, 40) || !value.contains("T") { fail .InvalidPayload }
-    }
-    let obj = object()
-    obj.put("communication_disabled_until", until)
-    sanguicord.rest.routes.update_guild_member(guild, user)?.with_body(obj.finish())?
+    let patch = if until is .Some(v) { MemberEdit.new().timeout(v) } else { MemberEdit.new().clear_timeout() }
+    guild.edit_member(user, patch)?
 }
 
 pub fn GuildId.nickname(guild: GuildId, user: UserId, nick: Option<str>)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
-    if nick is .Some(value) {
-        if !fits(value, 32) { fail .InvalidPayload }
-    }
-    let obj = object()
-    obj.put("nick", nick)
-    sanguicord.rest.routes.update_guild_member(guild, user)?.with_body(obj.finish())?
+    let patch = if nick is .Some(v) { MemberEdit.new().nick(v) } else { MemberEdit.new().clear_nick() }
+    guild.edit_member(user, patch)?
 }
 
 pub fn GuildId.move_member(guild: GuildId, user: UserId, target: Option<ChannelId>)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
-    let obj = object()
-    if target is .Some(id) {
-        obj.put("channel_id", sanguicord.rest.path_id(id.value)?)
-    } else { obj.node("channel_id", "null") }
-    sanguicord.rest.routes.update_guild_member(guild, user)?.with_body(obj.finish())?
+    let patch = if target is .Some(id) { MemberEdit.new().channel(id) } else { MemberEdit.new().disconnect_voice() }
+    guild.edit_member(user, patch)?
 }
 
 pub fn Member.add_role(member: Member, role: RoleId) -> Action {
@@ -436,12 +422,8 @@ pub fn GuildId.edit_member(guild: GuildId, user: UserId, patch: MemberEdit)
 /// Change or clear the current bot's own nickname in this guild.
 pub fn GuildId.edit_self_nick(guild: GuildId, nick: Option<str>)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
-    if nick is .Some(value) {
-        if !fits(value, 32) { fail .InvalidPayload }
-    }
-    let obj = object()
-    obj.put("nick", nick)
-    sanguicord.rest.routes.update_my_guild_member(guild)?.with_body(obj.finish())?
+    let patch = if nick is .Some(v) { MemberEdit.new().nick(v) } else { MemberEdit.new().clear_nick() }
+    sanguicord.rest.routes.update_my_guild_member(guild)?.with_body(patch.json()?)?
 }
 
 /// List banned users in this guild with optional cursor pagination (1 to 1,000 per page).

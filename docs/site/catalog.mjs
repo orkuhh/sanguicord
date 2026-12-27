@@ -1,6 +1,12 @@
 import { execFileSync } from 'node:child_process'
-import { readFileSync, readdirSync } from 'node:fs'
-import { join, relative, sep } from 'node:path'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { delimiter, join, relative, sep } from 'node:path'
+
+if (process.platform === 'win32') {
+  const hints = [join(process.env.LOCALAPPDATA || '', 'Programs/Blood/bin'),
+    join(process.env.USERPROFILE || '', 'scoop/apps/llvm/current/bin')]
+  process.env.PATH = [process.env.PATH, ...hints.filter(existsSync)].join(delimiter)
+}
 
 export const read = path => readFileSync(path, 'utf8').replace(/\r\n/g, '\n').trimEnd()
 export const blood = args => execFileSync('blood', args, {

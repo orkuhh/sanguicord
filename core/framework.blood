@@ -259,6 +259,12 @@ pub fn CommandGroup.grouped(move g: CommandGroup, group_name: str, group_descrip
     g
 }
 
+priv fn build_subcommand(spec: SubcommandSpec) -> CommandOption {
+    let sub = CommandOption.subcommand(spec.name, spec.description)
+    for opt in spec.options { sub = sub.option(opt.clone()) }
+    sub
+}
+
 /// Compile this `CommandGroup` into a Discord `Command` ready for registration.
 pub fn CommandGroup.command(g: CommandGroup) -> Command {
     let cmd = Command.slash(g.name, g.description)
@@ -272,9 +278,7 @@ pub fn CommandGroup.command(g: CommandGroup) -> Command {
                 group_descs.push(b.group_description.clone())
             }
         } else {
-            let sub = CommandOption.subcommand(b.spec.name, b.spec.description)
-            for opt in b.spec.options { sub = sub.option(opt.clone()) }
-            cmd = cmd.option(move sub)
+            cmd = cmd.option(build_subcommand(b.spec))
         }
     }
     for i in 0..group_names.len() {
@@ -282,9 +286,7 @@ pub fn CommandGroup.command(g: CommandGroup) -> Command {
         let grp = CommandOption.group(gname, group_descs[i])
         for b in g.bindings {
             if b.group is .Some(bg) && bg == gname {
-                let sub = CommandOption.subcommand(b.spec.name, b.spec.description)
-                for opt in b.spec.options { sub = sub.option(opt.clone()) }
-                grp = grp.option(move sub)
+                grp = grp.option(build_subcommand(b.spec))
             }
         }
         cmd = cmd.option(move grp)

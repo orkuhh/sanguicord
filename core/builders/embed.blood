@@ -99,6 +99,15 @@ priv fn embed_url(url: str, media: bool) fails { sanguicord.rest.BuildError } {
     if !web_url(url) { fail .InvalidUrl }
 }
 
+priv fn embed_media(mut obj: sanguicord.internal.Object, key: str, value: Option<str>)
+    fails { sanguicord.rest.BuildError } {
+    let .Some(url) = value else { return }
+    embed_url(url, true)?
+    let media = object()
+    media.put("url", url)
+    obj.node(key, media.finish())
+}
+
 priv fn embed_json(e: Embed, mut total: u64) -> str fails { sanguicord.rest.BuildError } {
     let obj = object()
     if e.title is .Some(title) {
@@ -121,18 +130,8 @@ priv fn embed_json(e: Embed, mut total: u64) -> str fails { sanguicord.rest.Buil
         if !iso_timestamp(value) { fail .InvalidEmbed }
         obj.put("timestamp", value)
     }
-    if e.thumbnail is .Some(value) {
-        embed_url(value, true)?
-        let media = object()
-        media.put("url", value)
-        obj.node("thumbnail", media.finish())
-    }
-    if e.image is .Some(value) {
-        embed_url(value, true)?
-        let media = object()
-        media.put("url", value)
-        obj.node("image", media.finish())
-    }
+    embed_media(mut obj, "thumbnail", e.thumbnail)?
+    embed_media(mut obj, "image", e.image)?
     if e.footer is .Some(text) {
         total += embed_len(text, 2048)?
         let footer = object()

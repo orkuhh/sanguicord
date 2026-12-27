@@ -47,9 +47,8 @@ priv fn request_error(err: http.ClientError) -> Error {
 priv fn authorize(auth: str, move request: http.ClientRequest) -> http.ClientRequest
     fails { Error } {
     let agent = request.with_header("User-Agent", USER_AGENT) ?? fail .InvalidHeader
-    if auth.is_empty() { return agent.with_max_response_bytes(8_388_608) }
-    let signed = agent.with_header("Authorization", auth) ?? fail .InvalidHeader
-    signed.with_max_response_bytes(8_388_608)
+    let req = if auth.is_empty() { agent } else { agent.with_header("Authorization", auth) ?? fail .InvalidHeader }
+    req.with_max_response_bytes(8_388_608)
 }
 
 priv fn send(request: http.ClientRequest) -> sanguicord.rest.Response
@@ -109,7 +108,6 @@ priv fn execute(auth: str, move unsigned: http.ClientRequest) -> sanguicord.rest
 @derive(Copy, std.Json)
 priv struct StartLimit {
     remaining: u64,
-    reset_after: u64 = 0,
     max_concurrency: u64 = 1,
 }
 
@@ -144,12 +142,6 @@ priv fn discovery_for(body: str, shard: Option<sanguicord.Shard>,
     response
 }
 
-priv fn discovery(body: str, shard: Option<sanguicord.Shard>) -> Discovery fails { Error } {
-    discovery_for(body, shard, .None)?
-}
-
-priv fn gateway_url(body: str) -> str fails { Error } { discovery(body, .None)?.url }
-
 priv fn discovery_body(token: Token, origin: str) -> str
     needs { http.Client, std.tasks.Tasks } fails { Error } {
     let request = http.ClientRequest.get("$origin/api/v10/gateway/bot")
@@ -161,7 +153,7 @@ priv fn discovery_body(token: Token, origin: str) -> str
 
 priv fn discover(token: Token, origin: str) -> str
     needs { http.Client, std.tasks.Tasks } fails { Error } {
-    gateway_url(discovery_body(token, origin)?)?
+    discovery_for(discovery_body(token, origin)?, .None, .None)?.url
 }
 
 priv fn build_http(origin: str, request: sanguicord.rest.Request) -> http.ClientRequest fails { Error } {

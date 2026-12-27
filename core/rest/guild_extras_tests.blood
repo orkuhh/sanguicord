@@ -43,7 +43,6 @@ test "onboarding, welcome screen, widget, and vanity URL builders and decoders" 
     ).onboarding()?
     assert decoded_ob.enabled && decoded_ob.prompts.len() == 1
     assert decoded_ob.prompts[0].options[0].role_ids[0] == role
-    // Welcome screen
     let ws_req = g.edit_welcome_screen(.Some(true), WelcomeScreen {
         description: .Some("Welcome!"),
         welcome_channels: [WelcomeChannel { channel_id: ch, description: "Start here", emoji_name: .Some("👋") }],
@@ -53,12 +52,10 @@ test "onboarding, welcome screen, widget, and vanity URL builders and decoders" 
         r#"{"description":"Welcome!","welcome_channels":[{"channel_id":"100","description":"Start here","emoji_id":null,"emoji_name":"👋"}]}"#
     ).welcome_screen()?
     assert ws.description == .Some("Welcome!") && ws.welcome_channels.len() == 1
-    // Widget settings
     let wg_req = g.edit_widget_settings(WidgetSettings { enabled: true, channel_id: .Some(ch) })?
     assert wg_req.method is .Patch && wg_req.body.contains("\"100\"")
     let wg = ok_resp(r#"{"enabled":true,"channel_id":"100"}"#).widget_settings()?
     assert wg.enabled && wg.channel_id == .Some(ch)
-    // Vanity URL
     assert g.vanity_url()?.path == "/api/v10/guilds/42/vanity-url"
     let vanity = ok_resp(r#"{"code":"blood-lang","uses":77}"#).vanity_url()?
     assert vanity.code == .Some("blood-lang") && vanity.uses == 77
@@ -77,19 +74,16 @@ test "templates, channel/role reordering, app emojis, role connection metadata, 
         r#"{"code":"hgM48Av5Q69A","name":"Starter","description":"Clean","usage_count":3,"creator_id":"11","source_guild_id":"55","is_dirty":false}"#
     ).guild_template()?
     assert tpl.code == "hgM48Av5Q69A" && tpl.usage_count == 3 && tpl.is_dirty == .Some(false)
-    // Reorder channels and roles
     let rch = g.reorder_channels([ChannelPosition { id: ChannelId { value: 7 }, position: .Some(2), lock_permissions: .Some(true) }])?
     assert rch.method is .Patch && rch.body.contains("\"position\":2")
     let rro = g.reorder_roles([RolePosition { id: RoleId { value: 8 }, position: 4 }])?
     assert rro.method is .Patch && rro.body.contains("\"position\":4")
-    // App emojis
     let ce = app.create_emoji("blood_drop", "data:image/png;base64,AAAA")?
     assert ce.method is .Post && ce.path == "/api/v10/applications/999/emojis"
     assert app.edit_emoji(EmojiId { value: 3 }, "blood_v2")?.method is .Patch
     assert app.delete_emoji(EmojiId { value: 3 })?.method is .Delete
     let app_ems = ok_resp(r#"{"items":[{"id":"3","name":"blood_v2","animated":false}]}"#).application_emojis()?
     assert app_ems.len() == 1 && app_ems[0].name == .Some("blood_v2")
-    // Role connection metadata
     let meta_req = app.update_role_connection_metadata([
         RoleConnectionMetadata { kind: .IntegerGreaterThanOrEqual, key: "commits", name: "Commits", description: "Minimum commits" },
         RoleConnectionMetadata { kind: .BooleanEqual, key: "verified", name: "Verified", description: "Verified author" },
@@ -99,7 +93,6 @@ test "templates, channel/role reordering, app emojis, role connection metadata, 
         r#"[{"type":2,"key":"commits","name":"Commits","description":"Minimum commits"}]"#
     ).role_connection_metadata()?
     assert metas.len() == 1 && metas[0].kind == .IntegerGreaterThanOrEqual
-    // Voice regions
     assert g.voice_regions()?.path == "/api/v10/guilds/55/regions"
     assert VoiceRegion.list()?.path == "/api/v10/voice/regions"
     // VoiceServer keeps private token accessible for voice handshake

@@ -26,49 +26,19 @@ priv fn ogg_crc32(data: [u8]) -> u32 {
     crc
 }
 
-priv fn push_le_u16(mut out: Vec<u8>, v: u16) {
-    out.push((v & 0xFF).to_u8())
-    out.push(((v >> 8) & 0xFF).to_u8())
-}
-
-priv fn push_le_u32(mut out: Vec<u8>, v: u32) {
-    out.push((v & 0xFF).to_u8())
-    out.push(((v >> 8) & 0xFF).to_u8())
-    out.push(((v >> 16) & 0xFF).to_u8())
-    out.push(((v >> 24) & 0xFF).to_u8())
-}
-
-priv fn push_le_u64(mut out: Vec<u8>, v: u64) {
-    for shift in [0u64, 8, 16, 24, 32, 40, 48, 56] {
-        out.push(((v >> shift) & 0xFF).to_u8())
-    }
-}
-
-priv fn read_le_u16_at(data: [u8], off: u64) -> u16 {
-    data[off].to_u16() | (data[off + 1].to_u16() << 8)
-}
-
-priv fn read_le_u32_at(data: [u8], off: u64) -> u32 {
-    data[off].to_u32() | (data[off + 1].to_u32() << 8) |
-        (data[off + 2].to_u32() << 16) | (data[off + 3].to_u32() << 24)
-}
-
 priv fn push_ogg_page(mut out: Vec<u8>, header_type: u8, granule: u64, serial: u32,
     seq: u32, seg_table: [u8], body: [u8]) {
     let page: Vec<u8> = [0x4Fu8, 0x67, 0x67, 0x53, 0, header_type]
-    push_le_u64(mut page, granule)
-    push_le_u32(mut page, serial)
-    push_le_u32(mut page, seq)
+    page.push_u64_le(granule)
+    page.push_u32_le(serial)
+    page.push_u32_le(seq)
     // Placeholder CRC at offset 22..26
-    push_le_u32(mut page, 0u32)
+    page.push_u32_le(0u32)
     page.push(seg_table.len().to_u8())
     for s in seg_table { page.push(s) }
     for b in body { page.push(b) }
     let crc = ogg_crc32(page.view_of())
-    page[22] = (crc & 0xFF).to_u8()
-    page[23] = ((crc >> 8) & 0xFF).to_u8()
-    page[24] = ((crc >> 16) & 0xFF).to_u8()
-    page[25] = ((crc >> 24) & 0xFF).to_u8()
+    page.put_u32_le(22, crc)
     for b in page { out.push(b) }
 }
 
@@ -120,10 +90,10 @@ pub fn encode_ogg_opus(head: OpusHead, frames: Vec<Vec<u8>>) -> Vec<u8> {
     for b in std.bytes.of_str("OpusHead").view_of() { h_pkt.push(b) }
     h_pkt.push(head.version)
     h_pkt.push(head.channels)
-    push_le_u16(mut h_pkt, head.pre_skip)
-    push_le_u32(mut h_pkt, head.input_sample_rate)
+    h_pkt.push_u16_le(head.pre_skip)
+    h_pkt.push_u32_le(head.input_sample_rate)
     let gain_u16 = (head.output_gain.to_i64() & 0xFFFF).to_u16()
-    push_le_u16(mut h_pkt, gain_u16)
+    h_pkt.push_u16_le(gain_u16)
     h_pkt.push(head.channel_mapping_family)
     if head.channel_mapping_family != 0u8 {
         // RFC 7845 Section 5.1.1 channel mapping table (stream count, coupled count, mapping).
@@ -136,9 +106,9 @@ pub fn encode_ogg_opus(head: OpusHead, frames: Vec<Vec<u8>>) -> Vec<u8> {
     let tags: Vec<u8> = []
     for b in std.bytes.of_str("OpusTags").view_of() { tags.push(b) }
     let vendor = std.bytes.of_str("Sanguicord")
-    push_le_u32(mut tags, vendor.len().to_u32())
+    tags.push_u32_le(vendor.len().to_u32())
     for b in vendor.view_of() { tags.push(b) }
-    push_le_u32(mut tags, 0u32)
+    tags.push_u32_le(0u32)
     let tags_final: u8 = if frames.is_empty() { 0x04u8 } else { 0x00u8 }
     append_ogg_packets(mut out, 0x00u8, tags_final, 0u64, 1u32, mut seq, [move tags])
     // Audio pages (split across continuation pages automatically at 255 lacing segments)
@@ -157,12 +127,6 @@ pub fn encode_ogg_opus(head: OpusHead, frames: Vec<Vec<u8>>) -> Vec<u8> {
         append_ogg_packets(mut out, 0x00u8, final_flags, granule, 1u32, mut seq, batch)
     }
     out
-}
-
-priv fn starts_with_ascii(pkt: [u8], tag: str) -> bool {
-    let raw = std.bytes.of_str(tag)
-    if pkt.len() < raw.len() { return false }
-    std.crypto.ct_eq(pkt[0..raw.len()], raw.view_of())
 }
 
 /// Pure-Blood RFC 7845 Ogg-Opus container demuxer yielding raw 48 kHz Opus packets.
@@ -188,7 +152,7 @@ pub fn OggOpusReader.from_bytes(data: [u8]) -> OggOpusReader fails { VoiceError 
         let header_type = data[pos + 5]
         let is_cont = (header_type & 0x01u8) != 0u8
         let is_bos = (header_type & 0x02u8) != 0u8
-        let serial = read_le_u32_at(data, pos + 14)
+        let serial = std.bytes.load_u32_le(data, pos + 14)
         if page_idx == 0 {
             if !is_bos || is_cont { fail .InvalidPacket }
             expected_serial = serial
@@ -205,7 +169,7 @@ pub fn OggOpusReader.from_bytes(data: [u8]) -> OggOpusReader fails { VoiceError 
         let page_end = body_start + body_len
         if page_end > data.len() { fail .InvalidPacket }
         // Verify RFC 3533 Ogg page CRC-32 with checksum field zeroed.
-        let stored_crc = read_le_u32_at(data, pos + 22)
+        let stored_crc = std.bytes.load_u32_le(data, pos + 22)
         let crc_buf: Vec<u8> = []
         for idx in pos..page_end { crc_buf.push(data[idx]) }
         crc_buf[22] = 0u8; crc_buf[23] = 0u8; crc_buf[24] = 0u8; crc_buf[25] = 0u8
@@ -225,27 +189,27 @@ pub fn OggOpusReader.from_bytes(data: [u8]) -> OggOpusReader fails { VoiceError 
     }
     if continuing || packets.len() < 2 { fail .InvalidPacket }
     let h = packets[0]
-    if h.len() < 19 || !starts_with_ascii(h.view_of(), "OpusHead") { fail .InvalidPacket }
+    if h.len() < 19 || !std.bytes.starts_with(h.view_of(), "OpusHead") { fail .InvalidPacket }
     let version = h[8]
     if version != 1u8 { fail .UnsupportedVersion }
     let channels = h[9]
     if channels == 0u8 { fail .InvalidPacket }
-    let pre_skip = read_le_u16_at(h.view_of(), 10)
-    let input_rate = read_le_u32_at(h.view_of(), 12)
-    let gain_raw = read_le_u16_at(h.view_of(), 16).to_i64()
+    let pre_skip = std.bytes.load_u16_le(h.view_of(), 10)
+    let input_rate = std.bytes.load_u32_le(h.view_of(), 12)
+    let gain_raw = std.bytes.load_u16_le(h.view_of(), 16).to_i64()
     let output_gain: i16 = if gain_raw >= 32768 { (gain_raw - 65536).to_i16() } else { gain_raw.to_i16() }
     let mapping = h[18]
     if mapping != 0u8 && h.len() < 21 + channels.to_u64() { fail .InvalidPacket }
     let tags = packets[1]
-    if tags.len() < 16 || !starts_with_ascii(tags.view_of(), "OpusTags") { fail .InvalidPacket }
-    let vendor_len = read_le_u32_at(tags.view_of(), 8).to_u64()
+    if tags.len() < 16 || !std.bytes.starts_with(tags.view_of(), "OpusTags") { fail .InvalidPacket }
+    let vendor_len = std.bytes.load_u32_le(tags.view_of(), 8).to_u64()
     if vendor_len > tags.len() - 16 { fail .InvalidPacket }
     let comment_pos: u64 = 12 + vendor_len
-    let comment_count = read_le_u32_at(tags.view_of(), comment_pos).to_u64()
+    let comment_count = std.bytes.load_u32_le(tags.view_of(), comment_pos).to_u64()
     comment_pos += 4
     for _ in 0..comment_count {
         if comment_pos + 4 > tags.len() { fail .InvalidPacket }
-        let clen = read_le_u32_at(tags.view_of(), comment_pos).to_u64()
+        let clen = std.bytes.load_u32_le(tags.view_of(), comment_pos).to_u64()
         comment_pos += 4
         if clen > tags.len() - comment_pos { fail .InvalidPacket }
         comment_pos += clen
@@ -324,6 +288,12 @@ priv fn read_ebml_vint(data: [u8], pos: u64) -> (u64, u64, bool) fails { VoiceEr
     (val, pos + width, all_ones)
 }
 
+priv fn push_laced_frame(block: [u8], mut p: u64, sz: u64, mut out: Vec<Vec<u8>>) fails { VoiceError } {
+    if sz > block.len() - p { fail .InvalidPacket }
+    if sz > 0 { out.push(block[p..(p + sz)].to_vec()) }
+    p += sz
+}
+
 priv fn extract_block_frames(block: [u8], opus_tracks: Vec<u64>, mut out: Vec<Vec<u8>>) fails { VoiceError } {
     if block.len() < 4 || block.len() > 0x00FF_FFFF_FFFF_FFFFu64 { fail .InvalidPacket }
     let (track_num, after_track, _) = read_ebml_vint(block, 0)?
@@ -368,24 +338,13 @@ priv fn extract_block_frames(block: [u8], opus_tracks: Vec<u64>, mut out: Vec<Ve
             sizes.push(sz)
         }
         sizes.push(rem_budget)
-        for sz in sizes {
-            if sz > block.len() - p { fail .InvalidPacket }
-            let frame: Vec<u8> = []
-            for k in 0..sz { frame.push(block[p + k]) }
-            p += sz
-            if !frame.is_empty() { out.push(move frame) }
-        }
+        for sz in sizes { push_laced_frame(block, mut p, sz, mut out)? }
     } else if lacing == 2u8 {
         // Fixed-size lacing
         let rem = block.len() - p
         if rem % frame_count != 0 { fail .InvalidPacket }
         let sz = rem / frame_count
-        for _ in 0..frame_count {
-            let frame: Vec<u8> = []
-            for k in 0..sz { frame.push(block[p + k]) }
-            p += sz
-            if !frame.is_empty() { out.push(move frame) }
-        }
+        for _ in 0..frame_count { push_laced_frame(block, mut p, sz, mut out)? }
     } else {
         // EBML lacing (lacing == 3): overflow-free signed deltas and remaining-budget tracking.
         let (first_sz, next_p, _) = read_ebml_vint(block, p)?
@@ -416,13 +375,7 @@ priv fn extract_block_frames(block: [u8], opus_tracks: Vec<u64>, mut out: Vec<Ve
             p = np
         }
         sizes.push(rem_budget)
-        for sz in sizes {
-            if sz > block.len() - p { fail .InvalidPacket }
-            let frame: Vec<u8> = []
-            for k in 0..sz { frame.push(block[p + k]) }
-            p += sz
-            if !frame.is_empty() { out.push(move frame) }
-        }
+        for sz in sizes { push_laced_frame(block, mut p, sz, mut out)? }
     }
 }
 
@@ -680,14 +633,12 @@ pub fn TrackQueue.clear(mut q: TrackQueue) {
 /// Yield the next 20 ms Opus packet from the active track, advancing tracks according to `LoopMode`.
 pub fn TrackQueue.next_frame(mut q: TrackQueue) -> Option<Vec<u8>> {
     loop {
-        let front_len: u64 = if q.tracks.front() is .Some(t) { t.frames.len() } else { return .None }
+        let .Some(t) = q.tracks.front() else { return .None }
+        let front_len = t.frames.len()
         if q.frame_cursor < front_len {
-            if q.tracks.front() is .Some(t) {
-                let frame = t.frames[q.frame_cursor].clone()
-                q.frame_cursor += 1
-                return .Some(move frame)
-            }
-            return .None
+            let frame = t.frames[q.frame_cursor].clone()
+            q.frame_cursor += 1
+            return .Some(move frame)
         }
         // Finished current track
         match q.repeat {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { existsSync,copyFileSync,mkdtempSync,unlinkSync,rmdirSync } from 'node:fs'
+import { copyFileSync,mkdtempSync,unlinkSync,rmdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join,resolve,delimiter } from 'node:path'
+import { join,resolve } from 'node:path'
 import { fileURLToPath,pathToFileURL } from 'node:url'
 import { launchBrowser } from './browser.mjs'
 import { checkSamples } from './snippets.mjs'
@@ -9,11 +9,6 @@ import { read } from './catalog.mjs'
 
 const dir = fileURLToPath(new URL('.',import.meta.url))
 process.chdir(resolve(dir,'../..'))
-if (process.platform==='win32') {
-  const hints = [join(process.env.LOCALAPPDATA || '', 'Programs/Blood/bin'),
-    join(process.env.USERPROFILE || '', 'scoop/apps/llvm/current/bin')]
-  process.env.PATH = [process.env.PATH,...hints.filter(existsSync)].join(delimiter)
-}
 const hosted = process.argv.includes('--public')
 // Test a single downloaded file, away from the source checkout. A missing
 // embedded asset must never be masked by a relative path that happens to exist.

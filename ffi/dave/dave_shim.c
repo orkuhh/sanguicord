@@ -363,6 +363,14 @@ int32_t sanguicord_dave_session_remove_user(uint64_t h, const uint8_t* user_id, 
     return 0;
 }
 
+static int32_t copy_and_free_dave_buf(uint8_t* src, size_t len, uint8_t* out, size_t out_cap) {
+    if (!src || len == 0) { if (src) g_free(src); return 0; }
+    if (len > out_cap || len > 0x7FFFFFFF) { g_free(src); return -2; }
+    memcpy(out, src, len);
+    g_free(src);
+    return (int32_t)len;
+}
+
 int32_t sanguicord_dave_session_key_package(uint64_t h, uint8_t* out, size_t out_cap) {
     if (!out) return -1;
     dave_lock();
@@ -371,12 +379,9 @@ int32_t sanguicord_dave_session_key_package(uint64_t h, uint8_t* out, size_t out
     uint8_t* pkg = NULL;
     size_t len = 0;
     g_sess_key_pkg(ptr, &pkg, &len);
-    if (!pkg || len == 0) { if (pkg) g_free(pkg); dave_unlock(); return 0; }
-    if (len > out_cap || len > 0x7FFFFFFF) { g_free(pkg); dave_unlock(); return -2; }
-    memcpy(out, pkg, len);
-    g_free(pkg);
+    int32_t rc = copy_and_free_dave_buf(pkg, len, out, out_cap);
     dave_unlock();
-    return (int32_t)len;
+    return rc;
 }
 
 int32_t sanguicord_dave_session_process_proposals(uint64_t h, const uint8_t* data, size_t len,
@@ -388,12 +393,9 @@ int32_t sanguicord_dave_session_process_proposals(uint64_t h, const uint8_t* dat
     uint8_t* cw = NULL;
     size_t cw_len = 0;
     g_sess_proposals(ptr, data, len, &cw, &cw_len);
-    if (!cw || cw_len == 0) { if (cw) g_free(cw); dave_unlock(); return 0; }
-    if (cw_len > out_cap || cw_len > 0x7FFFFFFF) { g_free(cw); dave_unlock(); return -2; }
-    memcpy(out, cw, cw_len);
-    g_free(cw);
+    int32_t rc = copy_and_free_dave_buf(cw, cw_len, out, out_cap);
     dave_unlock();
-    return (int32_t)cw_len;
+    return rc;
 }
 
 int32_t sanguicord_dave_session_process_commit(uint64_t h, const uint8_t* data, size_t len) {
@@ -438,17 +440,23 @@ void sanguicord_dave_encryptor_destroy(uint64_t h) {
     dave_unlock();
 }
 
+static DAVEKeyRatchetHandle fetch_user_ratchet_locked(uint64_t sess, const uint8_t* user_id, size_t len) {
+    DAVESessionHandle sess_ptr = (DAVESessionHandle)lookup_dave_locked(sess, KIND_SESSION);
+    if (!sess_ptr || !g_sess_ratchet) return NULL;
+    char* uid = dup_cstr(user_id, len);
+    if (!uid) return NULL;
+    DAVEKeyRatchetHandle kr = g_sess_ratchet(sess_ptr, uid);
+    free(uid);
+    return kr;
+}
+
 int32_t sanguicord_dave_encryptor_bind_ratchet(uint64_t enc, uint64_t sess,
     const uint8_t* user_id, size_t len, uint32_t ssrc) {
     if (!user_id || len == 0) return -1;
     dave_lock();
     DAVEEncryptorHandle enc_ptr = (DAVEEncryptorHandle)lookup_dave_locked(enc, KIND_ENCRYPTOR);
-    DAVESessionHandle sess_ptr = (DAVESessionHandle)lookup_dave_locked(sess, KIND_SESSION);
-    if (!enc_ptr || !sess_ptr || !g_sess_ratchet || !g_enc_set_ratchet) { dave_unlock(); return -1; }
-    char* uid = dup_cstr(user_id, len);
-    if (!uid) { dave_unlock(); return -1; }
-    DAVEKeyRatchetHandle kr = g_sess_ratchet(sess_ptr, uid);
-    free(uid);
+    if (!enc_ptr || !g_enc_set_ratchet) { dave_unlock(); return -1; }
+    DAVEKeyRatchetHandle kr = fetch_user_ratchet_locked(sess, user_id, len);
     if (!kr) { dave_unlock(); return -1; }
     g_enc_assign(enc_ptr, ssrc, 0); /* 0 = DAVE_CODEC_OPUS */
     g_enc_set_pass(enc_ptr, false);
@@ -493,12 +501,8 @@ int32_t sanguicord_dave_decryptor_bind_ratchet(uint64_t dec, uint64_t sess,
     if (!user_id || len == 0) return -1;
     dave_lock();
     DAVEDecryptorHandle dec_ptr = (DAVEDecryptorHandle)lookup_dave_locked(dec, KIND_DECRYPTOR);
-    DAVESessionHandle sess_ptr = (DAVESessionHandle)lookup_dave_locked(sess, KIND_SESSION);
-    if (!dec_ptr || !sess_ptr || !g_sess_ratchet || !g_dec_set_ratchet) { dave_unlock(); return -1; }
-    char* uid = dup_cstr(user_id, len);
-    if (!uid) { dave_unlock(); return -1; }
-    DAVEKeyRatchetHandle kr = g_sess_ratchet(sess_ptr, uid);
-    free(uid);
+    if (!dec_ptr || !g_dec_set_ratchet) { dave_unlock(); return -1; }
+    DAVEKeyRatchetHandle kr = fetch_user_ratchet_locked(sess, user_id, len);
     if (!kr) { dave_unlock(); return -1; }
     g_dec_set_pass(dec_ptr, false);
     g_dec_set_ratchet(dec_ptr, kr);

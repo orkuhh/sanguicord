@@ -1,7 +1,6 @@
 namespace sanguicord
 
-/// Components V2, opt-in per message. Containers have a single level and
-/// share the 40-component budget and custom ID space with the whole message.
+/// Media item reference (external URL or `attachment://` filename) with optional alt text and spoiler flag.
 pub struct Media {
     pub url: str,
     pub description: str = "",
@@ -187,5 +186,5 @@ pub fn Layout.json(layout: Layout) -> str fails { sanguicord.rest.BuildError } {
     let budget = ComponentBudget { ids: Set.new() }
     let list: Vec<str> = []
     for block in layout.blocks { list.push(block_json(block, mut budget, 0)?) }
-    json_array(list)
+    sanguicord.internal.json_array(list)
 }

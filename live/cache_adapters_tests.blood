@@ -54,9 +54,6 @@ priv fn mock_redis_server(listener: std.os.Fd, expected_cmds: u64) -> Vec<str>
         } else if verb == "PING" {
             std.sys.Net.send(fd, std.bytes.of_str("+PONG\r\n").view_of()) ?? fail .HttpTransport
         } else if verb == "HSET" {
-            if cmd.len() == 4 { store.insert("${cmd[1]}:${cmd[2]}", cmd[3].clone()) }
-            std.sys.Net.send(fd, std.bytes.of_str(":1\r\n").view_of()) ?? fail .HttpTransport
-        } else if verb == "HDEL" || verb == "DEL" {
             std.sys.Net.send(fd, std.bytes.of_str(":1\r\n").view_of()) ?? fail .HttpTransport
         } else if verb == "SET" {
             if cmd.len() == 3 { store.insert(cmd[1].clone(), cmd[2].clone()) }
@@ -70,7 +67,7 @@ priv fn mock_redis_server(listener: std.os.Fd, expected_cmds: u64) -> Vec<str>
                 std.sys.Net.send(fd, std.bytes.of_str("$-1\r\n").view_of()) ?? fail .HttpTransport
             }
         } else {
-            std.sys.Net.send(fd, std.bytes.of_str("+OK\r\n").view_of()) ?? fail .HttpTransport
+            fail .HttpTransport
         }
     }
     seen

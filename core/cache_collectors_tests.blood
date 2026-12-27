@@ -1,15 +1,11 @@
 namespace sanguicord
 
-priv fn sample_user(id: u64, name: str, bot: bool) -> User {
-    User { id: UserId { value: id }, username: name.clone(), bot }
-}
-
 priv fn sample_message(id: u64, ch: u64, guild: u64, uid: u64, content: str, bot: bool) -> MessageCreate {
     MessageCreate {
         id: MessageId { value: id },
         channel_id: ChannelId { value: ch },
         guild_id: .Some(GuildId { value: guild }),
-        author: sample_user(uid, "Ada", bot),
+        author: User { id: UserId { value: uid }, username: "Ada", bot },
         content: content.clone(),
     }
 }
@@ -24,7 +20,7 @@ test "cache queries, stats, deltas, and JSON snapshot round-trip" {
     let c1 = ChannelId { value: 200 }
     let c2 = ChannelId { value: 201 }
     let r1 = RoleId { value: 300 }
-    let u1 = sample_user(10, "Ada", false)
+    let u1 = User { id: UserId { value: 10 }, username: "Ada", bot: false }
     let guild_ev = Event.GuildCreate(Guild {
         id: g1, name: "Blood Guild", member_count: .Some(1),
         channels: [
@@ -55,7 +51,6 @@ test "cache queries, stats, deltas, and JSON snapshot round-trip" {
     assert cache.guild_voice_states(g1).len() == 1
     assert cache.voice_channel_members(c2).len() == 1
     assert cache.voice_channel_members(c2)[0] == u1.id
-    // Export and import into a fresh cache
     let snap = cache.export_snapshot()
     let restored = Cache.new(full)
     restored.import_snapshot(snap)?
@@ -67,12 +62,10 @@ test "cache queries, stats, deltas, and JSON snapshot round-trip" {
     let .Some(rmem) = restored.member(g1, u1.id) else { fail sanguicord.rest.DecodeError.Empty }
     assert rmem.nick == .Some("Lady Ada")
     assert restored.voice_channel_members(c2)[0] == u1.id
-    // Replicate via apply_delta into a second cache
     let replica = Cache.new(full)
     for d in deltas { replica.apply_delta(d) }
     for d in cache_deltas(msg_ev) { replica.apply_delta(d) }
     assert replica.stats() == stats
-    // Synced dispatch works under NoopCacheSync default layer
     let client = Client.new(Intents {})
     let ctx = client.context()
     provide { NoopCacheSync } {
@@ -115,24 +108,19 @@ test "message collectors filter, consume, self-cancel, and expire deterministica
         on_wizard_end,
     )
     assert ctx.collector_count() == 1
-    // Bot message ignored by collector, falls through to primary
     let bot_act = client.dispatch_in(mut ctx, .MessageCreate(sample_message(1, 7, 1, 42, "hi", true)))
     assert bot_act is .Log("primary")
-    // Wrong channel falls through
     let other_act = client.dispatch_in(mut ctx, .MessageCreate(sample_message(2, 8, 1, 42, "hi", false)))
     assert other_act is .Log("primary")
-    // First matching message consumed by collector (suppresses primary)
     let m1 = client.dispatch_in(mut ctx, .MessageCreate(sample_message(3, 7, 1, 42, "one", false)))
     assert m1 is .Log("step:1:one")
     assert ctx.collector_count() == 1
-    // Second matching message hits max_matches=2 and fires on_end(.LimitReached)
     let m2 = client.dispatch_in(mut ctx, .MessageCreate(sample_message(4, 7, 1, 42, "two", false)))
     let .Batch(batch) = move m2 else { fail sanguicord.rest.DecodeError.InvalidResponse }
     assert batch.len() == 2
     assert batch[0] is .Log("step:2:two")
     assert batch[1] is .Log("end:limit")
     assert ctx.collector_count() == 0
-    // Verify timeout sweep
     let _ = ctx.collect_message_until(
         MessageFilter { channel_id: .Some(ChannelId { value: 7 }) },
         CollectorConfig { max_matches: 0, expires_at_ms: .Some(500), consume_event: false },
@@ -164,11 +152,8 @@ test "interaction collectors filter by message, user, kind, and prefix" {
         CollectorConfig { max_matches: 1, consume_event: true },
         on_page_btn,
     )
-    let payload = r#"{"op":0,"s":2,"t":"INTERACTION_CREATE","d":{"id":"1","application_id":"2","type":3,"channel_id":"7","token":"tok","user":{"id":"99","username":"Ada"},"message":{"id":"555","channel_id":"7","author":{"id":"2","username":"Bot","bot":true},"content":"pg"},"data":{"component_type":2,"custom_id":"page:next"}}}"#
-    let session = sanguicord.gateway.Session.new(0, 0)
-    let _ = session.receive(r#"{"op":10,"d":{"heartbeat_interval":45000}}"#, 1)?
-    let _ = session.receive(r#"{"op":0,"s":1,"t":"READY","d":{"user":{"id":"2","username":"Bot","bot":true},"session_id":"s1","resume_gateway_url":"wss://gateway.discord.gg"}}"#, 2)?
-    let .Dispatch(ev) = session.receive(payload, 3)? else { fail sanguicord.rest.DecodeError.InvalidResponse }
+    let session = fixture_session()?
+    let ev = fixture(mut session, "INTERACTION_CREATE", r#"{"id":"1","application_id":"2","type":3,"channel_id":"7","token":"tok","user":{"id":"99","username":"Ada"},"message":{"id":"555","channel_id":"7","author":{"id":"2","username":"Bot","bot":true},"content":"pg"},"data":{"component_type":2,"custom_id":"page:next"}}"#)?
     let act = client.dispatch_in(mut ctx, move ev)
     assert act is .Log("btn:page:next")
     assert ctx.collector_count() == 0
@@ -186,8 +171,8 @@ test "snapshot validation, ThreadListSync deltas, self-cancel final match, and c
     let parent = ChannelId { value: 200 }
     let old_thread = ChannelId { value: 201 }
     let new_thread = ChannelId { value: 202 }
-    let u1 = sample_user(10, "AdaNew", false)
-    let u1_stale = sample_user(10, "AdaOld", false)
+    let u1 = User { id: UserId { value: 10 }, username: "AdaNew", bot: false }
+    let u1_stale = User { id: UserId { value: 10 }, username: "AdaOld", bot: false }
     cache.update(.GuildCreate(Guild { id: g1, name: "G" }))
     cache.update(.UserUpdate(u1.clone()))
     cache.update(.ThreadCreate(Channel { id: old_thread, guild_id: .Some(g1), parent_id: .Some(parent), kind: 11 }))

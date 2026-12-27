@@ -82,11 +82,15 @@ pub fn VoiceManager.join(mut m: VoiceManager, guild_id: sanguicord.GuildId,
     }
 }
 
+priv fn remove_slot(mut m: VoiceManager, guild_id: sanguicord.GuildId) {
+    if find_slot(m, guild_id) is .Some(idx) {
+        let _ = m.slots.try_remove(idx)
+    }
+}
+
 /// Prepare a Gateway Opcode 4 command to disconnect from voice in `guild_id` and clear local handshake state.
 pub fn VoiceManager.leave(mut m: VoiceManager, guild_id: sanguicord.GuildId) -> sanguicord.GatewayCommand {
-    if find_slot(m, guild_id) is .Some(idx) {
-        if (try m.slots.remove(idx)) is .Ok(_) {}
-    }
+    remove_slot(mut m, guild_id)
     sanguicord.GatewayCommand.Voice {
         guild: guild_id,
         channel: .None,
@@ -133,9 +137,7 @@ pub fn VoiceManager.on_voice_state(mut m: VoiceManager, state: sanguicord.VoiceS
     if state.user_id != self_id { return .None }
     let .Some(guild_id) = state.guild_id else { return .None }
     if state.channel_id is .None {
-        if find_slot(m, guild_id) is .Some(idx) {
-            if (try m.slots.remove(idx)) is .Ok(_) {}
-        }
+        remove_slot(mut m, guild_id)
         return .Disconnect(guild_id)
     }
     let idx = ensure_slot(mut m, guild_id)

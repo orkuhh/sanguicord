@@ -45,8 +45,7 @@ pub struct Context {
     priv callbacks: Map<u64, sanguicord.rest.Callback>,
     priv next_id: u64 = 0,
     priv cooldowns: std.OrderedMap<str, u64>,
-    priv msg_collectors: Vec<MessageCollector> = [],
-    priv int_collectors: Vec<InteractionCollector> = [],
+    priv collectors: Vec<Collector> = [],
     priv next_collector: u64 = 0,
 }
 
@@ -66,9 +65,9 @@ pub fn Context.sync_session(mut ctx: Context, session: sanguicord.gateway.Sessio
     ctx.latency_ms = session.latency_ms()
 }
 
-/// Custom transports can discard missing results on shutdown.
 pub fn Context.pending(ctx: Context) -> u64 { ctx.callbacks.len() }
 
+/// Custom transports can discard missing results on shutdown.
 pub fn Context.cancel_pending(mut ctx: Context) { ctx.callbacks.clear() }
 
 priv fn drop_callback(mut ctx: Context, id: u64) { let _ = ctx.callbacks.remove(id) }
