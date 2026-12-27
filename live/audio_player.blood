@@ -1,0 +1,111 @@
+namespace sanguicord.live
+
+/// Timing and silence-burst configuration for a paced Discord Opus `AudioPlayer`.
+@derive(Copy, Eq)
+pub struct AudioPlayerConfig {
+    pub frame_interval_ms: u64 = 20,
+    pub poll_interval_frames: u64 = 50,
+    pub send_silence_on_end: bool = true,
+}
+
+/// Return standard 20 ms Opus playback pacing with periodic Gateway heartbeat polling and silence bursts.
+pub fn AudioPlayerConfig.default() -> AudioPlayerConfig { AudioPlayerConfig {} }
+
+/// High-level 20 ms paced Opus audio player driving a `TrackQueue` over a live `VoiceConnection`.
+pub struct AudioPlayer {
+    pub queue: sanguicord.voice.TrackQueue,
+    priv state_val: sanguicord.voice.PlayerState = .Idle,
+    priv config: AudioPlayerConfig,
+    priv frames_sent_val: u64 = 0,
+    priv speaking: bool = false,
+}
+
+/// Create a new `AudioPlayer` with an empty `TrackQueue`.
+pub fn AudioPlayer.new(config: AudioPlayerConfig) -> AudioPlayer {
+    AudioPlayer { queue: sanguicord.voice.TrackQueue.new(), config }
+}
+
+/// Append a playable `AudioTrack` to the player's queue.
+pub fn AudioPlayer.enqueue(mut p: AudioPlayer, move track: sanguicord.voice.AudioTrack) {
+    p.queue.push(move track)
+}
+
+/// Pause playback without clearing queued tracks.
+pub fn AudioPlayer.pause(mut p: AudioPlayer) {
+    if p.state_val == .Playing { p.state_val = .Paused }
+}
+
+/// Resume a paused player back to playing state.
+pub fn AudioPlayer.resume(mut p: AudioPlayer) {
+    if p.state_val == .Paused { p.state_val = .Playing }
+}
+
+/// Stop playback and clear the queue.
+pub fn AudioPlayer.stop(mut p: AudioPlayer) {
+    p.queue.clear()
+    p.state_val = .Stopped
+}
+
+/// Skip the active track, returning true if a track was removed.
+pub fn AudioPlayer.skip(mut p: AudioPlayer) -> bool { p.queue.skip() }
+
+/// Return the player's current playback state (`Idle`, `Playing`, `Paused`, or `Stopped`).
+pub fn AudioPlayer.state(p: AudioPlayer) -> sanguicord.voice.PlayerState { p.state_val }
+
+/// Return total Opus audio frames transmitted by this player.
+pub fn AudioPlayer.frames_sent(p: AudioPlayer) -> u64 { p.frames_sent_val }
+
+priv fn finish_speaking(mut p: AudioPlayer, mut conn: VoiceConnection)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    if p.speaking {
+        if p.config.send_silence_on_end { conn.send_silence_burst()? }
+        conn.set_speaking(sanguicord.voice.VoiceSpeakingFlags {}, 0)?
+        p.speaking = false
+    }
+}
+
+/// Transmit one Opus frame from the queue over `conn`, returning false when paused, stopped, or empty.
+pub fn AudioPlayer.play_step(mut p: AudioPlayer, mut conn: VoiceConnection) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    if p.state_val == .Paused || p.state_val == .Stopped {
+        finish_speaking(mut p, mut conn)?
+        return false
+    }
+    let .Some(frame) = p.queue.next_frame() else {
+        finish_speaking(mut p, mut conn)?
+        p.state_val = .Idle
+        return false
+    }
+    if !p.speaking {
+        conn.set_speaking(sanguicord.voice.VoiceSpeakingFlags { microphone: true }, 0)?
+        p.speaking = true
+    }
+    p.state_val = .Playing
+    conn.send_opus(frame.view_of())?
+    p.frames_sent_val += 1
+    if p.config.poll_interval_frames > 0 && p.frames_sent_val % p.config.poll_interval_frames == 0 {
+        let _ = conn.poll_gateway(0)?
+    }
+    true
+}
+
+/// Play all queued tracks over `conn` with drift-compensated monotonic pacing, silence burst, and speaking toggles.
+pub fn AudioPlayer.play_all(mut p: AudioPlayer, mut conn: VoiceConnection)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    if p.state_val == .Stopped { p.state_val = .Idle }
+    let interval_ns = p.config.frame_interval_ms * 1_000_000
+    let next_ns = std.sys.Clock.now()
+    while p.play_step(mut conn)? {
+        if interval_ns > 0 {
+            next_ns += interval_ns
+            let now = std.sys.Clock.now()
+            if next_ns > now {
+                let wait_ns = next_ns - now
+                std.sys.Clock.sleep(std.time.Duration { ns: wait_ns.to_i64() })
+            } else {
+                // Re-anchor after long pauses rather than bursting frames
+                next_ns = now
+            }
+        }
+    }
+}

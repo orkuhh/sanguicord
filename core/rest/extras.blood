@@ -1,0 +1,200 @@
+namespace sanguicord
+
+/// Update the authenticated bot user's username, avatar, or banner via `PATCH /users/@me`.
+pub fn User.edit_me(patch: UserProfileEdit) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if patch.username is .None && patch.avatar is .None && patch.banner is .None { fail .Empty }
+    let obj = sanguicord.internal.Object.new()
+    if patch.username is .Some(name) {
+        if name.len() < 2 || name.len() > 32 { fail .InvalidPayload }
+        obj.put("username", name)
+    }
+    if patch.avatar is .Some(av) {
+        if !av.starts_with("data:image/") { fail .InvalidPayload }
+        obj.put("avatar", av)
+    }
+    if patch.banner is .Some(bn) {
+        if !bn.starts_with("data:image/") { fail .InvalidPayload }
+        obj.put("banner", bn)
+    }
+    sanguicord.rest.routes.update_my_user()?.with_body(obj.finish())?
+}
+
+/// Add a user with a `gdm.join` OAuth2 access token to a group DM channel.
+pub fn ChannelId.add_group_dm_recipient(channel: ChannelId, user: UserId, access_token: str,
+    nick: Option<str>) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if access_token.is_empty() { fail .InvalidToken }
+    let obj = sanguicord.internal.Object.new()
+    obj.put("access_token", access_token)
+    if nick is .Some(n) {
+        if n.trim().is_empty() || n.len() > 32 { fail .InvalidPayload }
+        obj.put("nick", n)
+    }
+    sanguicord.rest.routes.add_group_dm_user(channel, user)?.with_body(obj.finish())?
+}
+
+/// Remove a recipient from a group DM channel via `DELETE /channels/{channel}/recipients/{user}`.
+pub fn ChannelId.remove_group_dm_recipient(channel: ChannelId, user: UserId)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.delete_group_dm_user(channel, user)?
+}
+
+/// List all built-in Nitro sticker packs via `GET /sticker-packs`.
+pub fn StickerPack.list() -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.list_sticker_packs()?
+}
+
+/// Fetch a single built-in Nitro sticker pack via `GET /sticker-packs/{pack}`.
+pub fn StickerPack.get(id: StickerPackId) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.get_sticker_pack(id)?
+}
+
+/// List guild membership join requests with optional status filter (`SUBMITTED`, `APPROVED`, `REJECTED`) and limit.
+pub fn GuildId.join_requests(guild: GuildId, status: Option<str>, limit: Option<u64>)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    let req = sanguicord.rest.routes.get_guild_join_requests(guild)?
+    if status is .Some(st) {
+        if st.is_empty() { fail .InvalidPayload }
+        req = req.query("status", st)?
+    }
+    if limit is .Some(lim) {
+        if lim == 0 || lim > 100 { fail .InvalidLimit }
+        req = req.query("limit", "$lim")?
+    }
+    req
+}
+
+/// Approve or reject a guild membership join request via `PATCH /guilds/{guild}/requests/{request}`.
+pub fn GuildId.action_join_request(guild: GuildId, request_id: JoinRequestId,
+    decision: JoinRequestAction, rejection_reason: Option<str>)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    let obj = sanguicord.internal.Object.new()
+    let action_str = match decision { .Approved => "APPROVED", .Rejected => "REJECTED" }
+    obj.put("action", action_str)
+    if rejection_reason is .Some(reason) {
+        if reason.len() > 160 { fail .TooLong }
+        obj.put("rejection_reason", reason)
+    }
+    sanguicord.rest.routes.action_guild_join_request(guild, request_id)?.with_body(obj.finish())?
+}
+
+/// Create an occurrence override for a recurring guild scheduled event.
+pub fn GuildId.create_event_exception(guild: GuildId, event_id: ScheduledEventId,
+    original_scheduled_start_time: str, patch: EventExceptionPatch)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if original_scheduled_start_time.trim().is_empty() { fail .InvalidPayload }
+    let obj = sanguicord.internal.Object.new()
+    obj.put("original_scheduled_start_time", original_scheduled_start_time)
+    if patch.scheduled_start_time is .Some(s) { obj.put("scheduled_start_time", s) }
+    if patch.scheduled_end_time is .Some(e) { obj.put("scheduled_end_time", e) }
+    if patch.is_canceled is .Some(c) { obj.put("is_canceled", c) }
+    sanguicord.rest.routes.create_guild_scheduled_event_exception(guild, event_id)?.with_body(obj.finish())?
+}
+
+/// Edit an existing recurring guild scheduled event exception.
+pub fn GuildId.edit_event_exception(guild: GuildId, event_id: ScheduledEventId,
+    exception_id: EventExceptionId, patch: EventExceptionPatch)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if patch.scheduled_start_time is .None && patch.scheduled_end_time is .None &&
+        patch.is_canceled is .None { fail .Empty }
+    let obj = sanguicord.internal.Object.new()
+    if patch.scheduled_start_time is .Some(s) { obj.put("scheduled_start_time", s) }
+    if patch.scheduled_end_time is .Some(e) { obj.put("scheduled_end_time", e) }
+    if patch.is_canceled is .Some(c) { obj.put("is_canceled", c) }
+    sanguicord.rest.routes.update_guild_scheduled_event_exception(guild, event_id, exception_id)?
+        .with_body(obj.finish())?
+}
+
+/// Delete an existing recurring guild scheduled event exception.
+pub fn GuildId.delete_event_exception(guild: GuildId, event_id: ScheduledEventId,
+    exception_id: EventExceptionId) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.delete_guild_scheduled_event_exception(guild, event_id, exception_id)?
+}
+
+/// Fetch target user allowlist CSV for an invite via `GET /invites/{code}/target-users`.
+pub fn Invite.get_target_users(code: str) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.get_invite_target_users(code)?
+}
+
+/// Add a single allowed target user to an invite via `PUT /invites/{code}/target-users/{user}`.
+pub fn Invite.add_target_user(code: str, user: UserId)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.add_invite_target_user(code, user)?
+}
+
+/// Remove a target user from an invite via `DELETE /invites/{code}/target-users/{user}`.
+pub fn Invite.remove_target_user(code: str, user: UserId)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.remove_invite_target_user(code, user)?
+}
+
+/// Check background job status for bulk invite target user updates.
+pub fn Invite.target_users_job_status(code: str)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.get_invite_target_users_job_status(code)?
+}
+
+/// Create a Discord Social SDK lobby with an optional secret and initial member list.
+pub fn Lobby.create(secret: Option<str>, members: Vec<LobbyMember>)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    let obj = sanguicord.internal.Object.new()
+    if secret is .Some(sec) {
+        if sec.is_empty() || sec.len() > 250 { fail .InvalidPayload }
+        obj.put("secret", sec)
+    }
+    if !members.is_empty() {
+        let arr: Vec<str> = []
+        for m in members {
+            let item = sanguicord.internal.Object.new()
+            item.put("id", sanguicord.rest.path_id(m.id.value)?)
+            if m.flags != 0 { item.put("flags", m.flags) }
+            arr.push(item.finish())
+        }
+        obj.array("members", arr)
+    }
+    sanguicord.rest.routes.create_lobby()?.with_body(obj.finish())?
+}
+
+/// Fetch a Discord Social SDK lobby by ID via `GET /lobbies/{lobby}`.
+pub fn Lobby.get(id: LobbyId) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.get_lobby(id)?
+}
+
+/// Delete a Discord Social SDK lobby via `DELETE /lobbies/{lobby}`.
+pub fn Lobby.delete(id: LobbyId) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.delete_lobby(id)?
+}
+
+/// Add a user to a Discord Social SDK lobby via `PUT /lobbies/{lobby}/members/{user}`.
+pub fn Lobby.add_member(id: LobbyId, user: UserId, flags: u64)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    let obj = sanguicord.internal.Object.new()
+    obj.put("flags", flags)
+    sanguicord.rest.routes.add_lobby_member(id, user)?.with_body(obj.finish())?
+}
+
+/// Remove a user from a Discord Social SDK lobby via `DELETE /lobbies/{lobby}/members/{user}`.
+pub fn Lobby.remove_member(id: LobbyId, user: UserId)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.delete_lobby_member(id, user)?
+}
+
+/// Link or unlink a Discord channel on a Social SDK lobby via `PATCH /lobbies/{lobby}/channel-linking`.
+pub fn Lobby.link_channel(id: LobbyId, channel_id: Option<ChannelId>)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    let obj = sanguicord.internal.Object.new()
+    if channel_id is .Some(cid) {
+        obj.put("channel_id", sanguicord.rest.path_id(cid.value)?)
+    } else {
+        obj.node("channel_id", "null")
+    }
+    sanguicord.rest.routes.edit_lobby_channel_link(id)?.with_body(obj.finish())?
+}
+
+/// Send a message inside a Discord Social SDK lobby via `POST /lobbies/{lobby}/messages`.
+pub fn Lobby.send_message(id: LobbyId, content: str)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if content.trim().is_empty() || content.len() > 2000 { fail .InvalidPayload }
+    let obj = sanguicord.internal.Object.new()
+    obj.put("content", content)
+    sanguicord.rest.routes.create_lobby_message(id)?.with_body(obj.finish())?
+}

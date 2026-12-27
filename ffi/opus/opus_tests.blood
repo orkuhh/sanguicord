@@ -1,0 +1,19 @@
+namespace sanguicord.opus
+
+test "OpusApplication constants match libopus header and invalid configs fail cleanly" {
+    assert OpusApplication.Voip.code() == 2048
+    assert OpusApplication.Audio.code() == 2049
+    assert OpusApplication.RestrictedLowDelay.code() == 2051
+    provide { OpusFfi } {
+        let .Err(e1) = try load_opus(.Some("no_such_libopus_binary_12345.dll")) else { fail OpusError.InvalidConfig }
+        assert e1 == .LibraryNotFound
+        match try OpusEncoder.new(44_100, 2, .Audio) {
+            .Ok(enc) => { enc.destroy(); fail OpusError.InvalidConfig },
+            .Err(e2) => assert e2 == .InvalidConfig,
+        }
+        match try OpusDecoder.new(48_000, 3) {
+            .Ok(dec) => { dec.destroy(); fail OpusError.InvalidConfig },
+            .Err(e3) => assert e3 == .InvalidConfig,
+        }
+    }
+}

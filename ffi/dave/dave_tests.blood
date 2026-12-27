@@ -1,0 +1,18 @@
+namespace sanguicord.dave
+
+test "LibDave FFI shim loads cleanly and reports missing shared library without crashing" {
+    provide { LibDaveFfi } {
+        let .Err(err) = try load_libdave(.Some("no_such_libdave_binary_12345.dll")) else {
+            fail LibDaveError.MlsFailed
+        }
+        assert err == .LibraryNotFound
+        assert !is_libdave_loaded()
+        assert max_supported_version() == 0
+        // Verify LibDaveMlsLayer satisfies sanguicord.voice.DaveMlsProvider
+        let dummy = LibDaveRef { handle: 0, group_id: 1, self_user_id: sanguicord.UserId { value: 2 } }
+        provide { LibDaveMlsLayer(dummy) } {
+            let act = sanguicord.voice.DaveMlsProvider.on_prepare_epoch(0, 0)
+            assert act is .None
+        }
+    }
+}

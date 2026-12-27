@@ -1,0 +1,43 @@
+namespace sanguicord.examples.webhook_server
+
+/// Opt-in HTTP Interactions server (`DISCORD_PUBLIC_KEY` hex required; optional `PORT`, defaults to 8080).
+pub fn webhook_client() -> sanguicord.Client {
+    let client = sanguicord.Client.new(guilds: true)
+    client.command(sanguicord.Command.slash("ping", "Reply over HTTP webhook")) { move i =>
+        i.ephemeral("Pong from Sanguicord HTTP Interactions!")
+    }
+    client.on_button_prefix("vote:") { move i =>
+        let choice = i.strip_prefix("vote:") ?? "unknown"
+        i.ephemeral("Recorded vote for $choice.")
+    }
+    client
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let key_hex = std.sys.Env.var("DISCORD_PUBLIC_KEY") ?? ""
+        if key_hex.len() != 64 {
+            std.sys.Stdio.eprintln("Set DISCORD_PUBLIC_KEY to your 64-char hex Ed25519 public key.")
+            return 2
+        }
+        let port: u16 = 8080
+        if std.sys.Env.var("PORT") is .Some(raw) {
+            let parsed: Option<u64> = try std.num.parse_u64(raw)
+            if parsed is .Some(p) && p > 0 && p <= 65535 { port = p.to_u16() }
+        }
+        let cfg = sanguicord.live.InteractionsServerConfig {
+            public_key_hex: key_hex,
+            path: "/interactions",
+        }
+        std.sys.Stdio.eprintln("Listening for Discord HTTP interactions on port $port (/interactions)")
+        try {
+            sanguicord.live.serve_interactions(port, webhook_client(), cfg)?
+            0u8
+        } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("HTTP interactions server I/O error on port $port")
+                1u8
+            },
+        }
+    }
+}

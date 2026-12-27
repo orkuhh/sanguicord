@@ -1,0 +1,259 @@
+namespace sanguicord
+
+/// Granularity at which command cooldowns are tracked inside `Context.state`.
+@derive(Copy, Eq, Show)
+pub enum CooldownScope { Global, Guild, Channel, User, Member }
+
+/// Identifiers used to compute a deterministic scoped cooldown key.
+@derive(Copy, Eq)
+pub struct CooldownTarget {
+    pub scope: CooldownScope,
+    pub guild_id: Option<GuildId> = .None,
+    pub channel_id: Option<ChannelId> = .None,
+    pub user_id: UserId,
+}
+
+/// Outcome returned when checking and recording a command cooldown.
+@derive(Copy, Eq, Show)
+pub enum CooldownStatus {
+    Ready,
+    Limited { retry_after_ms: u64 },
+}
+
+priv fn cooldown_key(command: str, target: CooldownTarget) -> str {
+    match target.scope {
+        .Global => "cd:global:$command",
+        .Guild => {
+            let g = if target.guild_id is .Some(id) { id.value } else { 0u64 }
+            "cd:guild:$command:$g"
+        },
+        .Channel => {
+            let c = if target.channel_id is .Some(id) { id.value } else { 0u64 }
+            "cd:chan:$command:$c"
+        },
+        .User => "cd:user:$command:${target.user_id.value}",
+        .Member => {
+            let g = if target.guild_id is .Some(id) { id.value } else { 0u64 }
+            "cd:member:$command:$g:${target.user_id.value}"
+        },
+    }
+}
+
+/// Check whether `command` is off cooldown for `target` at `now_ms`, recording the new window when ready.
+pub fn Context.check_cooldown(mut ctx: Context, command: str, target: CooldownTarget,
+    duration_ms: u64, now_ms: u64) -> CooldownStatus {
+    if duration_ms == 0 { return .Ready }
+    let key = cooldown_key(command, target)
+    let stored: Option<u64> = ctx.state.get<u64>(key) ?? .None
+    if stored is .Some(expires_at) && now_ms < expires_at {
+        return .Limited { retry_after_ms: expires_at - now_ms }
+    }
+    ctx.state.set(key, std.u64.saturating_add(now_ms, duration_ms))
+    .Ready
+}
+
+/// Clear a previously recorded cooldown window for `command` and `target`.
+pub fn Context.reset_cooldown(mut ctx: Context, command: str, target: CooldownTarget) {
+    ctx.state.remove(cooldown_key(command, target))
+}
+
+/// Check and record a cooldown for an incoming interaction using its command name and context IDs.
+pub fn Interaction.check_cooldown(interaction: Interaction, mut ctx: Context,
+    scope: CooldownScope, duration_ms: u64, now_ms: u64) -> CooldownStatus {
+    let target = CooldownTarget {
+        scope,
+        guild_id: interaction.guild_id,
+        channel_id: interaction.channel_id,
+        user_id: interaction.user.id,
+    }
+    ctx.check_cooldown(interaction.name, target, duration_ms, now_ms)
+}
+
+/// Declarative access-control and rate-limit middleware evaluated before running a command handler.
+pub struct CommandGuard {
+    pub guild_only: bool = false,
+    pub required_permissions: u64 = 0,
+    pub required_bot_permissions: u64 = 0,
+    pub allowed_users: Vec<UserId> = [],
+    pub allowed_roles: Vec<RoleId> = [],
+    pub cooldown_ms: u64 = 0,
+    pub cooldown_scope: CooldownScope = .User,
+}
+
+/// Specific reason why a `CommandGuard` rejected an incoming interaction.
+@derive(Copy, Eq, Show)
+pub enum GuardRejection {
+    GuildOnly,
+    MissingUserPermissions { required: u64 },
+    MissingBotPermissions { required: u64 },
+    NotAllowedUser,
+    MissingRequiredRole,
+    OnCooldown { retry_after_ms: u64 },
+}
+
+/// Result of evaluating a `CommandGuard` against an interaction and `Context`.
+@derive(Copy, Eq, Show)
+pub enum GuardResult {
+    Allowed,
+    Denied(GuardRejection),
+}
+
+/// Format a concise user-facing explanation for a `GuardRejection` (suitable for an ephemeral reply).
+pub fn GuardRejection.message(reason: GuardRejection) -> str {
+    match reason {
+        .GuildOnly => "This command can only be used inside a server.",
+        .MissingUserPermissions { .. } => "You do not have permission to use this command.",
+        .MissingBotPermissions { .. } => "I am missing required permissions in this channel.",
+        .NotAllowedUser => "You are not authorized to run this command.",
+        .MissingRequiredRole => "You need a required role to use this command.",
+        .OnCooldown { retry_after_ms } => {
+            let secs = (retry_after_ms + 999) / 1000
+            "Please wait ${secs}s before using this command again."
+        },
+    }
+}
+
+/// Evaluate guild, user/bot permission, user/role allowlist, and cooldown rules against an interaction.
+pub fn Interaction.check_guard(interaction: Interaction, guard: CommandGuard,
+    mut ctx: Context, now_ms: u64) -> GuardResult {
+    if guard.guild_only && interaction.guild_id is .None {
+        return .Denied(.GuildOnly)
+    }
+    if !guard.allowed_users.is_empty() && !guard.allowed_users.contains(interaction.user.id) {
+        return .Denied(.NotAllowedUser)
+    }
+    if guard.required_permissions != 0 &&
+        !sanguicord.permissions.has(interaction.permissions, guard.required_permissions) {
+        return .Denied(.MissingUserPermissions { required: guard.required_permissions })
+    }
+    if guard.required_bot_permissions != 0 &&
+        !sanguicord.permissions.has(interaction.app_permissions, guard.required_bot_permissions) {
+        return .Denied(.MissingBotPermissions { required: guard.required_bot_permissions })
+    }
+    if !guard.allowed_roles.is_empty() {
+        let has_role = false
+        if interaction.member is .Some(mem) {
+            for r in guard.allowed_roles {
+                if mem.roles.contains(r) { has_role = true; break }
+            }
+        }
+        if !has_role { return .Denied(.MissingRequiredRole) }
+    }
+    if guard.cooldown_ms > 0 {
+        if interaction.check_cooldown(mut ctx, guard.cooldown_scope, guard.cooldown_ms, now_ms)
+            is .Limited { retry_after_ms } {
+            return .Denied(.OnCooldown { retry_after_ms })
+        }
+    }
+    .Allowed
+}
+
+/// Specification for a single leaf subcommand registered inside a `CommandGroup`.
+pub struct SubcommandSpec {
+    pub name: str,
+    pub description: str,
+    pub options: Vec<CommandOption> = [],
+}
+
+priv struct SubcommandBinding {
+    group: Option<str>,
+    group_description: str,
+    spec: SubcommandSpec,
+    handler: fn(move Interaction) -> Action,
+}
+
+/// Declarative builder pairing a slash command's subcommand hierarchy with typed handlers.
+pub struct CommandGroup {
+    pub name: str,
+    pub description: str,
+    priv permissions_val: Option<u64> = .None,
+    priv bindings: Vec<SubcommandBinding> = [],
+}
+
+/// Start a new slash `CommandGroup` with a top-level command name and description.
+pub fn CommandGroup.new(name: str, description: str) -> CommandGroup {
+    CommandGroup { name: name.clone(), description: description.clone() }
+}
+
+/// Restrict default member permissions on the generated top-level slash command.
+pub fn CommandGroup.permissions(move g: CommandGroup, required: u64) -> CommandGroup {
+    g.permissions_val = .Some(required)
+    g
+}
+
+/// Register a direct subcommand (`/parent <subcommand>`) and its handler.
+pub fn CommandGroup.subcommand(move g: CommandGroup, move spec: SubcommandSpec,
+    handler: fn(move Interaction) -> Action) -> CommandGroup {
+    g.bindings.push(SubcommandBinding {
+        group: .None, group_description: "", spec, handler,
+    })
+    g
+}
+
+/// Register a nested subcommand inside a group (`/parent <group> <subcommand>`) and its handler.
+pub fn CommandGroup.grouped(move g: CommandGroup, group_name: str, group_description: str,
+    move spec: SubcommandSpec, handler: fn(move Interaction) -> Action) -> CommandGroup {
+    g.bindings.push(SubcommandBinding {
+        group: .Some(group_name.clone()),
+        group_description: group_description.clone(),
+        spec,
+        handler,
+    })
+    g
+}
+
+/// Compile this `CommandGroup` into a Discord `Command` ready for registration.
+pub fn CommandGroup.command(g: CommandGroup) -> Command {
+    let cmd = Command.slash(g.name, g.description)
+    if g.permissions_val is .Some(bits) { cmd = cmd.permissions(bits) }
+    let group_names: Vec<str> = []
+    let group_descs: Vec<str> = []
+    for b in g.bindings {
+        if b.group is .Some(gn) {
+            if !group_names.contains(gn) {
+                group_names.push(gn.clone())
+                group_descs.push(b.group_description.clone())
+            }
+        } else {
+            let sub = CommandOption.subcommand(b.spec.name, b.spec.description)
+            for opt in b.spec.options { sub = sub.option(opt.clone()) }
+            cmd = cmd.option(move sub)
+        }
+    }
+    for i in 0..group_names.len() {
+        let gname = group_names[i]
+        let grp = CommandOption.group(gname, group_descs[i])
+        for b in g.bindings {
+            if b.group is .Some(bg) && bg == gname {
+                let sub = CommandOption.subcommand(b.spec.name, b.spec.description)
+                for opt in b.spec.options { sub = sub.option(opt.clone()) }
+                grp = grp.option(move sub)
+            }
+        }
+        cmd = cmd.option(move grp)
+    }
+    cmd
+}
+
+/// Route an incoming slash command interaction to the matching subcommand or grouped subcommand handler.
+pub fn CommandGroup.dispatch(g: CommandGroup, move interaction: Interaction) -> Action {
+    if interaction.kind != .Command || interaction.name != g.name { return .Ignore }
+    for b in g.bindings {
+        match b.group {
+            .None => {
+                if interaction.subcommands.len() == 1 && interaction.subcommands[0] == b.spec.name {
+                    let call = b.handler
+                    return call(move interaction)
+                }
+            },
+            .Some(gn) => {
+                if interaction.subcommands.len() == 2 &&
+                    interaction.subcommands[0] == gn && interaction.subcommands[1] == b.spec.name {
+                    let call = b.handler
+                    return call(move interaction)
+                }
+            },
+        }
+    }
+    .Ignore
+}

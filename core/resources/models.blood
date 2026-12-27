@@ -255,3 +255,57 @@ pub struct VanityUrl {
     pub code: Option<str> = .None,
     pub uses: u64 = 0,
 }
+
+/// Editable fields for updating the current bot user profile via `PATCH /users/@me`.
+pub struct UserProfileEdit {
+    pub username: Option<str> = .None,
+    pub avatar: Option<str> = .None,
+    pub banner: Option<str> = .None,
+}
+
+/// A Discord Nitro sticker pack containing built-in standard stickers.
+pub struct StickerPack {
+    pub id: StickerPackId,
+    pub name: str,
+    pub sku_id: SkuId,
+    pub cover_sticker_id: Option<StickerId> = .None,
+    pub description: str = "",
+    pub banner_asset_id: Option<u64> = .None,
+    pub stickers: Vec<Sticker> = [],
+}
+
+/// Moderation decision when reviewing a guild membership join request.
+@derive(Copy, Eq, Show)
+pub enum JoinRequestAction { Approved, Rejected }
+
+/// A guild membership screening join request returned by `/guilds/{guild}/requests`.
+pub struct GuildJoinRequest {
+    pub id: JoinRequestId,
+    pub guild_id: GuildId,
+    pub user_id: UserId,
+    pub application_status: str,
+    pub rejection_reason: Option<str> = .None,
+    pub last_seen: Option<str> = .None,
+}
+
+/// Override fields for creating or editing a recurring guild scheduled event exception.
+pub struct EventExceptionPatch {
+    pub scheduled_start_time: Option<str> = .None,
+    pub scheduled_end_time: Option<str> = .None,
+    pub is_canceled: Option<bool> = .None,
+}
+
+/// Member record inside a Discord Social SDK lobby.
+@derive(Copy, Eq)
+pub struct LobbyMember {
+    pub id: UserId,
+    pub flags: u64 = 0,
+}
+
+/// A Discord Social SDK lobby linking users and an optional guild channel.
+pub struct Lobby {
+    pub id: LobbyId,
+    pub application_id: ApplicationId,
+    pub linked_channel_id: Option<ChannelId> = .None,
+    pub members: Vec<LobbyMember> = [],
+}

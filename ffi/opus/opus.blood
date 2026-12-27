@@ -1,0 +1,143 @@
+namespace sanguicord.opus
+
+/// Errors returned by dynamic `libopus` loading and PCM ↔ Opus codec operations.
+@derive(Copy, Eq, Show)
+pub enum OpusError {
+    LibraryNotFound,
+    MissingSymbol,
+    NotLoaded,
+    InvalidConfig,
+    CodecError { code: i32 },
+}
+
+/// Target application profile for `OpusEncoder` (Discord uses `Audio` at 48 kHz stereo).
+@derive(Copy, Eq, Show)
+pub enum OpusApplication { Voip, Audio, RestrictedLowDelay }
+
+/// Return the official `<opus/opus.h>` integer constant for an `OpusApplication`.
+pub fn OpusApplication.code(app: OpusApplication) -> i32 {
+    match app {
+        .Voip => 2048,
+        .Audio => 2049,
+        .RestrictedLowDelay => 2051,
+    }
+}
+
+extern service OpusFfi {
+    fn load(path: [u8]) -> i32 = "sanguicord_opus_load"
+    fn is_loaded() -> i32 = "sanguicord_opus_is_loaded"
+    fn encoder_create(sample_rate: i32, channels: i32, application: i32, mut err: i32) -> u64 = "sanguicord_opus_encoder_create"
+    fn encoder_destroy(handle: u64) = "sanguicord_opus_encoder_destroy"
+    fn encode(handle: u64, pcm: [i16], frame_size: i32, mut out: [u8]) -> i32 = "sanguicord_opus_encode"
+    fn decoder_create(sample_rate: i32, channels: i32, mut err: i32) -> u64 = "sanguicord_opus_decoder_create"
+    fn decoder_destroy(handle: u64) = "sanguicord_opus_decoder_destroy"
+    fn decode(handle: u64, data: [u8], mut pcm_out: [i16], frame_size: i32, fec: i32) -> i32 = "sanguicord_opus_decode"
+}
+
+/// Dynamically load `libopus` from an explicit shared-library path or standard OS library names.
+pub fn load_opus(path: Option<str>) needs { OpusFfi } fails { OpusError } {
+    let raw = if path is .Some(p) { std.bytes.of_str(p) } else { std.bytes.of_str("") }
+    let rc = OpusFfi.load(raw.view_of())
+    if rc == 0 { return }
+    if rc == -2 { fail .MissingSymbol }
+    fail .LibraryNotFound
+}
+
+/// Return true if `libopus` has been successfully loaded into the current process.
+pub fn is_opus_loaded() -> bool needs { OpusFfi } { OpusFfi.is_loaded() != 0 }
+
+/// Linear owner of a native `OpusEncoder*` instance (call `destroy` to free).
+pub linear struct OpusEncoder {
+    priv handle: u64,
+    priv channels_val: u64,
+}
+
+/// Create a 48 kHz (or 8/12/16/24 kHz) Opus encoder via dynamically loaded `libopus`.
+pub fn OpusEncoder.new(sample_rate: u32, channels: u8, app: OpusApplication)
+    -> OpusEncoder needs { OpusFfi } fails { OpusError } {
+    if !(sample_rate == 8000 || sample_rate == 12000 || sample_rate == 16000 ||
+        sample_rate == 24000 || sample_rate == 48000) || !(channels == 1 || channels == 2) {
+        fail .InvalidConfig
+    }
+    if !is_opus_loaded() { load_opus(.None)? }
+    let err: i32 = 0
+    let handle = OpusFfi.encoder_create(sample_rate.to_i32(), channels.to_i32(), app.code(), mut err)
+    if handle == 0 || err != 0 {
+        if err == -1000 { fail .NotLoaded }
+        fail .CodecError { code: err }
+    }
+    OpusEncoder { handle, channels_val: channels.to_u64() }
+}
+
+/// Create a Discord-standard 48 kHz stereo `Audio` Opus encoder.
+pub fn OpusEncoder.discord() -> OpusEncoder needs { OpusFfi } fails { OpusError } {
+    OpusEncoder.new(48_000, 2, .Audio)?
+}
+
+/// Encode interleaved 16-bit signed PCM samples (`frame_size * channels` elements, e.g. 960 * 2 = 1920 for 20 ms stereo).
+pub fn OpusEncoder.encode(enc: OpusEncoder, pcm: [i16], frame_size: u64)
+    -> Vec<u8> needs { OpusFfi } fails { OpusError } {
+    if frame_size == 0 || pcm.len() < frame_size * enc.channels_val { fail .InvalidConfig }
+    let buf: Vec<u8> = []
+    for _ in 0..4000 { buf.push(0u8) }
+    let written = OpusFfi.encode(enc.handle, pcm, frame_size.to_i32(), mut buf)
+    if written < 0 { fail .CodecError { code: written } }
+    let out: Vec<u8> = []
+    for i in 0..written.to_u64() { out.push(buf[i]) }
+    out
+}
+
+/// Free the underlying native `OpusEncoder*`.
+pub fn OpusEncoder.destroy(move enc: OpusEncoder) needs { OpusFfi } {
+    let OpusEncoder { handle, channels_val: _ } = move enc
+    OpusFfi.encoder_destroy(handle)
+}
+
+/// Linear owner of a native `OpusDecoder*` instance (call `destroy` to free).
+pub linear struct OpusDecoder {
+    priv handle: u64,
+    priv channels_val: u64,
+}
+
+/// Create an Opus decoder for the given sample rate and channel count (1 or 2).
+pub fn OpusDecoder.new(sample_rate: u32, channels: u8)
+    -> OpusDecoder needs { OpusFfi } fails { OpusError } {
+    if !(sample_rate == 8000 || sample_rate == 12000 || sample_rate == 16000 ||
+        sample_rate == 24000 || sample_rate == 48000) || !(channels == 1 || channels == 2) {
+        fail .InvalidConfig
+    }
+    if !is_opus_loaded() { load_opus(.None)? }
+    let err: i32 = 0
+    let handle = OpusFfi.decoder_create(sample_rate.to_i32(), channels.to_i32(), mut err)
+    if handle == 0 || err != 0 {
+        if err == -1000 { fail .NotLoaded }
+        fail .CodecError { code: err }
+    }
+    OpusDecoder { handle, channels_val: channels.to_u64() }
+}
+
+/// Create a Discord-standard 48 kHz stereo Opus decoder.
+pub fn OpusDecoder.discord() -> OpusDecoder needs { OpusFfi } fails { OpusError } {
+    OpusDecoder.new(48_000, 2)?
+}
+
+/// Decode one Opus packet into interleaved 16-bit signed PCM samples.
+pub fn OpusDecoder.decode(dec: OpusDecoder, packet: [u8], frame_size: u64)
+    -> Vec<i16> needs { OpusFfi } fails { OpusError } {
+    if frame_size == 0 { fail .InvalidConfig }
+    let needed = frame_size * dec.channels_val
+    let buf: Vec<i16> = []
+    for _ in 0..needed { buf.push(0i16) }
+    let samples = OpusFfi.decode(dec.handle, packet, mut buf, frame_size.to_i32(), 0)
+    if samples < 0 { fail .CodecError { code: samples } }
+    let total = samples.to_u64() * dec.channels_val
+    let out: Vec<i16> = []
+    for i in 0..total { out.push(buf[i]) }
+    out
+}
+
+/// Free the underlying native `OpusDecoder*`.
+pub fn OpusDecoder.destroy(move dec: OpusDecoder) needs { OpusFfi } {
+    let OpusDecoder { handle, channels_val: _ } = move dec
+    OpusFfi.decoder_destroy(handle)
+}

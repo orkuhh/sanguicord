@@ -1,0 +1,297 @@
+namespace sanguicord.dave
+
+/// Errors returned by dynamic `discord/libdave` loading and native MLS/E2EE calls.
+@derive(Copy, Eq, Show)
+pub enum LibDaveError {
+    LibraryNotFound,
+    MissingSymbol,
+    NotLoaded,
+    BufferTooSmall,
+    MlsFailed,
+    CryptoFailed,
+}
+
+/// Outcome of processing an MLS Commit message through `discord/libdave`.
+@derive(Copy, Eq, Show)
+pub enum CommitOutcome { Applied, Ignored, Failed }
+
+extern service LibDaveFfi {
+    fn load(path: [u8]) -> i32 = "sanguicord_dave_load"
+    fn is_loaded() -> i32 = "sanguicord_dave_is_loaded"
+    fn max_version() -> u16 = "sanguicord_dave_max_version"
+    fn session_create(auth_id: [u8]) -> u64 = "sanguicord_dave_session_create"
+    fn session_destroy(handle: u64) = "sanguicord_dave_session_destroy"
+    fn session_init(handle: u64, ver: u16, group_id: u64, user_id: [u8]) -> i32 = "sanguicord_dave_session_init"
+    fn session_reset(handle: u64) = "sanguicord_dave_session_reset"
+    fn session_set_external_sender(handle: u64, data: [u8]) -> i32 = "sanguicord_dave_session_set_external_sender"
+    fn session_add_user(handle: u64, user_id: [u8]) -> i32 = "sanguicord_dave_session_add_user"
+    fn session_remove_user(handle: u64, user_id: [u8]) -> i32 = "sanguicord_dave_session_remove_user"
+    fn session_key_package(handle: u64, mut out: [u8]) -> i32 = "sanguicord_dave_session_key_package"
+    fn session_process_proposals(handle: u64, data: [u8], mut out: [u8]) -> i32 = "sanguicord_dave_session_process_proposals"
+    fn session_process_commit(handle: u64, data: [u8]) -> i32 = "sanguicord_dave_session_process_commit"
+    fn session_process_welcome(handle: u64, data: [u8]) -> i32 = "sanguicord_dave_session_process_welcome"
+    fn encryptor_create() -> u64 = "sanguicord_dave_encryptor_create"
+    fn encryptor_destroy(handle: u64) = "sanguicord_dave_encryptor_destroy"
+    fn encryptor_bind_ratchet(enc: u64, sess: u64, user_id: [u8], ssrc: u32) -> i32 = "sanguicord_dave_encryptor_bind_ratchet"
+    fn encryptor_encrypt_opus(enc: u64, ssrc: u32, plain: [u8], mut out: [u8]) -> i32 = "sanguicord_dave_encryptor_encrypt_opus"
+    fn decryptor_create() -> u64 = "sanguicord_dave_decryptor_create"
+    fn decryptor_destroy(handle: u64) = "sanguicord_dave_decryptor_destroy"
+    fn decryptor_bind_ratchet(dec: u64, sess: u64, user_id: [u8]) -> i32 = "sanguicord_dave_decryptor_bind_ratchet"
+    fn decryptor_decrypt_opus(dec: u64, cipher: [u8], mut out: [u8]) -> i32 = "sanguicord_dave_decryptor_decrypt_opus"
+}
+
+/// Dynamically load `discord/libdave` (`dave.dll`, `libdave.so`, `libdave.dylib`, or explicit path).
+pub fn load_libdave(path: Option<str>) needs { LibDaveFfi } fails { LibDaveError } {
+    let raw = if path is .Some(p) { std.bytes.of_str(p) } else { std.bytes.of_str("") }
+    let rc = LibDaveFfi.load(raw.view_of())
+    if rc == 0 { return }
+    if rc == -2 { fail .MissingSymbol }
+    fail .LibraryNotFound
+}
+
+/// Return true if `discord/libdave` is loaded in this process.
+pub fn is_libdave_loaded() -> bool needs { LibDaveFfi } { LibDaveFfi.is_loaded() != 0 }
+
+/// Return the highest DAVE protocol version supported by the loaded `libdave` shared library.
+pub fn max_supported_version() -> u16 needs { LibDaveFfi } { LibDaveFfi.max_version() }
+
+/// Copyable opaque session token passed into `LibDaveMlsLayer` while `LibDaveSession` remains the linear owner.
+@derive(Copy, Eq)
+pub struct LibDaveRef {
+    priv handle: u64,
+    pub group_id: u64,
+    pub self_user_id: sanguicord.UserId,
+}
+
+/// Linear owner of a native `discord/libdave` `DAVESessionHandle` driving MLS RFC 9420 group state.
+pub linear struct LibDaveSession {
+    priv handle: u64,
+    priv group_id: u64,
+    priv self_user_id: sanguicord.UserId,
+}
+
+/// Create and initialize a `discord/libdave` MLS session for `group_id` (channel ID) and `self_user_id`.
+pub fn LibDaveSession.new(auth_session_id: str, group_id: u64, self_user_id: sanguicord.UserId)
+    -> LibDaveSession needs { LibDaveFfi } fails { LibDaveError } {
+    if !is_libdave_loaded() { load_libdave(.None)? }
+    let sid_bytes = std.bytes.of_str(auth_session_id)
+    let handle = LibDaveFfi.session_create(sid_bytes.view_of())
+    if handle == 0 { fail .NotLoaded }
+    LibDaveSession { handle, group_id, self_user_id }
+}
+
+/// Obtain a borrowed reference descriptor for wiring `LibDaveMlsLayer` into `VoiceConnection.drive_mls`.
+pub fn LibDaveSession.as_ref(s: LibDaveSession) -> LibDaveRef {
+    LibDaveRef { handle: s.handle, group_id: s.group_id, self_user_id: s.self_user_id }
+}
+
+/// Initialize the MLS epoch for `protocol_version` (called on Voice Op 24 `PrepareEpoch`).
+pub fn LibDaveSession.init(s: LibDaveSession, protocol_version: u16)
+    needs { LibDaveFfi } fails { LibDaveError } {
+    let uid = std.bytes.of_str("${s.self_user_id.value}")
+    if LibDaveFfi.session_init(s.handle, protocol_version, s.group_id, uid.view_of()) != 0 {
+        fail .MlsFailed
+    }
+}
+
+/// Reset MLS group state inside `libdave`.
+pub fn LibDaveSession.reset(s: LibDaveSession) needs { LibDaveFfi } {
+    LibDaveFfi.session_reset(s.handle)
+}
+
+/// Supply Discord's External Sender credential from Voice binary Op 25.
+pub fn LibDaveSession.set_external_sender(s: LibDaveSession, payload: [u8])
+    needs { LibDaveFfi } fails { LibDaveError } {
+    if LibDaveFfi.session_set_external_sender(s.handle, payload) != 0 { fail .MlsFailed }
+}
+
+/// Register a recognized voice participant (called on Voice Op 11 `ClientsConnect`).
+pub fn LibDaveSession.add_recognized_user(s: LibDaveSession, user_id: sanguicord.UserId)
+    needs { LibDaveFfi } fails { LibDaveError } {
+    let uid = std.bytes.of_str("${user_id.value}")
+    if LibDaveFfi.session_add_user(s.handle, uid.view_of()) != 0 { fail .MlsFailed }
+}
+
+/// Remove a disconnected participant (called on Voice Op 13 `ClientDisconnect`).
+pub fn LibDaveSession.remove_recognized_user(s: LibDaveSession, user_id: sanguicord.UserId)
+    needs { LibDaveFfi } fails { LibDaveError } {
+    let uid = std.bytes.of_str("${user_id.value}")
+    if LibDaveFfi.session_remove_user(s.handle, uid.view_of()) != 0 { fail .MlsFailed }
+}
+
+/// Generate a marshalled MLS KeyPackage to send in Voice binary Op 26.
+pub fn LibDaveSession.marshalled_key_package(s: LibDaveSession)
+    -> Vec<u8> needs { LibDaveFfi } fails { LibDaveError } {
+    let buf: Vec<u8> = []
+    for _ in 0..16_384 { buf.push(0u8) }
+    let n = LibDaveFfi.session_key_package(s.handle, mut buf)
+    if n == -2 { fail .BufferTooSmall }
+    if n < 0 { fail .MlsFailed }
+    let out: Vec<u8> = []
+    for i in 0..n.to_u64() { out.push(buf[i]) }
+    out
+}
+
+/// Process MLS proposals from Voice binary Op 27, returning optional Commit+Welcome bytes for Op 28.
+pub fn LibDaveSession.process_proposals(s: LibDaveSession, proposals: [u8])
+    -> Option<Vec<u8>> needs { LibDaveFfi } fails { LibDaveError } {
+    let buf: Vec<u8> = []
+    for _ in 0..65_536 { buf.push(0u8) }
+    let n = LibDaveFfi.session_process_proposals(s.handle, proposals, mut buf)
+    if n == -2 { fail .BufferTooSmall }
+    if n < 0 { fail .MlsFailed }
+    if n == 0 { return .None }
+    let out: Vec<u8> = []
+    for i in 0..n.to_u64() { out.push(buf[i]) }
+    .Some(move out)
+}
+
+/// Process an MLS Commit from Voice binary Op 29.
+pub fn LibDaveSession.process_commit(s: LibDaveSession, commit: [u8])
+    -> CommitOutcome needs { LibDaveFfi } {
+    let rc = LibDaveFfi.session_process_commit(s.handle, commit)
+    if rc == 0 { return .Applied }
+    if rc == 1 { return .Ignored }
+    .Failed
+}
+
+/// Process an MLS Welcome from Voice binary Op 30.
+pub fn LibDaveSession.process_welcome(s: LibDaveSession, welcome: [u8])
+    -> bool needs { LibDaveFfi } {
+    LibDaveFfi.session_process_welcome(s.handle, welcome) == 0
+}
+
+/// Destroy the native `DAVESessionHandle`.
+pub fn LibDaveSession.destroy(move s: LibDaveSession) needs { LibDaveFfi } {
+    let LibDaveSession { handle, group_id: _, self_user_id: _ } = move s
+    LibDaveFfi.session_destroy(handle)
+}
+
+/// Linear owner of a native `discord/libdave` `DAVEEncryptorHandle`.
+pub linear struct LibDaveEncryptor {
+    priv handle: u64,
+}
+
+/// Create a native `libdave` Opus frame encryptor.
+pub fn LibDaveEncryptor.new() -> LibDaveEncryptor needs { LibDaveFfi } fails { LibDaveError } {
+    if !is_libdave_loaded() { load_libdave(.None)? }
+    let handle = LibDaveFfi.encryptor_create()
+    if handle == 0 { fail .NotLoaded }
+    LibDaveEncryptor { handle }
+}
+
+/// Bind this encryptor to the current local sender key ratchet exported by `session` for `ssrc`.
+pub fn LibDaveEncryptor.bind_session(enc: LibDaveEncryptor, session: LibDaveSession, ssrc: u32)
+    needs { LibDaveFfi } fails { LibDaveError } {
+    let uid = std.bytes.of_str("${session.self_user_id.value}")
+    if LibDaveFfi.encryptor_bind_ratchet(enc.handle, session.handle, uid.view_of(), ssrc) != 0 {
+        fail .CryptoFailed
+    }
+}
+
+/// Encrypt one Opus frame using `libdave`'s native DAVE encryptor.
+pub fn LibDaveEncryptor.encrypt_opus(enc: LibDaveEncryptor, ssrc: u32, frame: [u8])
+    -> Vec<u8> needs { LibDaveFfi } fails { LibDaveError } {
+    let cap = frame.len() + 256
+    let buf: Vec<u8> = []
+    for _ in 0..cap { buf.push(0u8) }
+    let n = LibDaveFfi.encryptor_encrypt_opus(enc.handle, ssrc, frame, mut buf)
+    if n < 0 { fail .CryptoFailed }
+    let out: Vec<u8> = []
+    for i in 0..n.to_u64() { out.push(buf[i]) }
+    out
+}
+
+/// Destroy the native `DAVEEncryptorHandle`.
+pub fn LibDaveEncryptor.destroy(move enc: LibDaveEncryptor) needs { LibDaveFfi } {
+    let LibDaveEncryptor { handle } = move enc
+    LibDaveFfi.encryptor_destroy(handle)
+}
+
+/// Linear owner of a native `discord/libdave` `DAVEDecryptorHandle`.
+pub linear struct LibDaveDecryptor {
+    priv handle: u64,
+}
+
+/// Create a native `libdave` Opus frame decryptor.
+pub fn LibDaveDecryptor.new() -> LibDaveDecryptor needs { LibDaveFfi } fails { LibDaveError } {
+    if !is_libdave_loaded() { load_libdave(.None)? }
+    let handle = LibDaveFfi.decryptor_create()
+    if handle == 0 { fail .NotLoaded }
+    LibDaveDecryptor { handle }
+}
+
+/// Transition this decryptor to the latest key ratchet for `speaker` from `session`.
+pub fn LibDaveDecryptor.bind_peer(dec: LibDaveDecryptor, session: LibDaveSession,
+    speaker: sanguicord.UserId) needs { LibDaveFfi } fails { LibDaveError } {
+    let uid = std.bytes.of_str("${speaker.value}")
+    if LibDaveFfi.decryptor_bind_ratchet(dec.handle, session.handle, uid.view_of()) != 0 {
+        fail .CryptoFailed
+    }
+}
+
+/// Decrypt one DAVE-encrypted Opus frame using `libdave`'s native decryptor.
+pub fn LibDaveDecryptor.decrypt_opus(dec: LibDaveDecryptor, encrypted: [u8])
+    -> Vec<u8> needs { LibDaveFfi } fails { LibDaveError } {
+    let cap = encrypted.len() + 64
+    let buf: Vec<u8> = []
+    for _ in 0..cap { buf.push(0u8) }
+    let n = LibDaveFfi.decryptor_decrypt_opus(dec.handle, encrypted, mut buf)
+    if n < 0 { fail .CryptoFailed }
+    let out: Vec<u8> = []
+    for i in 0..n.to_u64() { out.push(buf[i]) }
+    out
+}
+
+/// Destroy the native `DAVEDecryptorHandle`.
+pub fn LibDaveDecryptor.destroy(move dec: LibDaveDecryptor) needs { LibDaveFfi } {
+    let LibDaveDecryptor { handle } = move dec
+    LibDaveFfi.decryptor_destroy(handle)
+}
+
+/// `DaveMlsProvider` layer delegating Voice Gateway v8 MLS handshakes directly to `discord/libdave`.
+pub layer LibDaveMlsLayer(sess: LibDaveRef): sanguicord.voice.DaveMlsProvider needs { LibDaveFfi } {
+    fn on_prepare_epoch(protocol_version: u64, epoch: u64) -> sanguicord.voice.DaveMlsAction {
+        if epoch != 1 || protocol_version == 0 { return .None }
+        let uid = std.bytes.of_str("${sess.self_user_id.value}")
+        if LibDaveFfi.session_init(sess.handle, protocol_version.to_u16(), sess.group_id, uid.view_of()) != 0 {
+            return .None
+        }
+        let buf: Vec<u8> = []
+        for _ in 0..16_384 { buf.push(0u8) }
+        let n = LibDaveFfi.session_key_package(sess.handle, mut buf)
+        if n <= 0 { return .None }
+        let out: Vec<u8> = []
+        for i in 0..n.to_u64() { out.push(buf[i]) }
+        .SendKeyPackage(move out)
+    }
+
+    fn on_external_sender(payload: [u8]) -> sanguicord.voice.DaveMlsAction {
+        let _ = LibDaveFfi.session_set_external_sender(sess.handle, payload)
+        .None
+    }
+
+    fn on_proposals(payload: [u8]) -> sanguicord.voice.DaveMlsAction {
+        let buf: Vec<u8> = []
+        for _ in 0..65_536 { buf.push(0u8) }
+        let n = LibDaveFfi.session_process_proposals(sess.handle, payload, mut buf)
+        if n <= 0 { return .None }
+        let out: Vec<u8> = []
+        for i in 0..n.to_u64() { out.push(buf[i]) }
+        .SendCommitWelcome(move out)
+    }
+
+    fn on_commit(transition_id: u16, commit: [u8]) -> sanguicord.voice.DaveMlsAction {
+        let rc = LibDaveFfi.session_process_commit(sess.handle, commit)
+        if rc == 0 { return .TransitionReady(transition_id) }
+        if rc == 1 { return .None }
+        .InvalidCommitWelcome(transition_id)
+    }
+
+    fn on_welcome(transition_id: u16, welcome: [u8]) -> sanguicord.voice.DaveMlsAction {
+        if LibDaveFfi.session_process_welcome(sess.handle, welcome) == 0 {
+            return .TransitionReady(transition_id)
+        }
+        .InvalidCommitWelcome(transition_id)
+    }
+}

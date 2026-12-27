@@ -1,0 +1,132 @@
+namespace sanguicord.live
+
+test "atomic file cache snapshot saves and restores cached Discord state" {
+    provide { std.sys.MemFs } {
+        let limits = sanguicord.CacheConfig { guilds: 10, channels: 10, users: 10, messages: 10 }
+        let cache = sanguicord.Cache.new(limits)
+        let g = sanguicord.GuildId { value: 101 }
+        let c = sanguicord.ChannelId { value: 202 }
+        cache.update(.GuildCreate(sanguicord.Guild {
+            id: g, name: "Snapshot Guild",
+            channels: [sanguicord.Channel { id: c, guild_id: .Some(g), kind: 0, name: .Some("chat") }],
+        }))
+        save_cache_snapshot(cache, "/cache.json")?
+        let restored = sanguicord.Cache.new(limits)
+        load_cache_snapshot(mut restored, "/cache.json")?
+        assert restored.guild_count() == 1 && restored.channel_count() == 1
+        let .Some(rg) = restored.guild(g) else { fail Error.Decode(.Empty) }
+        assert rg.name == "Snapshot Guild"
+    }
+}
+
+priv fn read_resp_array(fd: std.os.Fd, mut buf: std.bytes.Bytes) -> Option<Vec<str>>
+    needs { std.sys.Net } fails { Error } {
+    let head = try read_line_crlf(fd, mut buf)
+    let .Ok(line) = move head else { return .None }
+    if !line.starts_with("*") { fail .HttpTransport }
+    let count = std.num.parse_u64(line[1..line.len()]) ?? fail .HttpTransport
+    let args: Vec<str> = []
+    for _ in 0..count {
+        let bline = read_line_crlf(fd, mut buf)?
+        if !bline.starts_with("$") { fail .HttpTransport }
+        let n = std.num.parse_u64(bline[1..bline.len()]) ?? fail .HttpTransport
+        args.push(read_exact_bytes(fd, mut buf, n)?)
+    }
+    .Some(move args)
+}
+
+priv fn mock_redis_server(listener: std.os.Fd, expected_cmds: u64) -> Vec<str>
+    needs { std.sys.Net } fails { Error } {
+    let fd = std.sys.Net.accept(listener) ?? fail .HttpTransport
+    defer std.sys.Net.close_quiet(move fd)
+    let buf = std.bytes.Bytes.new()
+    let store: Map<str, str> = Map.new()
+    let seen: Vec<str> = []
+    for _ in 0..expected_cmds {
+        let .Some(cmd) = read_resp_array(fd, mut buf)? else { break }
+        if cmd.is_empty() { break }
+        let verb = cmd[0]
+        seen.push(verb.clone())
+        if verb == "AUTH" {
+            if cmd.len() != 2 || cmd[1] != "secret-redis" { fail .InvalidHeader }
+            std.sys.Net.send(fd, std.bytes.of_str("+OK\r\n").view_of()) ?? fail .HttpTransport
+        } else if verb == "PING" {
+            std.sys.Net.send(fd, std.bytes.of_str("+PONG\r\n").view_of()) ?? fail .HttpTransport
+        } else if verb == "HSET" {
+            if cmd.len() == 4 { store.insert("${cmd[1]}:${cmd[2]}", cmd[3].clone()) }
+            std.sys.Net.send(fd, std.bytes.of_str(":1\r\n").view_of()) ?? fail .HttpTransport
+        } else if verb == "HDEL" || verb == "DEL" {
+            std.sys.Net.send(fd, std.bytes.of_str(":1\r\n").view_of()) ?? fail .HttpTransport
+        } else if verb == "SET" {
+            if cmd.len() == 3 { store.insert(cmd[1].clone(), cmd[2].clone()) }
+            std.sys.Net.send(fd, std.bytes.of_str("+OK\r\n").view_of()) ?? fail .HttpTransport
+        } else if verb == "GET" {
+            if cmd.len() == 2 && store.get_view(cmd[1]) is .Some(val) {
+                let wire = "$"
+                wire.push("${val.len()}\r\n$val\r\n")
+                std.sys.Net.send(fd, std.bytes.of_str(wire).view_of()) ?? fail .HttpTransport
+            } else {
+                std.sys.Net.send(fd, std.bytes.of_str("$-1\r\n").view_of()) ?? fail .HttpTransport
+            }
+        } else {
+            std.sys.Net.send(fd, std.bytes.of_str("+OK\r\n").view_of()) ?? fail .HttpTransport
+        }
+    }
+    seen
+}
+
+@timeout(ms: 15000)
+test "RedisCacheSync layer and RedisCacheClient replicate deltas and snapshots over TCP RESP2" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{ backlog: 4 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let cfg = RedisConfig {
+            host: "127.0.0.1", port, prefix: "bot:", password: .Some("secret-redis"),
+        }
+        // Connection 1: RedisCacheSync layer via Client.dispatch_synced (AUTH + PING + 2 HSETs for MessageCreate)
+        scope {
+            let srv = fork { try mock_redis_server(listener, 4) }
+            let run_res = try {
+                provide { RedisCacheSync(cfg) } {
+                    let bot = sanguicord.Client.new(guilds: true)
+                    bot.cache = sanguicord.CacheConfig { users: 10, messages: 10 }
+                    let ctx = bot.context()
+                    let msg = sanguicord.MessageCreate {
+                        id: sanguicord.MessageId { value: 9 },
+                        channel_id: sanguicord.ChannelId { value: 7 },
+                        guild_id: .Some(sanguicord.GuildId { value: 5 }),
+                        author: sanguicord.User { id: sanguicord.UserId { value: 3 }, username: "Ada", bot: false },
+                        content: "redis sync",
+                    }
+                    let _ = bot.dispatch_synced(mut ctx, .MessageCreate(move msg))
+                }
+            }
+            let srv_res = std.tasks.Task.join_ok(move srv)
+            assert run_res == .Ok(())
+            let .Ok(cmds) = move srv_res else { fail Error.HttpTransport }
+            assert cmds == ["AUTH", "PING", "HSET", "HSET"]
+        }
+        // Connection 2: RedisCacheClient save_snapshot + load_snapshot (AUTH + PING + SET + GET)
+        scope {
+            let srv = fork { try mock_redis_server(listener, 4) }
+            let run_res = try {
+                let redis = RedisCacheClient.connect(cfg)?
+                defer redis.close()
+                let limits = sanguicord.CacheConfig { guilds: 10 }
+                let cache = sanguicord.Cache.new(limits)
+                let gid = sanguicord.GuildId { value: 88 }
+                cache.update(.GuildCreate(sanguicord.Guild { id: gid, name: "Redis Guild" }))
+                redis.save_snapshot("snap:shard0", cache)?
+                let loaded = sanguicord.Cache.new(limits)
+                redis.load_snapshot("snap:shard0", mut loaded)?
+                let .Some(g) = loaded.guild(gid) else { fail Error.Decode(.Empty) }
+                assert g.name == "Redis Guild"
+            }
+            let srv_res = std.tasks.Task.join_ok(move srv)
+            assert run_res == .Ok(())
+            let .Ok(cmds) = move srv_res else { fail Error.HttpTransport }
+            assert cmds == ["AUTH", "PING", "SET", "GET"]
+        }
+    }
+}

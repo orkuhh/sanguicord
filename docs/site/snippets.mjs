@@ -22,7 +22,10 @@ export function checkSamples(data, calculatorSamples) {
       if (!/^(workspace\.blood|package\.lock|package\.blood|(?:core|live|examples)\/[\w/]+\.blood)$/.test(file)) continue
       const dest = join(dir,file)
       mkdirSync(dirname(dest),{recursive:true})
-      writeFileSync(dest,source+'\n')
+      const content = file === 'workspace.blood'
+        ? source.replace(', "ffi/opus", "ffi/dave"', '')
+        : source
+      writeFileSync(dest,content+'\n')
     }
     const add = (name,source) => writeFileSync(join(dir,'examples',name+'.blood'),
       source.replace(/^namespace [\w.]+/,'namespace sanguicord.examples.'+name)+'\n')

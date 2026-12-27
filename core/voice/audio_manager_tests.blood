@@ -1,0 +1,108 @@
+namespace sanguicord.voice
+
+test "VoiceManager coordinates Gateway join, handshake, server migration, and leave" {
+    let mgr = VoiceManager.new()
+    let bot_id = sanguicord.UserId { value: 10 }
+    let guild_id = sanguicord.GuildId { value: 20 }
+    let ch_id = sanguicord.ChannelId { value: 30 }
+    mgr.set_self_id(bot_id)
+    assert mgr.state_for(guild_id) == .Disconnected
+    let join_cmd = mgr.join(guild_id, ch_id, VoiceJoinOptions { self_deaf: true })
+    assert join_cmd is .Voice { guild: g, channel: .Some(c), muted: false, deafened: true }
+        && g == guild_id && c == ch_id
+    assert mgr.state_for(guild_id) == .WaitingForState
+    // Other users' voice states are ignored
+    let other_vs = sanguicord.VoiceState {
+        guild_id: .Some(guild_id), user_id: sanguicord.UserId { value: 99 }, channel_id: .Some(ch_id),
+        mute: false, deaf: false, self_mute: false, self_deaf: false, session_id: .Some("other"),
+    }
+    assert mgr.on_voice_state(other_vs) is .None
+    // Bot's own VOICE_STATE_UPDATE moves to WaitingForServer
+    let bot_vs = sanguicord.VoiceState {
+        guild_id: .Some(guild_id), user_id: bot_id, channel_id: .Some(ch_id),
+        mute: false, deaf: false, self_mute: false, self_deaf: true, session_id: .Some("sess_bot_1"),
+    }
+    assert mgr.on_voice_state(bot_vs) is .None
+    assert mgr.state_for(guild_id) == .WaitingForServer
+    // VOICE_SERVER_UPDATE completes handshake -> Connect(VoiceCredentials)
+    let srv1 = sanguicord.VoiceServer.new(guild_id, .Some("us-west1.discord.media"), .Some("tok_1"))
+    let act1 = mgr.on_voice_server(srv1)
+    let .Connect(creds1) = move act1 else { fail VoiceError.InvalidPayload }
+    assert creds1.gateway_url()? == "wss://us-west1.discord.media/?v=8"
+    assert mgr.state_for(guild_id) == .Ready
+    creds1.clear()
+    // Subsequent VOICE_SERVER_UPDATE triggers Migrate(VoiceCredentials)
+    let srv2 = sanguicord.VoiceServer.new(guild_id, .Some("eu-central1.discord.media"), .Some("tok_2"))
+    let act2 = mgr.on_voice_server(srv2)
+    let .Migrate(creds2) = move act2 else { fail VoiceError.InvalidPayload }
+    assert creds2.gateway_url()? == "wss://eu-central1.discord.media/?v=8"
+    creds2.clear()
+    // Leaving emits GatewayCommand.Voice with channel_id: .None
+    let leave_cmd = mgr.leave(guild_id)
+    assert leave_cmd is .Voice { channel: .None, .. }
+    assert mgr.state_for(guild_id) == .Disconnected
+}
+
+test "Ogg-Opus RFC 7845 encoder and demuxer round-trip multi-packet and multi-segment frames" {
+    let long_frame: Vec<u8> = []
+    for i in 0u64..300u64 { long_frame.push((i & 0xFF).to_u8()) }
+    let frames: Vec<Vec<u8>> = [
+        [0xFCu8, 0x01, 0x02, 0x03],
+        move long_frame,
+        opus_silence(),
+    ]
+    let ogg = encode_ogg_opus(OpusHead { channels: 2, pre_skip: 312 }, frames)
+    let reader = OggOpusReader.from_bytes(ogg.view_of())?
+    assert reader.head().channels == 2 && reader.head().pre_skip == 312
+    assert reader.remaining() == 3
+    let .Some(f0) = reader.next_frame() else { fail VoiceError.InvalidPacket }
+    assert f0.len() == 4 && f0[0] == 0xFCu8
+    let .Some(f1) = reader.next_frame() else { fail VoiceError.InvalidPacket }
+    assert f1.len() == 300 && f1[299] == 43u8
+    let .Some(f2) = reader.next_frame() else { fail VoiceError.InvalidPacket }
+    assert is_opus_silence(f2.view_of())
+    assert reader.next_frame() is .None
+}
+
+test "WebM EBML demuxer extracts Opus frames from unlaced and Xiph-laced SimpleBlocks" {
+    // Minimal Segment(0x18538067) -> Cluster(0x1F43B675) -> 2 SimpleBlocks(0xA3)
+    // SimpleBlock 1 (no lacing): track=1 (0x81), timecode=0x0000, flags=0x80, payload=[0xAA, 0xBB, 0xCC]
+    // SimpleBlock 2 (Xiph lacing): track=1 (0x81), timecode=0x0014, flags=0x82, num_frames-1=1, sz0=2, frames=[1,2] + [3,4,5]
+    let sb1: Vec<u8> = [0xA3u8, 0x87, 0x81, 0x00, 0x00, 0x80, 0xAA, 0xBB, 0xCC]
+    let sb2: Vec<u8> = [0xA3u8, 0x8B, 0x81, 0x00, 0x14, 0x82, 0x01, 0x02, 0x01, 0x02, 0x03, 0x04, 0x05]
+    let cluster_body: Vec<u8> = []
+    for b in sb1 { cluster_body.push(b) }
+    for b in sb2 { cluster_body.push(b) }
+    let cluster: Vec<u8> = [0x1Fu8, 0x43, 0xB6, 0x75, (0x80 | cluster_body.len()).to_u8()]
+    for b in cluster_body { cluster.push(b) }
+    let webm: Vec<u8> = [0x18u8, 0x53, 0x80, 0x67, (0x80 | cluster.len()).to_u8()]
+    for b in cluster { webm.push(b) }
+    let reader = WebmOpusReader.from_bytes(webm.view_of())?
+    assert reader.remaining() == 3
+    let .Some(a) = reader.next_frame() else { fail VoiceError.InvalidPacket }
+    let .Some(b) = reader.next_frame() else { fail VoiceError.InvalidPacket }
+    let .Some(c) = reader.next_frame() else { fail VoiceError.InvalidPacket }
+    assert a == [0xAAu8, 0xBB, 0xCC]
+    assert b == [0x01u8, 0x02]
+    assert c == [0x03u8, 0x04, 0x05]
+}
+
+test "TrackQueue supports Off, Track, and Queue repeat modes and skip" {
+    let q = TrackQueue.new()
+    q.push(AudioTrack.from_opus_frames("t1", [[1u8], [2u8]]))
+    q.push(AudioTrack.from_opus_frames("t2", [[3u8]]))
+    assert q.len() == 2 && q.current_title() == .Some("t1")
+    assert q.next_frame() == .Some([1u8])
+    assert q.next_frame() == .Some([2u8])
+    assert q.next_frame() == .Some([3u8])
+    assert q.next_frame() is .None && q.is_empty()
+    // Queue loop mode cycles cleanly
+    q.set_loop(.Queue)
+    q.push(AudioTrack.from_opus_frames("a", [[10u8]]))
+    q.push(AudioTrack.from_opus_frames("b", [[20u8]]))
+    assert q.next_frame() == .Some([10u8])
+    assert q.next_frame() == .Some([20u8])
+    assert q.next_frame() == .Some([10u8])
+    assert q.skip()
+    assert q.current_title() == .Some("b")
+}

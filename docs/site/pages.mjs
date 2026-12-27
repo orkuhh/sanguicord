@@ -2,9 +2,9 @@ import MarkdownIt from 'markdown-it'
 import { read } from './catalog.mjs'
 
 const quickstart = read('docs/quickstart.md')
-const sections = Object.fromEntries(['packages','gateway','interactions','messages','rest']
+const sections = Object.fromEntries(['packages','gateway','interactions','messages','rest','voice','oauth2','scaling']
   .map(name => [name,read('docs/' + name + '.md')]))
-const {packages, gateway, interactions, messages, rest} = sections
+const {packages, gateway, interactions, messages, rest, voice, oauth2, scaling} = sections
 const md = new MarkdownIt({ html: false, breaks:false, linkify:false })
 const slug = s => s.toLowerCase().replace(/[^a-z0-9\s-]/g, '').trim().replace(/\s+/g,'-')
 const body = s => s.slice(s.indexOf('\n')).trim()
@@ -97,6 +97,9 @@ ${slice(interactions,'## Build a form','## Register the idea board in a test gui
 
 ${slice(messages,'## Components V2 with an attachment','## Polls and safe defaults')}`],
   ['rest','REST client','globe','Guides', body(rest)],
+  ['voice','Voice & DAVE','mic','Guides', body(voice)],
+  ['oauth2','OAuth2 & webhooks','shield','Guides', body(oauth2)],
+  ['scaling','Sharding & framework','layers','Guides', body(scaling)],
   ['cache','Caching & state','database','Guides',
     `Configure resource limits on the [\`Client\`](#/api/Client) before creating a context or connecting. Use the same context across dispatches to share local state.
 
@@ -177,7 +180,7 @@ ${slice(quickstart,'## Current boundaries')}
 {{licenses}}`]
 ]
 
-const targets = { 'packages.md':'installation', 'gateway.md':'gateway', 'messages.md':'messages', 'interactions.md':'interactions', 'rest.md':'rest', 'README.md':'intro' }
+const targets = { 'packages.md':'installation', 'gateway.md':'gateway', 'messages.md':'messages', 'interactions.md':'interactions', 'rest.md':'rest', 'voice.md':'voice', 'oauth2.md':'oauth2', 'scaling.md':'scaling', 'README.md':'intro' }
 const namedAnchors = {
   'use-only-the-protocol-library':'testing', 'event-index':'events',
   'cache-and-state':'cache', 'configure-a-client':'client', 'how-a-dispatch-runs':'client',

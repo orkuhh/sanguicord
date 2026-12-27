@@ -54,12 +54,15 @@ pub fn client() -> sanguicord.Client {
 | Start with | What you can do |
 | --- | --- |
 | [Client & intents](https://sanguicord.cc/#/client) | Choose among 21 intents, calculate the bitmask and subscribe to [79 typed events](https://sanguicord.cc/#/events). |
-| [Interactions](docs/interactions.md) | Handle slash and context commands, autocomplete, forms, deferred replies and follow-ups. |
-| [Messages & embeds](docs/messages.md) | Combine embeds, buttons, polls, attachments and Components V2 layouts. |
-| [Gateway & state](docs/gateway.md) | Configure presence, bounded caches, shard selection, heartbeat tracking and session resume. |
+| [Interactions](docs/interactions.md) | Handle slash and context commands, autocomplete, forms, prefix routes, deferred replies and follow-ups. |
+| [Messages & embeds](docs/messages.md) | Combine embeds, buttons, polls, attachments, forwarding, stickers and Components V2 layouts. |
+| [Gateway & state](docs/gateway.md) | Configure presence, bounded caches, `zstd-stream`, heartbeat tracking and session resume. |
 | [REST client](docs/rest.md) | Call Discord independently of the Gateway and explore [245 endpoint builders](https://sanguicord.cc/#/endpoints) with their request and response schemas. |
+| [Voice & DAVE](docs/voice.md) | Coordinate voice joins, stream Ogg/WebM Opus over UDP AEAD RTP, and plug in `libopus` / `libdave` FFI. |
+| [OAuth2 & webhooks](docs/oauth2.md) | Build PKCE (`S256`) OAuth2 flows, call user endpoints via `BearerClient`, and serve Ed25519 HTTP interactions. |
+| [Sharding & framework](docs/scaling.md) | Run multi-shard bots, replicate caches to files or Redis, and build interactive collectors and command guards. |
 
-Use [`sanguicord`](core/package.blood) for the protocol, payloads, dispatch, and local state without system capabilities. Add [`sanguicord.live`](live/package.blood) for native HTTP and WebSocket connections.
+Use [`sanguicord`](core/package.blood) for the protocol, payloads, dispatch, and local state without system capabilities. Add [`sanguicord.live`](live/package.blood) for native HTTP, WebSocket, UDP Voice, and Redis transport. Optional dynamic C FFI packages live in [`ffi/opus`](ffi/opus/package.blood) and [`ffi/dave`](ffi/dave/package.blood).
 
 ## Connect a test bot
 

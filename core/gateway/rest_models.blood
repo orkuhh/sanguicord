@@ -369,3 +369,64 @@ pub fn vanity_url(d: std.json.Cursor) -> sanguicord.VanityUrl fails { std.json.B
         uses: d.u64_or("uses", 0)?,
     }
 }
+
+/// Decode a standard Discord sticker pack object from a JSON cursor.
+pub fn sticker_pack(d: std.json.Cursor) -> sanguicord.StickerPack fails { Error, std.json.Bad } {
+    let cover: Option<sanguicord.StickerId> = if d.opt_str("cover_sticker_id")? is .Some(raw) {
+        .Some(sanguicord.StickerId { value: snowflake(raw)? })
+    } else { .None }
+    let banner: Option<u64> = if d.opt_str("banner_asset_id")? is .Some(raw) {
+        .Some(snowflake(raw)?)
+    } else { .None }
+    let stickers: Vec<sanguicord.Sticker> = []
+    if d.opt_field("stickers")? is .Some(list) {
+        let items = list
+        while items.next_elem()? is .Some(item) { stickers.push(sticker(item)?) }
+    }
+    sanguicord.StickerPack {
+        id: sanguicord.StickerPackId { value: id_at(d, "id")? },
+        name: d.field("name")?.as_str()?,
+        sku_id: sanguicord.SkuId { value: id_at(d, "sku_id")? },
+        cover_sticker_id: cover,
+        description: d.str_or("description", "")?,
+        banner_asset_id: banner,
+        stickers: move stickers,
+    }
+}
+
+/// Decode a guild membership join request object from a JSON cursor.
+pub fn join_request(d: std.json.Cursor) -> sanguicord.GuildJoinRequest fails { Error, std.json.Bad } {
+    sanguicord.GuildJoinRequest {
+        id: sanguicord.JoinRequestId { value: id_at(d, "join_request_id") ?? id_at(d, "id")? },
+        guild_id: sanguicord.GuildId { value: id_at(d, "guild_id")? },
+        user_id: sanguicord.UserId { value: id_at(d, "user_id")? },
+        application_status: d.str_or("application_status", "SUBMITTED")?,
+        rejection_reason: d.opt_str("rejection_reason")?,
+        last_seen: d.opt_str("last_seen")?,
+    }
+}
+
+/// Decode a Discord Social SDK lobby object from a JSON cursor.
+pub fn lobby(d: std.json.Cursor) -> sanguicord.Lobby fails { Error, std.json.Bad } {
+    let linked: Option<sanguicord.ChannelId> = if d.opt_field("linked_channel")? is .Some(ch) {
+        .Some(sanguicord.ChannelId { value: id_at(ch, "id")? })
+    } else {
+        optional_channel(d, "linked_channel_id")?
+    }
+    let members: Vec<sanguicord.LobbyMember> = []
+    if d.opt_field("members")? is .Some(list) {
+        let items = list
+        while items.next_elem()? is .Some(m) {
+            members.push(sanguicord.LobbyMember {
+                id: sanguicord.UserId { value: id_at(m, "id")? },
+                flags: m.u64_or("flags", 0)?,
+            })
+        }
+    }
+    sanguicord.Lobby {
+        id: sanguicord.LobbyId { value: id_at(d, "id")? },
+        application_id: sanguicord.ApplicationId { value: id_at(d, "application_id")? },
+        linked_channel_id: linked,
+        members: move members,
+    }
+}

@@ -1,0 +1,59 @@
+namespace sanguicord.examples.voice_demo
+
+/// Offline Voice v8 + Ogg-Opus + DAVE E2EE + AEAD RTP round-trip demonstration (no token or network).
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            let mgr = sanguicord.voice.VoiceManager.new()
+            let bot_id = sanguicord.UserId { value: 100 }
+            let guild_id = sanguicord.GuildId { value: 200 }
+            let ch_id = sanguicord.ChannelId { value: 300 }
+            mgr.set_self_id(bot_id)
+            let _ = mgr.join(guild_id, ch_id, sanguicord.voice.VoiceJoinOptions { self_deaf: true })
+            let _ = mgr.on_voice_state(sanguicord.VoiceState {
+                guild_id: .Some(guild_id), user_id: bot_id, channel_id: .Some(ch_id),
+                mute: false, deaf: false, self_mute: false, self_deaf: true, session_id: .Some("demo_sess"),
+            })
+            let srv = sanguicord.VoiceServer.new(
+                guild_id, .Some("us-east1.discord.media"), .Some("offline_voice_token"),
+            )
+            let .Connect(creds) = mgr.on_voice_server(srv) else {
+                std.sys.Stdio.eprintln("Expected Connect credentials")
+                return 1
+            }
+            defer creds.clear()
+            std.sys.Stdio.write_out("Voice Gateway URL: ${creds.gateway_url()?}\n")?
+            // Build and demux an RFC 7845 Ogg-Opus container
+            let sample_opus = std.bytes.of_str("demo-opus-audio-frame")
+            let ogg = sanguicord.voice.encode_ogg_opus(
+                sanguicord.voice.OpusHead { channels: 2 }, [sample_opus.clone()],
+            )
+            let track = sanguicord.voice.AudioTrack.from_ogg_opus("demo.opus", ogg.view_of())?
+            // Seal with DAVE E2EE + AEAD AES-256-GCM RTP, then decrypt both layers
+            let dave_secret: [u8; 32] = [0x33u8; 32]
+            let rtp_key: [u8; 32] = [0x77u8; 32]
+            let dave_tx = sanguicord.voice.DaveSession.new(1, 1, dave_secret)
+            let dave_rx = sanguicord.voice.DaveSession.new(1, 1, [0x44u8; 32])
+            dave_rx.set_peer_secret(bot_id, dave_secret)
+            let rtp_tx = sanguicord.voice.RtpSender.new(.AeadAes256GcmRtpSize, 4242, rtp_key)
+            let rtp_rx = sanguicord.voice.RtpReceiver.new(.AeadAes256GcmRtpSize, rtp_key)
+            let dave_frame = dave_tx.encrypt_opus(track.frames[0].view_of())?
+            let udp_packet = rtp_tx.next_packet(dave_frame.view_of(), sanguicord.voice.OPUS_FRAME_SAMPLES)?
+            let unwrapped = rtp_rx.decrypt(udp_packet.view_of())?
+            let recovered = dave_rx.decrypt_opus(bot_id, unwrapped.payload.view_of())?
+            let ok = std.crypto.ct_eq(recovered.view_of(), sample_opus.view_of())
+            dave_tx.clear(); dave_rx.clear(); rtp_tx.clear(); rtp_rx.clear()
+            std.sys.Stdio.write_out("Ogg-Opus -> DAVE E2EE -> AEAD RTP round-trip verified: $ok (${udp_packet.len()} bytes)\n")?
+            if ok { 0u8 } else { 1u8 }
+        } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("Voice demo stdout failed")
+                1u8
+            },
+            e => {
+                std.sys.Stdio.eprintln("Voice demo failed: $e")
+                1u8
+            },
+        }
+    }
+}

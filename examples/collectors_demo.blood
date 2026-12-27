@@ -1,0 +1,62 @@
+namespace sanguicord.examples.collectors_demo
+
+priv fn on_reply(mut ctx: sanguicord.Context, _id: sanguicord.CollectorId, msg: sanguicord.MessageCreate)
+    -> sanguicord.Action {
+    let step = ctx.state.increment("wizard_steps")
+    .Log("Collected wizard step $step: ${msg.content}")
+}
+
+priv fn on_done(mut _ctx: sanguicord.Context, _id: sanguicord.CollectorId, reason: sanguicord.CollectorEnd)
+    -> sanguicord.Action {
+    .Log("Collector ended: $reason")
+}
+
+/// Offline demo exercising message collectors, cooldown guards, and JSON cache snapshot export/import.
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            let client = sanguicord.Client.new(guilds: true, guild_messages: true, message_content: true)
+            client.cache = sanguicord.CacheConfig { guilds: 10, messages: 10, users: 10 }
+            let ctx = client.context()
+            let ch = sanguicord.ChannelId { value: 42 }
+            let user = sanguicord.User { id: sanguicord.UserId { value: 7 }, username: "Ada", bot: false }
+            let _ = ctx.collect_message_until(
+                sanguicord.MessageFilter { channel_id: .Some(ch), author_id: .Some(user.id) },
+                sanguicord.CollectorConfig { max_matches: 1, consume_event: true },
+                on_reply,
+                on_done,
+            )
+            let msg = sanguicord.MessageCreate {
+                id: sanguicord.MessageId { value: 99 }, channel_id: ch,
+                guild_id: .Some(sanguicord.GuildId { value: 1 }), author: user, content: "Confirm deploy",
+            }
+            let prepared = client.dispatch_in(mut ctx, .MessageCreate(move msg)).prepare_in(mut ctx)?
+            for line in prepared.logs { std.sys.Stdio.write_out("$line\n")? }
+            // Verify cooldown check + cache snapshot export/import
+            let cd = ctx.check_cooldown(
+                "deploy",
+                sanguicord.CooldownTarget { scope: .User, user_id: sanguicord.UserId { value: 7 } },
+                5_000,
+                10_000,
+            )
+            let snap = ctx.cache.export_snapshot()
+            let restored = sanguicord.Cache.new(ctx.cache.limits())
+            restored.import_snapshot(snap)?
+            std.sys.Stdio.write_out("Cooldown status: $cd; restored messages: ${restored.message_count()}\n")?
+            0u8
+        } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("Collectors demo stdout failed")
+                1u8
+            },
+            sanguicord.rest.DecodeError.Empty | sanguicord.rest.DecodeError.InvalidResponse => {
+                std.sys.Stdio.eprintln("Collectors demo decode failed")
+                1u8
+            },
+            e => {
+                std.sys.Stdio.eprintln("Collectors demo failed: $e")
+                1u8
+            },
+        }
+    }
+}

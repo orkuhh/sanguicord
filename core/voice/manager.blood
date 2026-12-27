@@ -1,0 +1,177 @@
+namespace sanguicord.voice
+
+/// Options for joining a Discord voice channel via Gateway Opcode 4 (`Voice State Update`).
+@derive(Copy, Eq)
+pub struct VoiceJoinOptions {
+    pub self_mute: bool = false,
+    pub self_deaf: bool = false,
+}
+
+/// High-level lifecycle state for a guild's voice connection coordinated by `VoiceManager`.
+@derive(Copy, Eq, Show)
+pub enum VoiceJoinState {
+    Disconnected,
+    WaitingForState,
+    WaitingForServer,
+    Ready,
+    Migrating,
+}
+
+/// Action emitted by `VoiceManager` when Gateway voice events complete a handshake, migrate servers, or disconnect.
+pub enum VoiceManagerAction {
+    None,
+    Connect(VoiceCredentials),
+    Migrate(VoiceCredentials),
+    Disconnect(sanguicord.GuildId),
+}
+
+priv struct GuildVoiceSlot {
+    guild_id: sanguicord.GuildId,
+    channel_id: Option<sanguicord.ChannelId> = .None,
+    session_id: Option<str> = .None,
+    server: Option<sanguicord.VoiceServer> = .None,
+    connected: bool = false,
+    migrating: bool = false,
+}
+
+/// Capability-free coordinator pairing Gateway `VOICE_STATE_UPDATE` and `VOICE_SERVER_UPDATE` per guild.
+pub struct VoiceManager {
+    priv self_id: Option<sanguicord.UserId> = .None,
+    priv slots: Vec<GuildVoiceSlot> = [],
+}
+
+/// Create an empty `VoiceManager`. Call `set_self_id` or feed `Event.Ready` before processing voice updates.
+pub fn VoiceManager.new() -> VoiceManager { VoiceManager {} }
+
+/// Set the bot's own user ID so `VoiceManager` only reacts to its own `VOICE_STATE_UPDATE` events.
+pub fn VoiceManager.set_self_id(mut m: VoiceManager, id: sanguicord.UserId) {
+    m.self_id = .Some(id)
+}
+
+/// Return the currently configured bot user ID, if known.
+pub fn VoiceManager.self_id(m: VoiceManager) -> Option<sanguicord.UserId> { m.self_id }
+
+priv fn find_slot(m: VoiceManager, guild_id: sanguicord.GuildId) -> Option<u64> {
+    for i in 0..m.slots.len() {
+        if m.slots[i].guild_id == guild_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn ensure_slot(mut m: VoiceManager, guild_id: sanguicord.GuildId) -> u64 {
+    if find_slot(m, guild_id) is .Some(i) { return i }
+    let idx = m.slots.len()
+    m.slots.push(GuildVoiceSlot { guild_id })
+    idx
+}
+
+/// Prepare a Gateway Opcode 4 command to join `channel_id` in `guild_id` and begin awaiting handshake events.
+pub fn VoiceManager.join(mut m: VoiceManager, guild_id: sanguicord.GuildId,
+    channel_id: sanguicord.ChannelId, opts: VoiceJoinOptions) -> sanguicord.GatewayCommand {
+    let idx = ensure_slot(mut m, guild_id)
+    m.slots[idx].channel_id = .Some(channel_id)
+    m.slots[idx].server = .None
+    m.slots[idx].connected = false
+    m.slots[idx].migrating = false
+    sanguicord.GatewayCommand.Voice {
+        guild: guild_id,
+        channel: .Some(channel_id),
+        muted: opts.self_mute,
+        deafened: opts.self_deaf,
+    }
+}
+
+/// Prepare a Gateway Opcode 4 command to disconnect from voice in `guild_id` and clear local handshake state.
+pub fn VoiceManager.leave(mut m: VoiceManager, guild_id: sanguicord.GuildId) -> sanguicord.GatewayCommand {
+    if find_slot(m, guild_id) is .Some(idx) {
+        if (try m.slots.remove(idx)) is .Ok(_) {}
+    }
+    sanguicord.GatewayCommand.Voice {
+        guild: guild_id,
+        channel: .None,
+        muted: false,
+        deafened: false,
+    }
+}
+
+/// Query the current voice handshake or connection state for `guild_id`.
+pub fn VoiceManager.state_for(m: VoiceManager, guild_id: sanguicord.GuildId) -> VoiceJoinState {
+    let .Some(idx) = find_slot(m, guild_id) else { return .Disconnected }
+    let slot = m.slots[idx]
+    if slot.migrating { return .Migrating }
+    if slot.connected { return .Ready }
+    if slot.channel_id is .None { return .Disconnected }
+    if slot.session_id is .None { return .WaitingForState }
+    if slot.server is .None { return .WaitingForServer }
+    .Ready
+}
+
+/// Return the voice channel ID currently tracked for `guild_id`, if joined.
+pub fn VoiceManager.channel_for(m: VoiceManager, guild_id: sanguicord.GuildId) -> Option<sanguicord.ChannelId> {
+    let .Some(idx) = find_slot(m, guild_id) else { return .None }
+    m.slots[idx].channel_id
+}
+
+priv fn try_emit_credentials(mut m: VoiceManager, idx: u64, is_migration: bool) -> VoiceManagerAction {
+    let .Some(uid) = m.self_id else { return .None }
+    let .Some(sess) = m.slots[idx].session_id else { return .None }
+    let .Some(srv) = m.slots[idx].server else { return .None }
+    let .Ok(creds) = try VoiceCredentials.from_server(uid, sess, srv) else { return .None }
+    m.slots[idx].connected = true
+    m.slots[idx].migrating = false
+    if is_migration { return .Migrate(move creds) }
+    .Connect(move creds)
+}
+
+/// Process a `VOICE_STATE_UPDATE` event and emit `Connect` or `Disconnect` when the bot's state transitions.
+pub fn VoiceManager.on_voice_state(mut m: VoiceManager, state: sanguicord.VoiceState) -> VoiceManagerAction {
+    let .Some(self_id) = m.self_id else { return .None }
+    if state.user_id != self_id { return .None }
+    let .Some(guild_id) = state.guild_id else { return .None }
+    if state.channel_id is .None {
+        if find_slot(m, guild_id) is .Some(idx) {
+            if (try m.slots.remove(idx)) is .Ok(_) {}
+        }
+        return .Disconnect(guild_id)
+    }
+    let idx = ensure_slot(mut m, guild_id)
+    m.slots[idx].channel_id = state.channel_id
+    if state.session_id is .Some(sid) {
+        m.slots[idx].session_id = .Some(sid.clone())
+    }
+    if m.slots[idx].connected { return .None }
+    try_emit_credentials(mut m, idx, false)
+}
+
+/// Process a `VOICE_SERVER_UPDATE` event and emit `Connect`, `Migrate`, or `Disconnect`.
+pub fn VoiceManager.on_voice_server(mut m: VoiceManager, server: sanguicord.VoiceServer) -> VoiceManagerAction {
+    let guild_id = server.guild_id
+    let idx = ensure_slot(mut m, guild_id)
+    if server.endpoint is .None {
+        m.slots[idx].server = .None
+        m.slots[idx].connected = false
+        m.slots[idx].migrating = true
+        return .Disconnect(guild_id)
+    }
+    let was_connected = m.slots[idx].connected || m.slots[idx].migrating
+    m.slots[idx].server = .Some(server.clone())
+    try_emit_credentials(mut m, idx, was_connected)
+}
+
+/// Convenience helper feeding any Gateway `Event` (`Ready`, `VoiceStateUpdate`, `VoiceServerUpdate`) into `VoiceManager`.
+pub fn VoiceManager.on_event(mut m: VoiceManager, event: sanguicord.Event) -> VoiceManagerAction {
+    match event {
+        .Ready(r) => {
+            m.self_id = .Some(r.user.id)
+            .None
+        },
+        .VoiceStateUpdate(vs) => m.on_voice_state(vs),
+        .VoiceServerUpdate(srv) => m.on_voice_server(srv),
+        _ => .None,
+    }
+}
+
+/// Clear all tracked guild voice handshakes and drop stored session IDs and server tokens.
+pub fn VoiceManager.clear(mut m: VoiceManager) {
+    m.slots.clear()
+}

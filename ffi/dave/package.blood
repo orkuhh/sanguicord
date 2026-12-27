@@ -1,0 +1,13 @@
+Package {
+    name: "sanguicord.dave"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "sanguicord", caps: [] }
+    ]
+    ffi: Ffi {
+        symbols: ["sanguicord_dave_*"]
+        common: Link { c_sources: ["dave_shim.c"] }
+        linux: Link { libs: ["dl"] }
+    }
+}

@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_VERSION: "0.0.25"
+  BLOOD_LINUX_SHA256: "0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84"
+
+jobs:
+  sdk:
+    name: Blood SDK & FFI (Ubuntu)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Clang and LLD
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        run: |
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz" -o /tmp/blood.tar.gz
+          echo "${BLOOD_LINUX_SHA256}  /tmp/blood.tar.gz" | sha256sum -c -
+          mkdir -p "$HOME/.local/blood"
+          tar -xzf /tmp/blood.tar.gz -C "$HOME/.local/blood" --strip-components=1
+          echo "$HOME/.local/blood/bin" >> "$GITHUB_PATH"
+
+      - name: Verify toolchain and fetch locked dependencies
+        run: |
+          blood --version
+          blood pkg fetch
+
+      - name: Check, test (native, VM, release), lint, and run offline demos
+        env:
+          BLOOD_NO_VERDICT_CACHE: "1"
+        run: |
+          blood check
+          blood test --engine native
+          blood test core/ examples/ --engine vm
+          blood test --release
+          blood lint
+          blood build
+          blood run
+          blood run sanguicord.examples.board.main
+          blood run sanguicord.examples.oauth2_demo.main
+          blood run sanguicord.examples.voice_demo.main
+          blood run sanguicord.examples.collectors_demo.main
+
+  docs:
+    name: Documentation, WASM Playground & Docker
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Clang, LLD, and Chromium
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld chromium-browser
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        run: |
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz" -o /tmp/blood.tar.gz
+          echo "${BLOOD_LINUX_SHA256}  /tmp/blood.tar.gz" | sha256sum -c -
+          mkdir -p "$HOME/.local/blood"
+          tar -xzf /tmp/blood.tar.gz -C "$HOME/.local/blood" --strip-components=1
+          echo "$HOME/.local/blood/bin" >> "$GITHUB_PATH"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build and verify offline and public docs
+        env:
+          DOCS_BROWSER: /usr/bin/chromium-browser
+        run: |
+          blood pkg fetch
+          npm --prefix docs/site ci --ignore-scripts
+          npm --prefix docs/site run build
+          npm --prefix docs/site run build:public
+          npm --prefix docs/site test
+          npm --prefix docs/site run test:public
+
+      - name: Verify docs container build
+        run: docker build -f docs/Dockerfile -t sanguicord-docs:ci .

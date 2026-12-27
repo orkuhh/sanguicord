@@ -1,0 +1,105 @@
+namespace sanguicord
+
+priv fn ok_json(body: str) -> sanguicord.rest.Response {
+    sanguicord.rest.Response { status: 200, body: body.clone() }
+}
+
+test "profile edit, group DM, sticker packs, join requests, event exceptions, invites, and lobbies" {
+    let prof = User.edit_me(UserProfileEdit { username: .Some("BloodBot") })?
+    assert prof.method is .Patch && prof.path == "/api/v10/users/@me" && prof.body.contains("BloodBot")
+    let ch = ChannelId { value: 12 }
+    let uid = UserId { value: 34 }
+    let gdm = ch.add_group_dm_recipient(uid, "oauth_gdm_tok", .Some("Ada"))?
+    assert gdm.method is .Put && gdm.path == "/api/v10/channels/12/recipients/34"
+    assert ch.remove_group_dm_recipient(uid)?.method is .Delete
+    // Sticker packs
+    assert StickerPack.list()?.path == "/api/v10/sticker-packs"
+    assert StickerPack.get(StickerPackId { value: 7 })?.path == "/api/v10/sticker-packs/7"
+    let packs = ok_json(
+        r#"{"sticker_packs":[{"id":"7","name":"Wumpus","sku_id":"8","description":"Cute","stickers":[{"id":"9","name":"Wave"}]}]}"#
+    ).sticker_packs()?
+    assert packs.len() == 1 && packs[0].name == "Wumpus" && packs[0].stickers.len() == 1
+    // Guild join requests
+    let g = GuildId { value: 50 }
+    let jr_list = g.join_requests(.Some("SUBMITTED"), .Some(25))?
+    assert jr_list.path.contains("/guilds/50/requests") && jr_list.path.contains("status=SUBMITTED")
+    let jr_act = g.action_join_request(JoinRequestId { value: 99 }, .Rejected, .Some("Incomplete"))?
+    assert jr_act.method is .Patch && jr_act.body.contains("REJECTED")
+    let reqs = ok_json(
+        r#"{"guild_join_requests":[{"join_request_id":"99","guild_id":"50","user_id":"34","application_status":"SUBMITTED"}]}"#
+    ).join_requests()?
+    assert reqs.len() == 1 && reqs[0].id == JoinRequestId { value: 99 }
+    // Scheduled event exceptions
+    let ev_id = ScheduledEventId { value: 88 }
+    let ex_id = EventExceptionId { value: 77 }
+    let ex_create = g.create_event_exception(ev_id, "2026-06-01T18:00:00Z", EventExceptionPatch { is_canceled: .Some(true) })?
+    assert ex_create.method is .Post && ex_create.body.contains("\"is_canceled\":true")
+    let ex_edit = g.edit_event_exception(ev_id, ex_id, EventExceptionPatch { is_canceled: .Some(false) })?
+    assert ex_edit.method is .Patch
+    assert g.delete_event_exception(ev_id, ex_id)?.method is .Delete
+    // Invite target users
+    assert Invite.get_target_users("abc")?.path == "/api/v10/invites/abc/target-users"
+    assert Invite.add_target_user("abc", uid)?.method is .Put
+    assert Invite.remove_target_user("abc", uid)?.method is .Delete
+    assert Invite.target_users_job_status("abc")?.path == "/api/v10/invites/abc/target-users/job-status"
+    // Lobbies
+    let lob_create = Lobby.create(.Some("room_secret"), [LobbyMember { id: uid, flags: 1 }])?
+    assert lob_create.method is .Post && lob_create.path == "/api/v10/lobbies"
+    let lob_id = LobbyId { value: 600 }
+    assert Lobby.add_member(lob_id, uid, 1)?.method is .Put
+    assert Lobby.link_channel(lob_id, .Some(ch))?.method is .Patch
+    assert Lobby.send_message(lob_id, "GLHF!")?.path == "/api/v10/lobbies/600/messages"
+    let lob = ok_json(
+        r#"{"id":"600","application_id":"10","linked_channel":{"id":"12"},"members":[{"id":"34","flags":1}]}"#
+    ).lobby()?
+    assert lob.id == lob_id && lob.linked_channel_id == .Some(ch) && lob.members.len() == 1
+}
+
+priv fn on_mod_ban(move i: Interaction) -> Action { .Log("ban:${i.text("reason") ?? "none"}") }
+priv fn on_cfg_set(move i: Interaction) -> Action { .Log("cfg:${i.text("key") ?? ""}") }
+
+test "CommandGuard checks guild, permissions, roles, allowlist, and scoped cooldowns; CommandGroup routes subcommands" {
+    let session = sanguicord.gateway.Session.new(0, 0)
+    let _ = session.receive(r#"{"op":10,"d":{"heartbeat_interval":45000}}"#, 1)?
+    let _ = session.receive(r#"{"op":0,"s":1,"t":"READY","d":{"user":{"id":"2","username":"Bot","bot":true},"session_id":"s1","resume_gateway_url":"wss://gateway.discord.gg"}}"#, 2)?
+    let payload = r#"{"op":0,"s":2,"t":"INTERACTION_CREATE","d":{"id":"10","application_id":"2","type":2,"guild_id":"50","channel_id":"12","app_permissions":"2048","token":"tok","member":{"user":{"id":"34","username":"Ada"},"roles":["700"],"permissions":"4"},"data":{"id":"1","name":"admin","type":1,"options":[{"name":"config","type":2,"options":[{"name":"set","type":1,"options":[{"name":"key","type":3,"value":"prefix"}]}]}]}}}"#
+    let .Dispatch(.InteractionCreate(inter)) = session.receive(payload, 3)?
+        else { fail sanguicord.rest.DecodeError.InvalidResponse }
+    let client = Client.new(Intents {})
+    let ctx = client.context()
+    let guard = CommandGuard {
+        guild_only: true,
+        required_permissions: sanguicord.permissions.BAN_MEMBERS,
+        required_bot_permissions: sanguicord.permissions.SEND_MESSAGES,
+        allowed_roles: [RoleId { value: 700 }],
+        cooldown_ms: 5_000,
+        cooldown_scope: .Member,
+    }
+    assert inter.check_guard(guard, mut ctx, 10_000) == .Allowed
+    // Second call within 5s window is rejected with exact retry_after_ms
+    let second = inter.check_guard(guard, mut ctx, 12_000)
+    assert second == .Denied(.OnCooldown { retry_after_ms: 3_000 })
+    let .Denied(reason) = second else { fail sanguicord.rest.DecodeError.InvalidResponse }
+    assert reason.message().contains("3s")
+    // After 5s passes, allowed again
+    assert inter.check_guard(guard, mut ctx, 15_000) == .Allowed
+    // Missing role rejected
+    let strict_role = CommandGuard { allowed_roles: [RoleId { value: 999 }] }
+    assert inter.check_guard(strict_role, mut ctx, 20_000) == .Denied(.MissingRequiredRole)
+    // Declarative CommandGroup builds nested command JSON and dispatches grouped subcommand
+    let group = CommandGroup.new("admin", "Admin tools")
+        .permissions(sanguicord.permissions.BAN_MEMBERS)
+        .subcommand(SubcommandSpec {
+            name: "ban", description: "Ban a user",
+            options: [CommandOption.text("reason", "Ban reason")],
+        }, on_mod_ban)
+        .grouped("config", "Server settings", SubcommandSpec {
+            name: "set", description: "Update a key",
+            options: [CommandOption.text("key", "Setting key").required()],
+        }, on_cfg_set)
+    let cmd_json = group.command().json()?
+    assert cmd_json.contains("\"name\":\"admin\"") && cmd_json.contains("\"name\":\"config\"")
+    assert cmd_json.contains("\"name\":\"set\"")
+    let act = group.dispatch(move inter)
+    assert act is .Log("cfg:prefix")
+}

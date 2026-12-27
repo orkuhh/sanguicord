@@ -1,0 +1,42 @@
+namespace sanguicord.examples.sharded
+
+/// Build one shard's client using `zstd-stream` Gateway compression.
+pub fn shard_client(shard: sanguicord.Shard) -> sanguicord.Client {
+    let client = sanguicord.Client.new(guilds: true, guild_messages: true, message_content: true)
+    client.gateway.compression = .ZstdStream
+    client.gateway.shard = .Some(shard)
+    client.gateway.presence = .Some(sanguicord.Status.watching("shard ${shard.index}/${shard.count}"))
+    client.on_ready { move ready => .Log("Shard ready as ${ready.user.username}") }
+    client.on_message_create { move msg =>
+        if msg.is_bot() || msg.content != "!ping" { return .Ignore }
+        msg.reply("Pong!")
+    }
+    client
+}
+
+/// Opt-in multi-shard live entry reading `DISCORD_TOKEN` and launching all recommended shards automatically.
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        try {
+            sanguicord.live.run_sharded({ shard => shard_client(shard) }, sanguicord.live.ShardPlan.Auto)?
+            0u8
+        } catch {
+            sanguicord.live.TokenError.MissingToken => {
+                std.sys.Stdio.eprintln("Set DISCORD_TOKEN to a raw bot token before starting sharded mode.")
+                2u8
+            },
+            sanguicord.live.TokenError.InvalidToken => {
+                std.sys.Stdio.eprintln("DISCORD_TOKEN contains invalid characters.")
+                2u8
+            },
+            sanguicord.live.Error.NoSessions => {
+                std.sys.Stdio.eprintln("Discord session start limit exhausted.")
+                1u8
+            },
+            e => {
+                std.sys.Stdio.eprintln("Sharded bot stopped: $e")
+                1u8
+            },
+        }
+    }
+}

@@ -16,7 +16,9 @@ if (data.declarations) throw new Error('Expected the offline manual as input')
 const examples = [
   'examples/ping.blood','examples/offline.blood','examples/verify.blood',
   'examples/live.blood','examples/playground.blood','examples/board/client.blood',
-  'examples/board/offline.blood','examples/board/live.blood'
+  'examples/board/offline.blood','examples/board/live.blood',
+  'examples/webhook_server.blood','examples/sharded.blood','examples/oauth2_demo.blood',
+  'examples/voice_demo.blood','examples/collectors_demo.blood'
 ]
 const files = Object.create(null)
 for (const name of [...examples,'LICENSE','workspace.blood','package.blood','core/package.blood',

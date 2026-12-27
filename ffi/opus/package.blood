@@ -1,0 +1,10 @@
+Package {
+    name: "sanguicord.opus"
+    version: "0.1.0"
+    caps: []
+    ffi: Ffi {
+        symbols: ["sanguicord_opus_*"]
+        common: Link { c_sources: ["opus_shim.c"] }
+        linux: Link { libs: ["dl"] }
+    }
+}

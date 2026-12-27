@@ -1,0 +1,263 @@
+namespace sanguicord.live
+
+/// Atomically persist a JSON cache snapshot to `path` by writing a temporary sibling file and renaming.
+pub fn save_cache_snapshot(cache: sanguicord.Cache, path: str)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let tmp = "$path.tmp"
+    let json = cache.export_snapshot()
+    std.sys.Fs.write(tmp, std.bytes.of_str(json))?
+    std.sys.Fs.rename(tmp, path)?
+}
+
+/// Load a JSON cache snapshot from `path` into `cache`, replacing previous cached entries.
+pub fn load_cache_snapshot(mut cache: sanguicord.Cache, path: str)
+    needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { path: p, kind } => fail std.sys.IoError { path: p, kind },
+        std.Malformed { .. } => fail Error.Decode(.InvalidResponse),
+    }
+    cache.import_snapshot(text) catch { e => fail Error.Decode(e) }
+}
+
+/// Connection configuration for a Redis RESP2/RESP3 server backing `RedisCacheClient` and `RedisCacheSync`.
+pub struct RedisConfig {
+    pub host: str = "127.0.0.1",
+    pub port: u16 = 6379,
+    pub prefix: str = "sanguicord:",
+    pub password: Option<str> = .None,
+    pub db: u64 = 0,
+    pub timeout_ms: u64 = 5_000,
+}
+
+/// Encode a Redis RESP2 array command (`*N\r\n$len\r\narg\r\n...`).
+pub fn encode_resp_command(args: Vec<str>) -> str {
+    let out = "*${args.len()}\r\n"
+    for arg in args {
+        let n = arg.len()
+        out.push("$")
+        out.push("$n\r\n")
+        out.push(arg)
+        out.push("\r\n")
+    }
+    out
+}
+
+priv fn parse_redis_addr(host: str, port: u16) -> std.sys.SocketAddr fails { Error } {
+    if host == "localhost" { return std.sys.SocketAddr.localhost(port) }
+    if (try std.sys.Ipv4Addr.parse(host)) is .Ok(v4) {
+        return std.sys.SocketAddr.V4 { ip: v4, port }
+    }
+    if (try std.sys.Ipv6Addr.parse(host)) is .Ok(v6) {
+        return std.sys.SocketAddr.V6 { ip: v6, port }
+    }
+    fail .InvalidConfig
+}
+
+priv fn read_line_crlf(fd: std.os.Fd, mut buf: std.bytes.Bytes) -> str
+    needs { std.sys.Net } fails { Error } {
+    loop {
+        let view = buf.view_of()
+        let found: Option<u64> = .None
+        if view.len() >= 2 {
+            for i in 0..(view.len() - 1) {
+                if view[i] == 13u8 && view[i + 1] == 10u8 { found = .Some(i); break }
+            }
+        }
+        if found is .Some(idx) {
+            let line = std.text.from_utf8_slice(view[0..idx]) ?? fail .HttpTransport
+            buf.consume(idx + 2)
+            return line
+        }
+        let n = std.sys.Net.recv_upto(fd, mut buf, 4096) ?? fail .HttpTransport
+        if n == 0 { fail .HttpTransport }
+    }
+}
+
+priv fn read_exact_bytes(fd: std.os.Fd, mut buf: std.bytes.Bytes, count: u64) -> str
+    needs { std.sys.Net } fails { Error } {
+    while buf.len() < count + 2 {
+        let n = std.sys.Net.recv_upto(fd, mut buf, 4096) ?? fail .HttpTransport
+        if n == 0 { fail .HttpTransport }
+    }
+    let text = std.text.from_utf8_slice(buf.view_of()[0..count]) ?? fail .HttpTransport
+    buf.consume(count + 2)
+    text
+}
+
+priv fn read_resp_reply(fd: std.os.Fd) -> Option<str> needs { std.sys.Net } fails { Error } {
+    let buf = std.bytes.Bytes.new()
+    let line = read_line_crlf(fd, mut buf)?
+    if line.is_empty() { fail .HttpTransport }
+    let tag = line.byte(0)
+    let rest = line[1..line.len()].clone()
+    if tag == '+' || tag == ':' { return .Some(move rest) }
+    if tag == '-' { fail .HttpTransport }
+    if tag == '$' {
+        let len_i = std.num.parse_i64(rest) ?? fail .HttpTransport
+        if len_i < 0 { return .None }
+        return .Some(read_exact_bytes(fd, mut buf, len_i.to_u64())?)
+    }
+    .Some(move rest)
+}
+
+/// Linear TCP client talking RESP2 to a Redis server for cross-shard cache replication and snapshots.
+pub linear struct RedisCacheClient {
+    priv fd: std.os.Fd,
+    priv prefix: str,
+}
+
+/// Connect to a Redis server using `cfg`, authenticating and selecting the database when configured.
+pub fn RedisCacheClient.connect(cfg: RedisConfig) -> RedisCacheClient
+    needs { std.sys.Net } fails { Error } {
+    let addr = parse_redis_addr(cfg.host, cfg.port)?
+    let sec = (cfg.timeout_ms / 1000).to_i64()
+    let nsec = ((cfg.timeout_ms % 1000) * 1_000_000).to_i64()
+    let fd = std.sys.Net.connect(addr, .Some(std.os.Timespec { sec, nsec })) ?? fail .HttpTransport
+    let client = RedisCacheClient { fd: move fd, prefix: cfg.prefix.clone() }
+    let init_res = try {
+        if cfg.password is .Some(pass) {
+            let auth_wire = encode_resp_command(["AUTH", pass.clone()])
+            defer std.text.zeroize(mut auth_wire)
+            std.sys.Net.send(client.fd, std.bytes.of_str(auth_wire).view_of()) ?? fail Error.HttpTransport
+            let _ = read_resp_reply(client.fd)?
+        }
+        if cfg.db > 0 {
+            let _ = client.command(["SELECT", "${cfg.db}"])?
+        }
+        let pong = client.command(["PING"])?
+        if pong != .Some("PONG") { fail Error.HttpTransport }
+    }
+    if init_res is .Err(err) {
+        client.close()
+        fail err
+    }
+    move client
+}
+
+/// Execute a single RESP2 command against Redis and return the decoded string reply (or `.None` for nil).
+pub fn RedisCacheClient.command(client: RedisCacheClient, args: Vec<str>)
+    -> Option<str> needs { std.sys.Net } fails { Error } {
+    let wire = encode_resp_command(args)
+    std.sys.Net.send(client.fd, std.bytes.of_str(wire).view_of()) ?? fail .HttpTransport
+    read_resp_reply(client.fd)?
+}
+
+priv fn delta_summary_json(delta: sanguicord.CacheDelta) -> (str, str, Option<str>) {
+    match delta {
+        .ClearAll => ("__clear__", "", .None),
+        .UpsertGuild(g) => {
+            let obj = sanguicord.internal.Object.new()
+            obj.put("id", "${g.id.value}"); obj.put("name", g.name); obj.put("unavailable", g.unavailable)
+            ("guilds", "${g.id.value}", .Some(obj.finish()))
+        },
+        .RemoveGuild { guild_id, .. } => ("guilds", "${guild_id.value}", .None),
+        .UpsertChannel(ch) => {
+            let obj = sanguicord.internal.Object.new()
+            obj.put("id", "${ch.id.value}"); obj.put("type", ch.kind)
+            if ch.name is .Some(n) { obj.put("name", n) }
+            if ch.guild_id is .Some(g) { obj.put("guild_id", "${g.value}") }
+            ("channels", "${ch.id.value}", .Some(obj.finish()))
+        },
+        .RemoveChannel(id) => ("channels", "${id.value}", .None),
+        .UpsertRole(r) => {
+            let obj = sanguicord.internal.Object.new()
+            obj.put("id", "${r.id.value}"); obj.put("guild_id", "${r.guild_id.value}")
+            obj.put("name", r.name); obj.put("permissions", "${r.permissions}")
+            ("roles", "${r.id.value}", .Some(obj.finish()))
+        },
+        .RemoveRole(del) => ("roles", "${del.role_id.value}", .None),
+        .UpsertUser(u) => {
+            let obj = sanguicord.internal.Object.new()
+            obj.put("id", "${u.id.value}"); obj.put("username", u.username); obj.put("bot", u.bot)
+            ("users", "${u.id.value}", .Some(obj.finish()))
+        },
+        .UpsertMember(m) => {
+            let obj = sanguicord.internal.Object.new()
+            obj.put("guild_id", "${m.guild_id.value}"); obj.put("user_id", "${m.user.id.value}")
+            if m.nick is .Some(n) { obj.put("nick", n) }
+            ("members", "${m.guild_id.value}:${m.user.id.value}", .Some(obj.finish()))
+        },
+        .RemoveMember(k) => ("members", "${k.guild_id.value}:${k.user_id.value}", .None),
+        .UpsertMessage(m) => {
+            let obj = sanguicord.internal.Object.new()
+            obj.put("id", "${m.id.value}"); obj.put("channel_id", "${m.channel_id.value}")
+            obj.put("author_id", "${m.author.id.value}"); obj.put("content", m.content)
+            ("messages", "${m.id.value}", .Some(obj.finish()))
+        },
+        .PatchMessage(p) => {
+            let obj = sanguicord.internal.Object.new()
+            obj.put("id", "${p.id.value}"); obj.put("channel_id", "${p.channel_id.value}")
+            if p.content is .Some(c) { obj.put("content", c) }
+            ("messages", "${p.id.value}", .Some(obj.finish()))
+        },
+        .RemoveMessage(id) => ("messages", "${id.value}", .None),
+        .UpsertVoiceState(v) => {
+            let gid = if v.guild_id is .Some(g) { g.value } else { 0u64 }
+            let obj = sanguicord.internal.Object.new()
+            obj.put("guild_id", "$gid"); obj.put("user_id", "${v.user_id.value}")
+            if v.channel_id is .Some(c) { obj.put("channel_id", "${c.value}") }
+            ("voices", "$gid:${v.user_id.value}", .Some(obj.finish()))
+        },
+        .RemoveVoiceState(k) => ("voices", "${k.guild_id.value}:${k.user_id.value}", .None),
+        .UpsertPresence(p) => {
+            let gid = if p.guild_id is .Some(g) { g.value } else { 0u64 }
+            let obj = sanguicord.internal.Object.new()
+            obj.put("user_id", "${p.user_id.value}"); obj.put("status", p.status)
+            ("presences", "$gid:${p.user_id.value}", .Some(obj.finish()))
+        },
+        .RemovePresence(k) => ("presences", "${k.guild_id.value}:${k.user_id.value}", .None),
+    }
+}
+
+/// Apply one `CacheDelta` to Redis hashes (`HSET`, `HDEL`, or `DEL` on `ClearAll`).
+pub fn RedisCacheClient.apply_delta(client: RedisCacheClient, delta: sanguicord.CacheDelta)
+    needs { std.sys.Net } fails { Error } {
+    let (bucket, field, value) = delta_summary_json(delta)
+    if bucket == "__clear__" {
+        let p = client.prefix
+        let _ = client.command([
+            "DEL", "${p}guilds", "${p}channels", "${p}roles", "${p}users",
+            "${p}members", "${p}messages", "${p}voices", "${p}presences",
+        ])?
+        return
+    }
+    let key = "${client.prefix}$bucket"
+    if value is .Some(json) {
+        let _ = client.command(["HSET", key, field, json])?
+    } else {
+        let _ = client.command(["HDEL", key, field])?
+    }
+}
+
+/// Store a complete JSON cache snapshot under `<prefix><key>` in Redis.
+pub fn RedisCacheClient.save_snapshot(client: RedisCacheClient, key: str, cache: sanguicord.Cache)
+    needs { std.sys.Net } fails { Error } {
+    let _ = client.command(["SET", "${client.prefix}$key", cache.export_snapshot()])?
+}
+
+/// Load a previously saved JSON cache snapshot from `<prefix><key>` in Redis into `cache`.
+pub fn RedisCacheClient.load_snapshot(client: RedisCacheClient, key: str, mut cache: sanguicord.Cache)
+    needs { std.sys.Net } fails { Error } {
+    let .Some(json) = client.command(["GET", "${client.prefix}$key"])? else {
+        fail .Decode(.Empty)
+    }
+    cache.import_snapshot(json) catch { e => fail .Decode(e) }
+}
+
+/// Close the underlying Redis TCP socket cleanly.
+pub fn RedisCacheClient.close(move client: RedisCacheClient) needs { std.sys.Net } {
+    let RedisCacheClient { fd, prefix: _ } = move client
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// Concrete `CacheSync` layer streaming every Gateway `CacheDelta` to a Redis server over TCP.
+pub layer RedisCacheSync(cfg: RedisConfig): sanguicord.CacheSync
+    needs { std.sys.Net, std.sys.Stdio } fails { Error } {
+    let client: RedisCacheClient = RedisCacheClient.connect(cfg)?
+    defer RedisCacheClient.close(move client)
+    fn on_delta(delta: sanguicord.CacheDelta) {
+        client.apply_delta(delta) catch { e =>
+            std.sys.Stdio.eprintln("Sanguicord RedisCacheSync error: $e")
+        }
+    }
+}

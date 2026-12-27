@@ -484,3 +484,48 @@ pub fn Response.vanity_url(response: Response) -> sanguicord.VanityUrl fails { D
     let data = document(response)?
     sanguicord.gateway.vanity_url(data) ?? fail .InvalidResponse
 }
+
+/// Decode a single Discord sticker pack from this HTTP response.
+pub fn Response.sticker_pack(response: Response) -> sanguicord.StickerPack fails { DecodeError } {
+    let data = document(response)?
+    sanguicord.gateway.sticker_pack(data) ?? fail .InvalidResponse
+}
+
+/// Decode a list of Discord sticker packs from `{ "sticker_packs": [...] }` or a bare array.
+pub fn Response.sticker_packs(response: Response) -> Vec<sanguicord.StickerPack> fails { DecodeError } {
+    let root = document(response)?
+    let items = if (try root.opt_field("sticker_packs")) is .Ok(.Some(list)) { list } else { document(response)? }
+    let result: Vec<sanguicord.StickerPack> = []
+    loop {
+        let next = items.next_elem() ?? fail .InvalidResponse
+        let .Some(item) = next else { break }
+        result.push(sanguicord.gateway.sticker_pack(item) ?? fail .InvalidResponse)
+    }
+    result
+}
+
+/// Decode a single guild join request from this HTTP response.
+pub fn Response.join_request(response: Response) -> sanguicord.GuildJoinRequest fails { DecodeError } {
+    let data = document(response)?
+    sanguicord.gateway.join_request(data) ?? fail .InvalidResponse
+}
+
+/// Decode guild join requests from `{ "guild_join_requests": [...] }` or a bare array.
+pub fn Response.join_requests(response: Response) -> Vec<sanguicord.GuildJoinRequest> fails { DecodeError } {
+    let root = document(response)?
+    let items = if (try root.opt_field("guild_join_requests")) is .Ok(.Some(list)) { list }
+        else { document(response)? }
+    let result: Vec<sanguicord.GuildJoinRequest> = []
+    loop {
+        let next = items.next_elem() ?? fail .InvalidResponse
+        let .Some(item) = next else { break }
+        result.push(sanguicord.gateway.join_request(item) ?? fail .InvalidResponse)
+    }
+    result
+}
+
+/// Decode a Discord Social SDK lobby object from this HTTP response.
+pub fn Response.lobby(response: Response) -> sanguicord.Lobby fails { DecodeError } {
+    let data = document(response)?
+    sanguicord.gateway.lobby(data) ?? fail .InvalidResponse
+}

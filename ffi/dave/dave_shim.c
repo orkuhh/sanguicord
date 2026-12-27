@@ -1,0 +1,343 @@
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#if defined(_WIN32) || defined(_WIN64)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+typedef HMODULE dyn_lib_t;
+static dyn_lib_t open_lib(const char* name) { return LoadLibraryA(name); }
+static void* find_sym(dyn_lib_t lib, const char* sym) { return (void*)GetProcAddress(lib, sym); }
+static void close_lib(dyn_lib_t lib) { if (lib) FreeLibrary(lib); }
+#else
+#include <dlfcn.h>
+typedef void* dyn_lib_t;
+static dyn_lib_t open_lib(const char* name) { return dlopen(name, RTLD_NOW | RTLD_LOCAL); }
+static void* find_sym(dyn_lib_t lib, const char* sym) { return dlsym(lib, sym); }
+static void close_lib(dyn_lib_t lib) { if (lib) dlclose(lib); }
+#endif
+
+typedef void* DAVESessionHandle;
+typedef void* DAVECommitResultHandle;
+typedef void* DAVEWelcomeResultHandle;
+typedef void* DAVEKeyRatchetHandle;
+typedef void* DAVEEncryptorHandle;
+typedef void* DAVEDecryptorHandle;
+typedef void (*DAVEMLSFailureCallback)(const char* source, const char* reason, void* userData);
+
+typedef uint16_t (*fn_max_ver)(void);
+typedef void (*fn_free)(void* ptr);
+typedef DAVESessionHandle (*fn_sess_create)(void*, const char*, DAVEMLSFailureCallback, void*);
+typedef void (*fn_sess_destroy)(DAVESessionHandle);
+typedef void (*fn_sess_init)(DAVESessionHandle, uint16_t, uint64_t, const char*);
+typedef void (*fn_sess_reset)(DAVESessionHandle);
+typedef void (*fn_sess_set_ext)(DAVESessionHandle, const uint8_t*, size_t);
+typedef void (*fn_sess_add_user)(DAVESessionHandle, const char*);
+typedef void (*fn_sess_rem_user)(DAVESessionHandle, const char*);
+typedef void (*fn_sess_key_pkg)(DAVESessionHandle, uint8_t**, size_t*);
+typedef void (*fn_sess_proposals)(DAVESessionHandle, const uint8_t*, size_t, uint8_t**, size_t*);
+typedef DAVECommitResultHandle (*fn_sess_commit)(DAVESessionHandle, const uint8_t*, size_t);
+typedef bool (*fn_commit_failed)(DAVECommitResultHandle);
+typedef bool (*fn_commit_ignored)(DAVECommitResultHandle);
+typedef void (*fn_commit_destroy)(DAVECommitResultHandle);
+typedef DAVEWelcomeResultHandle (*fn_sess_welcome)(DAVESessionHandle, const uint8_t*, size_t);
+typedef void (*fn_welcome_destroy)(DAVEWelcomeResultHandle);
+typedef DAVEKeyRatchetHandle (*fn_sess_ratchet)(DAVESessionHandle, const char*);
+typedef void (*fn_ratchet_destroy)(DAVEKeyRatchetHandle);
+typedef DAVEEncryptorHandle (*fn_enc_create)(void);
+typedef void (*fn_enc_destroy)(DAVEEncryptorHandle);
+typedef void (*fn_enc_set_ratchet)(DAVEEncryptorHandle, DAVEKeyRatchetHandle);
+typedef void (*fn_enc_set_pass)(DAVEEncryptorHandle, bool);
+typedef void (*fn_enc_assign)(DAVEEncryptorHandle, uint32_t, int);
+typedef int (*fn_enc_encrypt)(DAVEEncryptorHandle, int, uint32_t, const uint8_t*, size_t,
+    uint8_t*, size_t, size_t*);
+typedef DAVEDecryptorHandle (*fn_dec_create)(void);
+typedef void (*fn_dec_destroy)(DAVEDecryptorHandle);
+typedef void (*fn_dec_set_ratchet)(DAVEDecryptorHandle, DAVEKeyRatchetHandle);
+typedef void (*fn_dec_set_pass)(DAVEDecryptorHandle, bool);
+typedef int (*fn_dec_decrypt)(DAVEDecryptorHandle, int, const uint8_t*, size_t,
+    uint8_t*, size_t, size_t*);
+
+static dyn_lib_t g_dave_lib = NULL;
+static fn_max_ver g_max_ver = NULL;
+static fn_free g_free = NULL;
+static fn_sess_create g_sess_create = NULL;
+static fn_sess_destroy g_sess_destroy = NULL;
+static fn_sess_init g_sess_init = NULL;
+static fn_sess_reset g_sess_reset = NULL;
+static fn_sess_set_ext g_sess_set_ext = NULL;
+static fn_sess_add_user g_sess_add_user = NULL;
+static fn_sess_rem_user g_sess_rem_user = NULL;
+static fn_sess_key_pkg g_sess_key_pkg = NULL;
+static fn_sess_proposals g_sess_proposals = NULL;
+static fn_sess_commit g_sess_commit = NULL;
+static fn_commit_failed g_commit_failed = NULL;
+static fn_commit_ignored g_commit_ignored = NULL;
+static fn_commit_destroy g_commit_destroy = NULL;
+static fn_sess_welcome g_sess_welcome = NULL;
+static fn_welcome_destroy g_welcome_destroy = NULL;
+static fn_sess_ratchet g_sess_ratchet = NULL;
+static fn_ratchet_destroy g_ratchet_destroy = NULL;
+static fn_enc_create g_enc_create = NULL;
+static fn_enc_destroy g_enc_destroy = NULL;
+static fn_enc_set_ratchet g_enc_set_ratchet = NULL;
+static fn_enc_set_pass g_enc_set_pass = NULL;
+static fn_enc_assign g_enc_assign = NULL;
+static fn_enc_encrypt g_enc_encrypt = NULL;
+static fn_dec_create g_dec_create = NULL;
+static fn_dec_destroy g_dec_destroy = NULL;
+static fn_dec_set_ratchet g_dec_set_ratchet = NULL;
+static fn_dec_set_pass g_dec_set_pass = NULL;
+static fn_dec_decrypt g_dec_decrypt = NULL;
+
+static char* dup_cstr(const uint8_t* ptr, size_t len) {
+    char* out = (char*)malloc(len + 1);
+    if (!out) return NULL;
+    if (len > 0 && ptr) memcpy(out, ptr, len);
+    out[len] = '\0';
+    return out;
+}
+
+static int32_t bind_dave_symbols(dyn_lib_t lib) {
+    fn_max_ver mv = (fn_max_ver)find_sym(lib, "daveMaxSupportedProtocolVersion");
+    fn_free fr = (fn_free)find_sym(lib, "daveFree");
+    fn_sess_create sc = (fn_sess_create)find_sym(lib, "daveSessionCreate");
+    fn_sess_destroy sd = (fn_sess_destroy)find_sym(lib, "daveSessionDestroy");
+    fn_sess_init si = (fn_sess_init)find_sym(lib, "daveSessionInit");
+    fn_sess_reset sr = (fn_sess_reset)find_sym(lib, "daveSessionReset");
+    fn_sess_set_ext se = (fn_sess_set_ext)find_sym(lib, "daveSessionSetExternalSender");
+    fn_sess_add_user sau = (fn_sess_add_user)find_sym(lib, "daveSessionAddRecognizedUser");
+    fn_sess_rem_user sru = (fn_sess_rem_user)find_sym(lib, "daveSessionRemoveRecognizedUser");
+    fn_sess_key_pkg skp = (fn_sess_key_pkg)find_sym(lib, "daveSessionGetMarshalledKeyPackage");
+    fn_sess_proposals sp = (fn_sess_proposals)find_sym(lib, "daveSessionProcessProposals");
+    fn_sess_commit scm = (fn_sess_commit)find_sym(lib, "daveSessionProcessCommit");
+    fn_commit_failed cf = (fn_commit_failed)find_sym(lib, "daveCommitResultIsFailed");
+    fn_commit_ignored ci = (fn_commit_ignored)find_sym(lib, "daveCommitResultIsIgnored");
+    fn_commit_destroy cd = (fn_commit_destroy)find_sym(lib, "daveCommitResultDestroy");
+    fn_sess_welcome sw = (fn_sess_welcome)find_sym(lib, "daveSessionProcessWelcome");
+    fn_welcome_destroy wd = (fn_welcome_destroy)find_sym(lib, "daveWelcomeResultDestroy");
+    fn_sess_ratchet srt = (fn_sess_ratchet)find_sym(lib, "daveSessionGetKeyRatchet");
+    fn_ratchet_destroy rd = (fn_ratchet_destroy)find_sym(lib, "daveKeyRatchetDestroy");
+    fn_enc_create ec = (fn_enc_create)find_sym(lib, "daveEncryptorCreate");
+    fn_enc_destroy ed = (fn_enc_destroy)find_sym(lib, "daveEncryptorDestroy");
+    fn_enc_set_ratchet esr = (fn_enc_set_ratchet)find_sym(lib, "daveEncryptorSetKeyRatchet");
+    fn_enc_set_pass esp = (fn_enc_set_pass)find_sym(lib, "daveEncryptorSetPassthroughMode");
+    fn_enc_assign ea = (fn_enc_assign)find_sym(lib, "daveEncryptorAssignSsrcToCodec");
+    fn_enc_encrypt ee = (fn_enc_encrypt)find_sym(lib, "daveEncryptorEncrypt");
+    fn_dec_create dc = (fn_dec_create)find_sym(lib, "daveDecryptorCreate");
+    fn_dec_destroy dd = (fn_dec_destroy)find_sym(lib, "daveDecryptorDestroy");
+    fn_dec_set_ratchet dsr = (fn_dec_set_ratchet)find_sym(lib, "daveDecryptorTransitionToKeyRatchet");
+    fn_dec_set_pass dsp = (fn_dec_set_pass)find_sym(lib, "daveDecryptorTransitionToPassthroughMode");
+    fn_dec_decrypt de = (fn_dec_decrypt)find_sym(lib, "daveDecryptorDecrypt");
+    if (!mv || !fr || !sc || !sd || !si || !sr || !se || !skp || !sp || !scm || !cf || !ci ||
+        !cd || !sw || !wd || !srt || !rd || !ec || !ed || !esr || !esp || !ea || !ee ||
+        !dc || !dd || !dsr || !dsp || !de) {
+        return -2;
+    }
+    if (g_dave_lib && g_dave_lib != lib) close_lib(g_dave_lib);
+    g_dave_lib = lib;
+    g_max_ver = mv; g_free = fr;
+    g_sess_create = sc; g_sess_destroy = sd; g_sess_init = si; g_sess_reset = sr;
+    g_sess_set_ext = se; g_sess_add_user = sau; g_sess_rem_user = sru;
+    g_sess_key_pkg = skp; g_sess_proposals = sp; g_sess_commit = scm;
+    g_commit_failed = cf; g_commit_ignored = ci; g_commit_destroy = cd;
+    g_sess_welcome = sw; g_welcome_destroy = wd;
+    g_sess_ratchet = srt; g_ratchet_destroy = rd;
+    g_enc_create = ec; g_enc_destroy = ed; g_enc_set_ratchet = esr;
+    g_enc_set_pass = esp; g_enc_assign = ea; g_enc_encrypt = ee;
+    g_dec_create = dc; g_dec_destroy = dd; g_dec_set_ratchet = dsr;
+    g_dec_set_pass = dsp; g_dec_decrypt = de;
+    return 0;
+}
+
+int32_t sanguicord_dave_load(const uint8_t* path, size_t path_len) {
+    if (path && path_len > 0) {
+        char* cpath = dup_cstr(path, path_len);
+        if (!cpath) return -1;
+        dyn_lib_t lib = open_lib(cpath);
+        free(cpath);
+        if (!lib) return -1;
+        int32_t rc = bind_dave_symbols(lib);
+        if (rc != 0) close_lib(lib);
+        return rc;
+    }
+    if (g_dave_lib) return 0;
+#if defined(_WIN32) || defined(_WIN64)
+    const char* candidates[] = { "dave.dll", "libdave.dll", NULL };
+#elif defined(__APPLE__)
+    const char* candidates[] = { "libdave.dylib", "/opt/homebrew/lib/libdave.dylib", NULL };
+#else
+    const char* candidates[] = { "libdave.so", NULL };
+#endif
+    for (int i = 0; candidates[i] != NULL; ++i) {
+        dyn_lib_t lib = open_lib(candidates[i]);
+        if (lib) {
+            int32_t rc = bind_dave_symbols(lib);
+            if (rc == 0) return 0;
+            close_lib(lib);
+        }
+    }
+    return -1;
+}
+
+int32_t sanguicord_dave_is_loaded(void) { return g_dave_lib != NULL ? 1 : 0; }
+uint16_t sanguicord_dave_max_version(void) { return g_max_ver ? g_max_ver() : 0; }
+
+uint64_t sanguicord_dave_session_create(const uint8_t* auth_id, size_t auth_len) {
+    if (!g_sess_create) return 0;
+    char* sid = (auth_id && auth_len > 0) ? dup_cstr(auth_id, auth_len) : NULL;
+    DAVESessionHandle h = g_sess_create(NULL, sid, NULL, NULL);
+    free(sid);
+    return (uint64_t)(uintptr_t)h;
+}
+
+void sanguicord_dave_session_destroy(uint64_t h) {
+    if (h != 0 && g_sess_destroy) g_sess_destroy((DAVESessionHandle)(uintptr_t)h);
+}
+
+int32_t sanguicord_dave_session_init(uint64_t h, uint16_t ver, uint64_t group_id,
+    const uint8_t* user_id, size_t user_len) {
+    if (h == 0 || !g_sess_init || !user_id || user_len == 0) return -1;
+    char* uid = dup_cstr(user_id, user_len);
+    if (!uid) return -1;
+    g_sess_init((DAVESessionHandle)(uintptr_t)h, ver, group_id, uid);
+    free(uid);
+    return 0;
+}
+
+void sanguicord_dave_session_reset(uint64_t h) {
+    if (h != 0 && g_sess_reset) g_sess_reset((DAVESessionHandle)(uintptr_t)h);
+}
+
+int32_t sanguicord_dave_session_set_external_sender(uint64_t h, const uint8_t* data, size_t len) {
+    if (h == 0 || !g_sess_set_ext || !data || len == 0) return -1;
+    g_sess_set_ext((DAVESessionHandle)(uintptr_t)h, data, len);
+    return 0;
+}
+
+int32_t sanguicord_dave_session_add_user(uint64_t h, const uint8_t* user_id, size_t len) {
+    if (h == 0 || !g_sess_add_user || !user_id || len == 0) return -1;
+    char* uid = dup_cstr(user_id, len);
+    if (!uid) return -1;
+    g_sess_add_user((DAVESessionHandle)(uintptr_t)h, uid);
+    free(uid);
+    return 0;
+}
+
+int32_t sanguicord_dave_session_remove_user(uint64_t h, const uint8_t* user_id, size_t len) {
+    if (h == 0 || !g_sess_rem_user || !user_id || len == 0) return -1;
+    char* uid = dup_cstr(user_id, len);
+    if (!uid) return -1;
+    g_sess_rem_user((DAVESessionHandle)(uintptr_t)h, uid);
+    free(uid);
+    return 0;
+}
+
+int32_t sanguicord_dave_session_key_package(uint64_t h, uint8_t* out, size_t out_cap) {
+    if (h == 0 || !g_sess_key_pkg || !g_free || !out) return -1;
+    uint8_t* pkg = NULL;
+    size_t len = 0;
+    g_sess_key_pkg((DAVESessionHandle)(uintptr_t)h, &pkg, &len);
+    if (!pkg || len == 0) { if (pkg) g_free(pkg); return 0; }
+    if (len > out_cap || len > 0x7FFFFFFF) { g_free(pkg); return -2; }
+    memcpy(out, pkg, len);
+    g_free(pkg);
+    return (int32_t)len;
+}
+
+int32_t sanguicord_dave_session_process_proposals(uint64_t h, const uint8_t* data, size_t len,
+    uint8_t* out, size_t out_cap) {
+    if (h == 0 || !g_sess_proposals || !g_free || !data || !out) return -1;
+    uint8_t* cw = NULL;
+    size_t cw_len = 0;
+    g_sess_proposals((DAVESessionHandle)(uintptr_t)h, data, len, &cw, &cw_len);
+    if (!cw || cw_len == 0) { if (cw) g_free(cw); return 0; }
+    if (cw_len > out_cap || cw_len > 0x7FFFFFFF) { g_free(cw); return -2; }
+    memcpy(out, cw, cw_len);
+    g_free(cw);
+    return (int32_t)cw_len;
+}
+
+int32_t sanguicord_dave_session_process_commit(uint64_t h, const uint8_t* data, size_t len) {
+    if (h == 0 || !g_sess_commit || !data) return -1;
+    DAVECommitResultHandle res = g_sess_commit((DAVESessionHandle)(uintptr_t)h, data, len);
+    if (!res) return -1;
+    int32_t status = g_commit_failed(res) ? -1 : (g_commit_ignored(res) ? 1 : 0);
+    g_commit_destroy(res);
+    return status;
+}
+
+int32_t sanguicord_dave_session_process_welcome(uint64_t h, const uint8_t* data, size_t len) {
+    if (h == 0 || !g_sess_welcome || !data) return -1;
+    DAVEWelcomeResultHandle res = g_sess_welcome((DAVESessionHandle)(uintptr_t)h, data, len);
+    if (!res) return -1;
+    g_welcome_destroy(res);
+    return 0;
+}
+
+uint64_t sanguicord_dave_encryptor_create(void) {
+    return g_enc_create ? (uint64_t)(uintptr_t)g_enc_create() : 0;
+}
+
+void sanguicord_dave_encryptor_destroy(uint64_t h) {
+    if (h != 0 && g_enc_destroy) g_enc_destroy((DAVEEncryptorHandle)(uintptr_t)h);
+}
+
+int32_t sanguicord_dave_encryptor_bind_ratchet(uint64_t enc, uint64_t sess,
+    const uint8_t* user_id, size_t len, uint32_t ssrc) {
+    if (enc == 0 || sess == 0 || !g_sess_ratchet || !g_enc_set_ratchet || !user_id || len == 0) return -1;
+    char* uid = dup_cstr(user_id, len);
+    if (!uid) return -1;
+    DAVEKeyRatchetHandle r = g_sess_ratchet((DAVESessionHandle)(uintptr_t)sess, uid);
+    free(uid);
+    if (!r) return -1;
+    g_enc_assign((DAVEEncryptorHandle)(uintptr_t)enc, ssrc, 1 /* DAVE_CODEC_OPUS */);
+    g_enc_set_ratchet((DAVEEncryptorHandle)(uintptr_t)enc, r);
+    g_enc_set_pass((DAVEEncryptorHandle)(uintptr_t)enc, false);
+    g_ratchet_destroy(r);
+    return 0;
+}
+
+int32_t sanguicord_dave_encryptor_encrypt_opus(uint64_t enc, uint32_t ssrc,
+    const uint8_t* plain, size_t plain_len, uint8_t* out, size_t out_cap) {
+    if (enc == 0 || !g_enc_encrypt || !plain || !out) return -1;
+    size_t written = 0;
+    int rc = g_enc_encrypt((DAVEEncryptorHandle)(uintptr_t)enc, 0 /* AUDIO */, ssrc,
+        plain, plain_len, out, out_cap, &written);
+    if (rc != 0 || written > 0x7FFFFFFF) return -1;
+    return (int32_t)written;
+}
+
+uint64_t sanguicord_dave_decryptor_create(void) {
+    return g_dec_create ? (uint64_t)(uintptr_t)g_dec_create() : 0;
+}
+
+void sanguicord_dave_decryptor_destroy(uint64_t h) {
+    if (h != 0 && g_dec_destroy) g_dec_destroy((DAVEDecryptorHandle)(uintptr_t)h);
+}
+
+int32_t sanguicord_dave_decryptor_bind_ratchet(uint64_t dec, uint64_t sess,
+    const uint8_t* user_id, size_t len) {
+    if (dec == 0 || sess == 0 || !g_sess_ratchet || !g_dec_set_ratchet || !user_id || len == 0) return -1;
+    char* uid = dup_cstr(user_id, len);
+    if (!uid) return -1;
+    DAVEKeyRatchetHandle r = g_sess_ratchet((DAVESessionHandle)(uintptr_t)sess, uid);
+    free(uid);
+    if (!r) return -1;
+    g_dec_set_ratchet((DAVEDecryptorHandle)(uintptr_t)dec, r);
+    g_dec_set_pass((DAVEDecryptorHandle)(uintptr_t)dec, false);
+    g_ratchet_destroy(r);
+    return 0;
+}
+
+int32_t sanguicord_dave_decryptor_decrypt_opus(uint64_t dec,
+    const uint8_t* cipher, size_t cipher_len, uint8_t* out, size_t out_cap) {
+    if (dec == 0 || !g_dec_decrypt || !cipher || !out) return -1;
+    size_t written = 0;
+    int rc = g_dec_decrypt((DAVEDecryptorHandle)(uintptr_t)dec, 0 /* AUDIO */,
+        cipher, cipher_len, out, out_cap, &written);
+    if (rc != 0 || written > 0x7FFFFFFF) return -1;
+    return (int32_t)written;
+}

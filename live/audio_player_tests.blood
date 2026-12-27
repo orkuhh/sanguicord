@@ -1,0 +1,150 @@
+namespace sanguicord.live
+
+priv fn resume_and_player_fixture(listener: std.os.Fd, udp_server: std.os.Fd, udp_port: u16,
+    root: Vec<u8>, validity: tls.CertValidity)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
+    let server = fixture_server(root, validity)?
+    defer server.close()
+    let until = http.read_deadline(std.sys.Clock.now(), 12000)
+    // Connection 1: full Voice v8 handshake + AudioPlayer Ogg-Opus playback (2 audio + 5 silence)
+    let ws1 = accept_tls(listener, server, 11, until)?
+    defer ws1.close_before(0)
+    upgrade_path(mut ws1, "/?v=8", until)?
+    let p1 = std.bytes.Bytes.new()
+    emit(mut ws1, r#"{"op":8,"d":{"heartbeat_interval":60000}}"#, until)?
+    let _ = next_text(mut ws1, mut p1, until)?
+    emit(mut ws1,
+        "{\"op\":2,\"d\":{\"ssrc\":5555,\"ip\":\"127.0.0.1\",\"port\":$udp_port,\"modes\":[\"aead_aes256_gcm_rtpsize\"]}}",
+        until)?
+    let dgram = std.bytes.Bytes.new()
+    loop {
+        if std.sys.Clock.now() >= until { fail .Timeout }
+        dgram.clear()
+        let got = try std.sys.Net.recv_from(udp_server, mut dgram, 128)
+        match got {
+            .Ok(info) => {
+                if info.len == 74 && dgram.view_of()[1] == 1 {
+                    let port_num: u16 = match info.addr { .V4 { port, .. } => port, .V6 { port, .. } => port }
+                    let resp: Vec<u8> = [0x00, 0x02, 0x00, 0x46, 0x00, 0x00, 0x15, 0xB3]
+                    for b in std.bytes.of_str("127.0.0.1").view_of() { resp.push(b) }
+                    while resp.len() < 72 { resp.push(0u8) }
+                    resp.push(((port_num >> 8) & 0xFF).to_u8())
+                    resp.push((port_num & 0xFF).to_u8())
+                    let _ = std.sys.Net.send_to(udp_server, info.addr, resp.view_of()) ?? fail .Write
+                    break
+                }
+            },
+            .Err(std.sys.IoError { kind: .WouldBlock, .. }) => std.sys.Clock.sleep(std.time.millis(2)),
+            .Err(_) => fail .Read,
+        }
+    }
+    let _ = next_text(mut ws1, mut p1, until)?
+    emit(mut ws1,
+        r#"{"op":4,"d":{"mode":"aead_aes256_gcm_rtpsize","secret_key":[9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9],"dave_protocol_version":1}}"#,
+        until)?
+    // Expect Speaking ON, 2 Opus audio + 5 silence UDP packets, and Speaking OFF
+    let spk_on = next_text(mut ws1, mut p1, until)?
+    if !spk_on.contains("\"speaking\":1") { fail .BadFrame }
+    let dec = sanguicord.voice.RtpReceiver.new(.AeadAes256GcmRtpSize, [9u8; 32])
+    let received: u64 = 0
+    while received < 7 {
+        if std.sys.Clock.now() >= until { fail .Timeout }
+        dgram.clear()
+        let got = try std.sys.Net.recv_from(udp_server, mut dgram, 512)
+        match got {
+            .Ok(info) => {
+                if info.len >= 32 {
+                    let pkt = dec.decrypt(dgram.view_of()) ?? fail .BadReply
+                    if received == 0 && pkt.payload != [0x11u8, 0x22] { fail .BadReply }
+                    if received == 1 && pkt.payload != [0x33u8, 0x44] { fail .BadReply }
+                    if received >= 2 && !sanguicord.voice.is_opus_silence(pkt.payload.view_of()) { fail .BadReply }
+                    received += 1
+                }
+            },
+            .Err(std.sys.IoError { kind: .WouldBlock, .. }) => std.sys.Clock.sleep(std.time.millis(2)),
+            .Err(_) => fail .Read,
+        }
+    }
+    dec.clear()
+    let spk_off = next_text(mut ws1, mut p1, until)?
+    if !spk_off.contains("\"speaking\":0") { fail .BadFrame }
+    // Send a sequenced binary DAVE event (seq=12) so Resume must echo seq_ack=12
+    emit_binary_ws(mut ws1, [0x00u8, 0x0C, 25, 0xAA], until)?
+    // Connection 2: Voice Op 7 Resume
+    let ws2 = accept_tls(listener, server, 12, until)?
+    defer ws2.close_before(0)
+    upgrade_path(mut ws2, "/?v=8", until)?
+    let p2 = std.bytes.Bytes.new()
+    emit(mut ws2, r#"{"op":8,"d":{"heartbeat_interval":60000}}"#, until)?
+    let res_msg = next_text(mut ws2, mut p2, until)?
+    if !res_msg.contains("\"op\":7") || !res_msg.contains("\"seq_ack\":12") { fail .BadIdentify }
+    emit(mut ws2, r#"{"op":9,"d":null}"#, until)?
+    expect_shutdown(mut ws2, mut p2, until)?
+}
+
+@timeout(ms: 20000)
+test "AudioPlayer streams Ogg-Opus track with silence burst and VoiceConnection resumes with seq_ack" {
+    provide { Loopback, sanguicord.voice.PassthroughDaveMls } {
+        let now = std.sys.Clock.wall().ns
+        let validity = tls.CertValidity {
+            not_before: std.time.Timestamp { ns: now - 86_400_000_000_000 },
+            not_after: std.time.Timestamp { ns: now + 86_400_000_000_000 },
+        }
+        let root = tls.cert_ca_p256(tls.CertAuthority {
+            common_name: "Sanguicord voice resume loopback", key: [1; 32], serial: [1; 16], validity,
+        })?
+        std.sys.TlsRoots.Test.set_der([root.clone()])
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{ backlog: 4 })?
+        defer std.sys.Net.close_quiet(move listener)
+        std.sys.Net.set_nonblocking(listener, true)?
+        let ws_port = std.sys.Net.local_port(listener)?
+        let udp_server = std.sys.Net.socket(.V4, .Datagram)?
+        defer std.sys.Net.close_quiet(move udp_server)
+        std.sys.Net.bind(udp_server, std.sys.SocketAddr.localhost(0))?
+        std.sys.Net.set_nonblocking(udp_server, true)?
+        let udp_port = std.sys.Net.local_port(udp_server)?
+        let url = "wss://127.0.0.1:$ws_port/?v=8"
+        let server_ev = sanguicord.VoiceServer.new(
+            sanguicord.GuildId { value: 99 }, .Some("127.0.0.1"), .Some("resume.secret"),
+        )
+        let creds = sanguicord.voice.VoiceCredentials.from_server(
+            sanguicord.UserId { value: 77 }, "sess_resume", server_ev,
+        ) catch { e => fail Error.Voice(e) }
+        defer creds.clear()
+        let cfg = VoiceConnectConfig {
+            max_dave_version: 1,
+            handshake_timeout_ms: 8_000,
+            ws_config: .{ allow_private_ips: true },
+        }
+        let ogg = sanguicord.voice.encode_ogg_opus(
+            sanguicord.voice.OpusHead {}, [[0x11u8, 0x22], [0x33u8, 0x44]],
+        )
+        let track = sanguicord.voice.AudioTrack.from_ogg_opus(
+            "demo.opus", ogg.view_of()) catch { e => fail Error.Voice(e) }
+        scope {
+            let srv = fork { try resume_and_player_fixture(listener, udp_server, udp_port, root, validity) }
+            let client_res = try {
+                let conn = VoiceConnection.connect_with(creds, cfg, .Some(url.clone()))?
+                let player = AudioPlayer.new(AudioPlayerConfig { frame_interval_ms: 0, poll_interval_frames: 0 })
+                player.enqueue(move track)
+                let play_res = try {
+                    player.play_all(mut conn)?
+                    let step = conn.poll_gateway(5000)?
+                    conn.drive_mls(step)?
+                }
+                if play_res is .Err(e) {
+                    conn.close()
+                    fail e
+                }
+                assert player.frames_sent() == 2 && player.state() == .Idle
+                assert conn.seq_ack() == .Some(12)
+                let resumed = conn.resume_with(creds, cfg, .Some(url))?
+                defer resumed.close()
+                assert resumed.ssrc() == 5555 && resumed.seq_ack() == .Some(12)
+            }
+            let srv_res = std.tasks.Task.join_ok(move srv)
+            assert srv_res == .Ok(())
+            assert client_res == .Ok(())
+        }
+    }
+}
