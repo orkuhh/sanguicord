@@ -8,6 +8,13 @@ Start with a local replay, then connect a test bot when you’re ready. See the 
 
 The [workspace](../workspace.blood) pins Blood **0.0.24**. Get the [official release](https://github.com/anomalyco/blood/releases/tag/v0.0.24) and follow [Blood's installation instructions](https://github.com/anomalyco/blood/tree/v0.0.24/tools/install). Windows x64 needs Clang 16+, `lld-link`, the MSVC C++ Build Tools, and Windows SDK. This checkout was tested with Clang 23.1.7. Open a new PowerShell window after installation.
 
+Clone [Sanguicord on GitHub](https://github.com/orkuhh/sanguicord) if you haven’t already.
+
+```sh
+git clone https://github.com/orkuhh/sanguicord.git
+cd sanguicord
+```
+
 From the repository root, fetch the five pinned first-party packages once, then run the checks and offline example.
 
 ```powershell

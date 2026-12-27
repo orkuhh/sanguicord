@@ -41,7 +41,7 @@ Use [\`sanguicord\`](#/api/Client) for typed events, payloads, and offline testi
 
 ${notice}`],
   ['installation','Installation','download','Getting started',
-    `Run a local example first, then add Sanguicord to your own Blood package.
+    `Try a handler in the [browser playground](#/examples) or run a local example before adding Sanguicord to your own Blood package.
 
 ## Install the toolchain
 

@@ -41,7 +41,7 @@ From the workspace root, run `blood pkg lock`, `blood check` and `blood build my
 
 ## Consume a Git revision
 
-There is no published package or remote required for local development. To use your own Git copy from a separate project, pin both dependencies to the **same commit**. Substitute the repository URL and its 40-character commit ID below. The source revision must contain the root `workspace.blood` and both member directories so Blood can resolve the dependency of `sanguicord.live` on `sanguicord`. Keep the root package manifest and lockfile with the workspace. Use Blood 0.0.24.
+In a separate project, pin both packages to the **same commit** of [Sanguicord](https://github.com/orkuhh/sanguicord). The example below uses [`c15939d`](https://github.com/orkuhh/sanguicord/commit/c15939d17900c156a7065d8aebfcd5d1e25aa8fd) with Blood 0.0.24. To update, replace both revisions with the full 40-character ID of the new commit. The `path` fields select the two members of the source workspace.
 
 ```blood
 Package {
@@ -51,12 +51,12 @@ Package {
     deps: [
         Dep {
             name: "sanguicord"
-            source: .Git { url: "REPOSITORY", rev: "COMMIT", path: "core" }
+            source: .Git { url: "https://github.com/orkuhh/sanguicord.git", rev: "c15939d17900c156a7065d8aebfcd5d1e25aa8fd", path: "core" }
             caps: []
         }
         Dep {
             name: "sanguicord.live"
-            source: .Git { url: "REPOSITORY", rev: "COMMIT", path: "live" }
+            source: .Git { url: "https://github.com/orkuhh/sanguicord.git", rev: "c15939d17900c156a7065d8aebfcd5d1e25aa8fd", path: "live" }
             caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
         }
     ]

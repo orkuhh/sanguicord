@@ -49,16 +49,13 @@ for (const [file,items] of groups) {
 }
 data.files = files
 for (const page of data.pages) {
-  // Preserve the label of references to files available only in the checkout.
-  page.html = page.html.replace(/<a href="#\/source\/([^"]+)">(.+?)<\/a>/g,
-    (link,name,label)=>files[name] ? link : label)
+  // Keep the hosted bundle small. Link to GitHub for tests and tooling
+  // present only in the full manual and the repository.
+  const source = 'https://github.com/orkuhh/sanguicord/blob/main/'
+  page.html = page.html.replace(/<a href="#\/source\/([\w./-]+)">/g,
+    (link,name)=>files[name] ? link : '<a href="'+source+name+'" target="_blank" rel="noopener noreferrer">')
   page.source = page.source.replace(/\[([^\]]+)\]\((?:\.\.\/)?((?:core|live|tools)\/[\w/]+\.blood)\)/g,
-    (link,label,name)=>files[name] ? link : label)
-  if (page.id==='installation') {
-    const access = 'The SDK repository is private. Local setup requires a checkout. You can run the interactive examples here without a token or repository access.'
-    page.html = '<p>'+access.replace('interactive examples','<a href="#/examples">interactive examples</a>')+'</p>\n'+page.html
-    page.source = access+'\n\n'+page.source
-  }
+    (link,label,name)=>files[name] ? link : '['+label+']('+source+name+')')
   for (const [,path] of page.html.matchAll(/href="#\/source\/([^"#]+)"/g)) {
     if (!files[path]) throw new Error('Unknown file link '+path)
   }

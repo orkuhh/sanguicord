@@ -13,9 +13,11 @@
 
 ## Run locally
 
-Install [Blood 0.0.24 and the native build tools](docs/quickstart.md#run-locally), then run these commands from the workspace root.
+Install [Blood 0.0.24 and the native build tools](docs/quickstart.md#run-locally), then clone the repository and run the offline bot.
 
 ```sh
+git clone https://github.com/orkuhh/sanguicord.git
+cd sanguicord
 blood pkg fetch
 blood run
 ```

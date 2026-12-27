@@ -53,6 +53,10 @@ try {
   await p.evaluate(async()=>document.fonts.ready)
   data = JSON.parse(await text('#catalog'))
   assert.equal(!!data.declarations,hosted)
+  const install = data.pages.find(p=>p.id==='installation')
+  assert.match(install.source,/git clone https:\/\/github\.com\/orkuhh\/sanguicord\.git\ncd sanguicord/)
+  assert.doesNotMatch(install.source,/repository is private|url: "REPOSITORY"|rev: "COMMIT"/)
+  if (hosted) assert.ok(data.pages.find(p=>p.id==='testing').html.includes('https://github.com/orkuhh/sanguicord/blob/main/live/loopback_tests.blood'))
   for (const [file,source] of Object.entries(data.files)) {
     if (hosted && data.declarations.includes(file)) {
       assert.ok(source.startsWith('// Public declarations · '+file+'\n'))

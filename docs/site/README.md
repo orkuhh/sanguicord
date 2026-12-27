@@ -67,7 +67,7 @@ docker build -f docs/Dockerfile -t sanguicord-docs .
 
 `npm --prefix docs/site run build:public` regenerates just the web files in `build/public/`. The [Dockerfile](../Dockerfile) runs this conversion in a Node build stage. Its final stage serves only `index.html` and `banner.png` with Caddy as an unprivileged user. The deployment requires neither a Discord token nor a running Discord bot.
 
-In Coolify, select the Oracle Cloud host, the private repository’s `main` branch, Dockerfile mode, base directory `/`, and Dockerfile location `/docs/Dockerfile`. Set the domain to `https://sanguicord.cc` and expose internal port `8080`. Use an HTTP GET on `/healthz` for readiness. The proxy handles HTTPS. Verify that `/` shows the docs and `/core/client.blood` returns 404 after deployment.
+In Coolify, select the Oracle Cloud host, the [Sanguicord repository](https://github.com/orkuhh/sanguicord)’s `main` branch, Dockerfile mode, base directory `/`, and Dockerfile location `/docs/Dockerfile`. Set the domain to `https://sanguicord.cc` and expose internal port `8080`. Use an HTTP GET on `/healthz` for readiness. The proxy handles HTTPS. Verify that `/` shows the docs and `/core/client.blood` returns 404 after deployment.
 
 ### Refresh the REST schema
 
