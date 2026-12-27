@@ -3,7 +3,7 @@ import { existsSync,copyFileSync,mkdtempSync,unlinkSync,rmdirSync } from 'node:f
 import { tmpdir } from 'node:os'
 import { join,resolve,delimiter } from 'node:path'
 import { fileURLToPath,pathToFileURL } from 'node:url'
-import { chromium } from 'playwright-core'
+import { launchBrowser } from './browser.mjs'
 import { checkSamples } from './snippets.mjs'
 import { read } from './catalog.mjs'
 
@@ -14,22 +14,14 @@ if (process.platform==='win32') {
     join(process.env.USERPROFILE || '', 'scoop/apps/llvm/current/bin')]
   process.env.PATH = [process.env.PATH,...hints.filter(existsSync)].join(delimiter)
 }
-const candidates = [
-  process.env.DOCS_BROWSER,chromium.executablePath(),
-  'C:/Program Files/Google/Chrome/Application/chrome.exe',
-  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
-  '/usr/bin/chromium','/usr/bin/chromium-browser','/usr/bin/google-chrome',
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
-]
-const executablePath = candidates.find(file=>file && existsSync(file))
-assert.ok(executablePath,'Set DOCS_BROWSER to a Chrome, Chromium, or Edge executable.')
+const hosted = process.argv.includes('--public')
 // Test a single downloaded file, away from the source checkout. A missing
 // embedded asset must never be masked by a relative path that happens to exist.
 const downloadDir = mkdtempSync(join(tmpdir(),'Sanguicord docs '))
 const standalone = join(downloadDir,'Sanguicord.html')
-copyFileSync('docs/index.html',standalone)
+copyFileSync(hosted?'build/public/index.html':'docs/index.html',standalone)
 const documentUrl = pathToFileURL(standalone).href
-const browser = await chromium.launch({executablePath,headless:true})
+const browser = await launchBrowser()
 const failures = [], calculatorSamples = []
 let data
 try {
@@ -60,7 +52,23 @@ try {
   await p.goto(documentUrl)
   await p.evaluate(async()=>document.fonts.ready)
   data = JSON.parse(await text('#catalog'))
-  for (const [file,source] of Object.entries(data.files)) assert.equal(read(file)===source,true,'Rebuild the site after editing '+file)
+  assert.equal(!!data.declarations,hosted)
+  for (const [file,source] of Object.entries(data.files)) {
+    if (hosted && data.declarations.includes(file)) {
+      assert.ok(source.startsWith('// Public declarations · '+file+'\n'))
+      assert.doesNotMatch(source,/^\s*(?:priv |test |let |return )/m)
+      assert.notEqual(source,read(file))
+    } else {
+      assert.equal(read(file)===source,true,'Rebuild the site after editing '+file)
+      if (hosted) assert.match(file,/^(?:examples\/(?!.*_tests\.)(?:board\/)?\w+\.blood|(?:(?:core|live)\/)?package\.blood|workspace\.blood|blood-lint\.json|docs\/discord-api-spec-license\.txt)$/)
+    }
+  }
+  if (hosted) {
+    assert.equal(await $('link[rel="canonical"]').getAttribute('href'),'https://sanguicord.cc/')
+    assert.equal(data.declarations.length,new Set(data.api.map(item=>item.file)).size)
+    assert.equal(await $('meta[property="og:image"]').getAttribute('content'),'https://sanguicord.cc/banner.png')
+    assert.ok(!Object.hasOwn(data.files,'live/worker.blood'))
+  }
   assert.equal(await text('h1'),'Sanguicord')
   assert.equal(data.snippets.length,4)
   assert.ok(data.api.every(s=>s.summary && s.summary.length>12))
@@ -146,6 +154,7 @@ try {
   await click('.related .source[href*="#L"]')
   await $('.line-focus').waitFor()
   assert.match(await text('.line-focus'),/pub struct MessageCreate/)
+  if (hosted) assert.match(await text('.source-meta'),/Public declarations/)
   await navigate('api/Message.new')
   assert.match(await text('#article pre:not(.declaration pre) code'),/Message\.new\(\)/)
   await click('.try-link')
@@ -316,5 +325,5 @@ try {
   unlinkSync(standalone)
   rmdirSync(downloadDir)
 }
-checkSamples(data,calculatorSamples)
+if (!hosted) checkSamples({...data,pages:[...data.pages,{id:'README',source:read('README.md')}]},calculatorSamples)
 console.log('Sanguicord documentation passed.')

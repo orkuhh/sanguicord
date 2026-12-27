@@ -50,7 +50,7 @@ function mountSlot(host,entry,params) {
       host.innerHTML = examples.map(([file,title,desc])=>`<a href="#/source/${file}" class="sample"><span>${icon('file-code')}${title}${icon('arrow-up-right',15)}</span><p>${desc}</p><small>${file}</small></a>`).join('')
       break
     case 'versions':
-      host.innerHTML = `<p>This snapshot documents Sanguicord <strong>v${docs.version}</strong> for Blood <strong>${docs.toolchain}</strong> and Discord API v10. Its examples, source listings, and searchable index travel with this file.</p>
+      host.innerHTML = `<p>This snapshot documents Sanguicord <strong>v${docs.version}</strong> for Blood <strong>${docs.toolchain}</strong> and Discord API v10. ${docs.declarations?'This edition includes runnable examples and public declarations. Full source listings are available in the offline documentation with the repository.':'Its examples, source listings, and searchable index travel with this file.'}</p>
         <div class="quick-links">${pageLink('api',docs.api.length+' public symbols')}${pageLink('events',docs.events.length+' events')}${pageLink('endpoints',paths.length+' endpoints')}</div>`
       break
     case 'licenses':
@@ -95,7 +95,7 @@ function mountFooter(entry) {
   const pos = docs.pages.indexOf(entry)
   const next = docs.pages[pos+1]
   const prev = docs.pages[pos-1]
-  const order = pos<0 ? `<a href="#/${entry.id==='source'?'examples':'api'}">${icon('arrow-left')}${entry.id==='source'?'Examples':'API reference'}</a>`
+  const order = pos<0 ? `<a href="#/${entry.id==='source'&&!isDeclaration(entry.file)?'examples':'api'}">${icon('arrow-left')}${entry.id==='source'&&!isDeclaration(entry.file)?'Examples':'API reference'}</a>`
     : `${prev ? `<a href="#/${prev.id}">${icon('arrow-left')}<span><small>Previous</small>${prev.title}</span></a>` : ''}
        ${next ? `<a class="next" href="#/${next.id}"><span><small>Next</small>${next.title}</span>${icon('arrow-right')}</a>` : ''}`
   $('#footer').innerHTML = `<nav class="pager" aria-label="Previous and next pages">${order}</nav>
@@ -167,7 +167,7 @@ function mountRoute() {
   active = entry
   currentPath = slug
   document.title = entry.title+' · Sanguicord Docs'
-  const tab = restPages.includes(entry.id) ? 'api' : entry.id==='examples'||entry.file?.startsWith('examples/') ? 'examples' : 'docs'
+  const tab = restPages.includes(entry.id)||isDeclaration(entry.file) ? 'api' : entry.id==='examples'||entry.file?.startsWith('examples/') ? 'examples' : 'docs'
   for (const a of $$('[data-nav],[data-tab]')) {
     if (a.dataset.nav===entry.id || a.dataset.tab===tab) a.setAttribute('aria-current','page')
     else a.removeAttribute('aria-current')
@@ -177,11 +177,11 @@ function mountRoute() {
     const rect=nav.getBoundingClientRect()
     if (rect.bottom>innerHeight-12 || rect.top<73) $('#sidebar').scrollTop+=rect.top-innerHeight/2
   }
-  const target = entry.custom ? entry.id==='api'?'api':entry.file?.startsWith('examples/')?'examples':'intro' : docs.pages.find(p=>p.group===entry.group).id
+  const target = entry.custom ? entry.id==='api'||isDeclaration(entry.file)?'api':entry.file?.startsWith('examples/')?'examples':'intro' : docs.pages.find(p=>p.group===entry.group).id
   $('#crumbs').innerHTML = `<a href="#/${target}">${entry.group}</a>${icon('chevron-right',14)}<span>${escapeHTML(entry.title)}</span>`
   $('.page-actions #copy-page span:last-child').textContent = entry.file?'Copy file':'Copy page'
   $('#copy-page').title = entry.file?'Copy file':'Copy page as Markdown'
-  $('#page-options [data-copy="page"] span').textContent = entry.file?'Copy source':'Copy Markdown'
+  $('#page-options [data-copy="page"] span').textContent = isDeclaration(entry.file)?'Copy declarations':entry.file?'Copy source':'Copy Markdown'
   page.className = 'page-'+entry.id
   page.innerHTML = (entry.custom||entry.id==='intro'?'':`<h1>${escapeHTML(entry.title)}</h1>`)+entry.html
   if (entry.id==='intro') intro()
@@ -290,7 +290,7 @@ async function copyText(value,message) {
     field.select()
   }
 }
-function copyPage() { copyText(toMarkdown(active),active.file?'Source copied':'Page copied as Markdown') }
+function copyPage() { copyText(toMarkdown(active),isDeclaration(active.file)?'Declarations copied':active.file?'Source copied':'Page copied as Markdown') }
 $('#copy-page').onclick = copyPage
 document.addEventListener('click',ev=>{
   const wrap=ev.target.closest('.wrap')

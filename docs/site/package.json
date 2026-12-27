@@ -4,7 +4,10 @@
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
-    "test": "node test.mjs"
+    "banner": "node banner.mjs",
+    "build:public": "node public.mjs",
+    "test": "node test.mjs",
+    "test:public": "node public.mjs && node test.mjs --public"
   },
   "engines": {
     "node": ">=22"

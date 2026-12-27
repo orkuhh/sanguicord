@@ -128,7 +128,7 @@ function symbolPage(item) {
     fields.length ? '## '+fieldsTitle+'\n\n'+fields.map(f=>'- `'+f+'`').join('\n') : '',
     example ? '## Example\n\n```blood\n'+example.code+'\n```' : '',
     members.length ? '## Methods\n\n'+members.map(m=>'- `'+m.sig+'`').join('\n'):'',
-    'Source: '+item.file+':'+item.line
+    isDeclaration(item.file) ? 'Public declarations in '+item.file : 'Source: '+item.file+':'+item.line
   ].filter(Boolean).join('\n\n')
   const path = item.path && `<div class="api-route"><span class="method m-${item.method}">${item.method}</span><code>/api/v10${escapeHTML(item.path)}</code></div>`
   const routeNote = item.credential ? '<p>This builder uses a separate path credential. Keep the token out of logs and diagnostics.</p>' : ''
@@ -166,12 +166,13 @@ function sourcePage(file) {
   const lang = file.endsWith('.blood')?'blood':file.endsWith('.json')?'json':'text'
   const code = codeBlock(text,lang,file,true)
   const title = file.split('/').at(-1)
+  const group = isDeclaration(file) ? 'Public declarations' : 'Source'
   const entries = docs.api.filter(s=>s.file===file)
-  const html = `<h1 class="source-title">${escapeHTML(title)}</h1><p class="source-meta">${escapeHTML(file)} · ${text.split('\n').length} lines</p>
+  const html = `<h1 class="source-title">${escapeHTML(title)}</h1><p class="source-meta">${group} · ${escapeHTML(file)} · ${text.split('\n').length} lines</p>
     ${entries.length ? `<details class="file-index"><summary>${entries.length} public declarations ${icon('chevron-down',16)}</summary>
       <div>${entries.map(s=>symbolLink(s.name)).join('')}</div></details>`:''}
     <div class="file-body">${code}</div>`
-  return {id:'source',title,group:'Source',html,source:text,custom:true,file}
+  return {id:'source',title,group,html,source:text,custom:true,file}
 }
 
 function mountBits(host,id) {

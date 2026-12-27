@@ -1,7 +1,7 @@
 import MarkdownIt from 'markdown-it'
 import { read } from './catalog.mjs'
 
-const readme = read('README.md')
+const quickstart = read('docs/quickstart.md')
 const sections = Object.fromEntries(['packages','gateway','interactions','messages','rest']
   .map(name => [name,read('docs/' + name + '.md')]))
 const {packages, gateway, interactions, messages, rest} = sections
@@ -14,10 +14,10 @@ function slice(text, start, end) {
   if (x < 0 || y < 0) throw new Error('Missing guide section ' + (x < 0 ? start : end))
   return text.slice(x, y).trim()
 }
-const prefix = slice(readme,'### Write a prefix command','## Connect the ping example')
-const install = slice(readme,'## Run locally','### Run the idea board offline')
-const notice = readme.split('\n').find(line => line.startsWith('> **Experimental'))
-const offline = slice(readme,'### Run the idea board offline','### Write a prefix command')
+const prefix = slice(quickstart,'### Write a prefix command','## Connect the ping example')
+const install = slice(quickstart,'## Run locally','### Run the idea board offline')
+const notice = quickstart.split('\n').find(line => line.startsWith('> **Experimental'))
+const offline = slice(quickstart,'### Run the idea board offline','### Write a prefix command')
 
 // Keep the guides in plain Markdown. A topic can reuse a section from another
 // guide without maintaining a second copy of the code sample or shell command.
@@ -65,7 +65,7 @@ ${prefix.replace('### Write a prefix command','## Write a prefix command')}
 
 ${notice}
 
-${slice(readme,'## Connect the ping example','## Troubleshooting').replaceAll('\n### ','\n## ')}`],
+${slice(quickstart,'## Connect the ping example','## Troubleshooting').replaceAll('\n### ','\n## ')}`],
   ['client','Client & intents','cpu','Guides',
     `${body(slice(gateway,null,'## How a dispatch runs'))}
 
@@ -118,7 +118,7 @@ ${offline.replace('### ', '## ')}
 
 ${slice(packages,'## Use only the protocol library')}`],
   ['api','API reference','braces','Reference',
-    `Browse public types, functions, and constants from the Blood compiler. Select a symbol to see its signature, related members, and implementation.
+    `Browse public types, functions, and constants from the Blood compiler. Select a symbol to see its signature, related members, and public declaration.
 
 {{api}}`],
   ['events','Gateway events','activity','Reference',
@@ -158,17 +158,17 @@ ${offline.replace('### ', '## ')}`],
 
 ## Common errors
 
-${body(slice(readme,'## Troubleshooting','## Current boundaries'))}
+${body(slice(quickstart,'## Troubleshooting','## Current boundaries'))}
 
 ## Verify the setup
 
 Follow the [login check](#/first-bot#verify-login-without-sending-messages) to test your configuration without sending messages. Use [the offline test suite](#/testing) to isolate handler failures. Remove secrets and private message data before sharing diagnostics.
 
-${slice(readme,'## Current boundaries')}`],
+${slice(quickstart,'## Current boundaries')}`],
   ['about','About this release','info','Resources',
     `{{versions}}
 
-${slice(readme,'## Current boundaries')}
+${slice(quickstart,'## Current boundaries')}
 
 ## Third-party notices
 

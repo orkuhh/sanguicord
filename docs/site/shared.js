@@ -12,7 +12,8 @@ const icon = (name,size=17) => {
   return `<svg aria-hidden="true" focusable="false" width="${size}" height="${size}" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${docs.icons[name]}</svg>`
 }
 const symbolLink = (name, label = name) => `<a class="sym-link" href="#/api/${encodeURIComponent(name)}">${escapeHTML(label)}</a>`
-const sourceLink = (file, line, label) => `<a class="source" href="#/source/${file}${line ? '#L'+line : ''}">${icon('file-code',15)}${escapeHTML(label || file+(line ? ':'+line : ''))}${icon('arrow-up-right',14)}</a>`
+const isDeclaration = file => docs.declarations?.includes(file) ?? false
+const sourceLink = (file, line, label) => `<a class="source" href="#/source/${file}${line ? '#L'+line : ''}">${icon('file-code',15)}${escapeHTML(label || (isDeclaration(file) ? 'Declarations · '+file : file+(line ? ':'+line : '')))}${icon('arrow-up-right',14)}</a>`
 const copyButton = (title='Copy code') => `<button type="button" class="icon-only copy" data-copy="code" title="${title}" aria-label="${title}">${icon('copy',16)}</button>`
 const codeTools = () => `<div class="code-tools"><button type="button" class="icon-only wrap" title="Wrap lines" aria-label="Wrap lines" aria-pressed="false">${icon('wrap-text',16)}</button>${copyButton()}</div>`
 const titleForLanguage = lang => ({blood:'Blood',powershell:'PowerShell',text:'Output',json:'JSON',shell:'Terminal',wasm:'WebAssembly'})[lang] || lang

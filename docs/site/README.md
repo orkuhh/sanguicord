@@ -1,6 +1,6 @@
 # Sanguicord documentation
 
-Open [the generated site](../index.html) directly in a modern browser. It works from a local file or any static host. When viewing a checkout through a source browser, download the HTML before opening it. The stylesheet, fonts, icons, source listings, schema, and compiled examples are embedded. External reference links only open when selected.
+Open [the generated site](../index.html) directly in a modern browser. This offline edition includes the full SDK source. Use the [public build](#publish-the-documentation) for a public host. When viewing a checkout through a source browser, download the HTML before opening it. The stylesheet, fonts, icons, source listings, schema, and compiled examples are embedded. External reference links only open when selected.
 
 From the workspace root on Windows, run the following command.
 
@@ -45,11 +45,29 @@ blood run
 
 ## Update the content
 
-- Edit the existing [Markdown guides](../) and [repository README](../../README.md) for tutorials. [pages.mjs](pages.mjs) assembles topics, resolves cross-links and inserts interactive elements.
+- Edit the existing [Markdown guides](../), including the [quickstart](../quickstart.md), for tutorials. [pages.mjs](pages.mjs) assembles topics, resolves cross-links and inserts interactive elements.
 - Add an API description as a `///` comment in Blood or in [notes.md](notes.md). [catalog.mjs](catalog.mjs) extracts signatures, fields, variants, documentation and source lines. [explain.mjs](explain.mjs) handles repeated families of methods. The build rejects missing descriptions, unknown symbols, mismatched Gateway events, missing anchors, and incompatible REST schemas.
 - Update the four examples in [playground.blood](../../examples/playground.blood). Keep the tests with the actual handlers. Any change to their names also needs an update in [catalog.mjs](catalog.mjs) and [playground.js](playground.js).
 - Change [template.html](template.html), [docs.css](docs.css), [app.js](app.js), [shared.js](shared.js), [reference.js](reference.js), or [schema.js](schema.js) for presentation and browser behavior. The two Sanguicord SVGs are original. The site includes notices for the bundled fonts, Lucide icons, and Discord schema under **About this release**.
 - Rebuild [index.html](../index.html) and keep it alongside the source files. Avoid manual edits to the generated HTML.
+
+## Publish the documentation
+
+The [public website](https://sanguicord.cc/) uses a separate build. Never serve the repository root or the offline `docs/index.html` on a public host. The public catalog contains the examples, package manifests, lint configuration, license and declarations generated from the public API. The example player uses the same offline WebAssembly module.
+
+To update the [README banner](../banner.png), run `npm --prefix docs/site run banner`. This uses the bundled fonts and mascot with a local browser. Commit the regenerated image when the artwork or Blood version changes.
+
+After rebuilding the offline manual, verify both editions and build the deployment image from the repository root.
+
+```sh
+npm --prefix docs/site test
+npm --prefix docs/site run test:public
+docker build -f docs/Dockerfile -t sanguicord-docs .
+```
+
+`npm --prefix docs/site run build:public` regenerates just the web files in `build/public/`. The [Dockerfile](../Dockerfile) runs this conversion in a Node build stage. Its final stage serves only `index.html` and `banner.png` with Caddy as an unprivileged user. The deployment requires neither a Discord token nor a running Discord bot.
+
+In Coolify, select the Oracle Cloud host, the private repository’s `main` branch, Dockerfile mode, base directory `/`, and Dockerfile location `/docs/Dockerfile`. Set the domain to `https://sanguicord.cc` and expose internal port `8080`. Use an HTTP GET on `/healthz` for readiness. The proxy handles HTTPS. Verify that `/` shows the docs and `/core/client.blood` returns 404 after deployment.
 
 ### Refresh the REST schema
 
