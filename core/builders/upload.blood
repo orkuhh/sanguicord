@@ -29,23 +29,6 @@ pub fn Upload.validate(file: Upload) fails { sanguicord.rest.BuildError } {
     }
 }
 
-priv fn file_metadata(files: Vec<Upload>) -> str fails { sanguicord.rest.BuildError } {
-    if files.len() > 10 { fail .InvalidAttachment }
-    let names = Set.new<str>()
-    let items: Vec<str> = []
-    for i in 0..files.len() {
-        let file = files[i]
-        file.validate()?
-        if !names.insert(file.filename.clone()) { fail .Duplicate }
-        let obj = object()
-        obj.put("id", i)
-        obj.put("filename", file.filename)
-        if !file.description.is_empty() { obj.put("description", file.description) }
-        items.push(obj.finish())
-    }
-    json_array(items)
-}
-
 /// Single-file forms use different field names from Discord message uploads.
 pub fn ApplicationId.upload_attachment(app: ApplicationId, move file: Upload)
     -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {

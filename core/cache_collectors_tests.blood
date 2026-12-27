@@ -1,0 +1,176 @@
+namespace sanguicord
+
+priv fn sample_user(id: u64, name: str, bot: bool) -> User {
+    User { id: UserId { value: id }, username: name.clone(), bot }
+}
+
+priv fn sample_message(id: u64, ch: u64, guild: u64, uid: u64, content: str, bot: bool) -> MessageCreate {
+    MessageCreate {
+        id: MessageId { value: id },
+        channel_id: ChannelId { value: ch },
+        guild_id: .Some(GuildId { value: guild }),
+        author: sample_user(uid, "Ada", bot),
+        content: content.clone(),
+    }
+}
+
+test "cache queries, stats, deltas, and JSON snapshot round-trip" {
+    let full = CacheConfig {
+        messages: 10, channels: 10, guilds: 10, members: 10,
+        roles: 10, users: 10, voices: 10, presences: 10,
+    }
+    let cache = Cache.new(full)
+    let g1 = GuildId { value: 100 }
+    let c1 = ChannelId { value: 200 }
+    let c2 = ChannelId { value: 201 }
+    let r1 = RoleId { value: 300 }
+    let u1 = sample_user(10, "Ada", false)
+    let guild_ev = Event.GuildCreate(Guild {
+        id: g1, name: "Blood Guild", member_count: .Some(1),
+        channels: [
+            Channel { id: c1, guild_id: .Some(g1), kind: 0, name: .Some("general") },
+            Channel { id: c2, guild_id: .Some(g1), kind: 2, name: .Some("voice") },
+        ],
+        roles: [Role { id: r1, guild_id: g1, name: "Admin", permissions: 8, color: 0, position: 1, managed: false }],
+        members: [Member { guild_id: g1, user: u1.clone(), nick: .Some("Lady Ada"), roles: [r1] }],
+        voice_states: [VoiceState {
+            guild_id: .Some(g1), user_id: u1.id, channel_id: .Some(c2),
+            mute: false, deaf: false, self_mute: false, self_deaf: false,
+        }],
+        presences: [Presence { user_id: u1.id, guild_id: .Some(g1), status: "online", activities: ["Blood"] }],
+    })
+    let deltas = cache_deltas(guild_ev)
+    assert deltas.len() == 8
+    cache.update(guild_ev)
+    let msg_ev = Event.MessageCreate(sample_message(500, 200, 100, 10, "hello cache", false))
+    cache.update(msg_ev)
+    let stats = cache.stats()
+    assert stats.guilds == 1 && stats.channels == 2 && stats.roles == 1
+    assert stats.members == 1 && stats.users == 1 && stats.voices == 1
+    assert stats.presences == 1 && stats.messages == 1
+    assert cache.guild_channels(g1).len() == 2
+    assert cache.guild_roles(g1).len() == 1
+    assert cache.guild_members(g1).len() == 1
+    assert cache.channel_messages(c1).len() == 1
+    assert cache.guild_voice_states(g1).len() == 1
+    assert cache.voice_channel_members(c2).len() == 1
+    assert cache.voice_channel_members(c2)[0] == u1.id
+    // Export and import into a fresh cache
+    let snap = cache.export_snapshot()
+    let restored = Cache.new(full)
+    restored.import_snapshot(snap)?
+    assert restored.stats() == stats
+    let .Some(rg) = restored.guild(g1) else { fail sanguicord.rest.DecodeError.Empty }
+    assert rg.name == "Blood Guild"
+    let .Some(rm) = restored.message(MessageId { value: 500 }) else { fail sanguicord.rest.DecodeError.Empty }
+    assert rm.content == "hello cache"
+    let .Some(rmem) = restored.member(g1, u1.id) else { fail sanguicord.rest.DecodeError.Empty }
+    assert rmem.nick == .Some("Lady Ada")
+    assert restored.voice_channel_members(c2)[0] == u1.id
+    // Replicate via apply_delta into a second cache
+    let replica = Cache.new(full)
+    for d in deltas { replica.apply_delta(d) }
+    for d in cache_deltas(msg_ev) { replica.apply_delta(d) }
+    assert replica.stats() == stats
+    // Synced dispatch works under NoopCacheSync default layer
+    let client = Client.new(Intents {})
+    let ctx = client.context()
+    provide { NoopCacheSync } {
+        let act = client.dispatch_synced(mut ctx, move msg_ev)
+        assert act is .Ignore
+    }
+}
+
+priv fn on_wizard_step(mut ctx: Context, id: CollectorId, msg: MessageCreate) -> Action {
+    let n = ctx.state.increment("steps")
+    if msg.content == "cancel" {
+        let _ = ctx.cancel_collector(id)
+        return .Log("cancelled")
+    }
+    .Log("step:$n:${msg.content}")
+}
+
+priv fn on_wizard_end(mut ctx: Context, _id: CollectorId, reason: CollectorEnd) -> Action {
+    let _ = ctx.state.increment("ended")
+    match reason {
+        .LimitReached => .Log("end:limit"),
+        .Expired => .Log("end:expired"),
+        .Cancelled => .Log("end:cancelled"),
+    }
+}
+
+test "message collectors filter, consume, self-cancel, and expire deterministically" {
+    let client = Client.new(Intents {})
+    client.on_message_create { move _ => .Log("primary") }
+    let ctx = client.context()
+    let filter = MessageFilter {
+        channel_id: .Some(ChannelId { value: 7 }),
+        author_id: .Some(UserId { value: 42 }),
+        ignore_bots: true,
+    }
+    let cid = ctx.collect_message_until(
+        filter,
+        CollectorConfig { max_matches: 2, expires_at_ms: .Some(1_000), consume_event: true },
+        on_wizard_step,
+        on_wizard_end,
+    )
+    assert ctx.collector_count() == 1
+    // Bot message ignored by collector, falls through to primary
+    let bot_act = client.dispatch_in(mut ctx, .MessageCreate(sample_message(1, 7, 1, 42, "hi", true)))
+    assert bot_act is .Log("primary")
+    // Wrong channel falls through
+    let other_act = client.dispatch_in(mut ctx, .MessageCreate(sample_message(2, 8, 1, 42, "hi", false)))
+    assert other_act is .Log("primary")
+    // First matching message consumed by collector (suppresses primary)
+    let m1 = client.dispatch_in(mut ctx, .MessageCreate(sample_message(3, 7, 1, 42, "one", false)))
+    assert m1 is .Log("step:1:one")
+    assert ctx.collector_count() == 1
+    // Second matching message hits max_matches=2 and fires on_end(.LimitReached)
+    let m2 = client.dispatch_in(mut ctx, .MessageCreate(sample_message(4, 7, 1, 42, "two", false)))
+    let .Batch(batch) = move m2 else { fail sanguicord.rest.DecodeError.InvalidResponse }
+    assert batch.len() == 2
+    assert batch[0] is .Log("step:2:two")
+    assert batch[1] is .Log("end:limit")
+    assert ctx.collector_count() == 0
+    // Verify timeout sweep
+    let _ = ctx.collect_message_until(
+        MessageFilter { channel_id: .Some(ChannelId { value: 7 }) },
+        CollectorConfig { max_matches: 0, expires_at_ms: .Some(500), consume_event: false },
+        on_wizard_step,
+        on_wizard_end,
+    )
+    assert ctx.sweep_collectors(499) is .Ignore
+    assert ctx.collector_count() == 1
+    assert ctx.sweep_collectors(500) is .Log("end:expired")
+    assert ctx.collector_count() == 0
+    let _ = cid
+}
+
+priv fn on_page_btn(mut ctx: Context, _id: CollectorId, inter: Interaction) -> Action {
+    let _ = ctx.state.increment("clicks")
+    .Log("btn:${inter.name}")
+}
+
+test "interaction collectors filter by message, user, kind, and prefix" {
+    let client = Client.new(Intents {})
+    let ctx = client.context()
+    let cid = ctx.collect_interaction(
+        InteractionFilter {
+            user_id: .Some(UserId { value: 99 }),
+            message_id: .Some(MessageId { value: 555 }),
+            custom_id_prefix: .Some("page:"),
+            kind: .Some(.Button),
+        },
+        CollectorConfig { max_matches: 1, consume_event: true },
+        on_page_btn,
+    )
+    let payload = r#"{"op":0,"s":2,"t":"INTERACTION_CREATE","d":{"id":"1","application_id":"2","type":3,"channel_id":"7","token":"tok","user":{"id":"99","username":"Ada"},"message":{"id":"555","channel_id":"7","author":{"id":"2","username":"Bot","bot":true},"content":"pg"},"data":{"component_type":2,"custom_id":"page:next"}}}"#
+    let session = sanguicord.gateway.Session.new(0, 0)
+    let _ = session.receive(r#"{"op":10,"d":{"heartbeat_interval":45000}}"#, 1)?
+    let _ = session.receive(r#"{"op":0,"s":1,"t":"READY","d":{"user":{"id":"2","username":"Bot","bot":true},"session_id":"s1","resume_gateway_url":"wss://gateway.discord.gg"}}"#, 2)?
+    let .Dispatch(ev) = session.receive(payload, 3)? else { fail sanguicord.rest.DecodeError.InvalidResponse }
+    let act = client.dispatch_in(mut ctx, move ev)
+    assert act is .Log("btn:page:next")
+    assert ctx.collector_count() == 0
+    assert ctx.cancel_collector(cid) is .Ignore
+}

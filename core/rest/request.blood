@@ -38,6 +38,7 @@ pub struct Request {
     priv audit: Option<str> = .None,
     priv files: Vec<sanguicord.Upload> = [],
     priv form: Option<FileForm> = .None,
+    priv form_urlencoded: Option<str> = .None,
     pub callback_id: u64 = 0,
     pub tag: str = "",
     pub context: str = "",
@@ -63,7 +64,7 @@ pub fn Request.delete(route: str) -> Request {
     Request { method: .Delete, path: "/api/v10$route", body: "" }
 }
 
-pub fn Request.requires_auth(r: Request) -> bool { r.credential is .None }
+pub fn Request.requires_auth(r: Request) -> bool { r.credential is .None && r.form_urlencoded is .None }
 
 pub fn Request.audit_reason(r: Request) -> Option<str> { r.audit.clone() }
 
@@ -142,8 +143,29 @@ pub fn Request.with_body(move r: Request, json: str) -> Request fails { BuildErr
     cursor.skip_value() ?? fail .InvalidPayload
     if !cursor.at_end() { fail .InvalidPayload }
     r.body = json.clone()
+    r.form_urlencoded = .None
     r
 }
+
+/// Encode key-value pairs as an `application/x-www-form-urlencoded` body (used by Discord OAuth2 endpoints).
+pub fn Request.with_form(move r: Request, fields: Vec<(str, str)>) -> Request fails { BuildError } {
+    if fields.is_empty() { fail .Empty }
+    let encoded = ""
+    for pair in fields {
+        let (key, value) = pair
+        if key.is_empty() { fail .InvalidPayload }
+        if !encoded.is_empty() { encoded.push("&") }
+        encoded.push(encode_segment(key))
+        encoded.push("=")
+        encoded.push(encode_segment(value))
+    }
+    r.body = ""
+    r.form_urlencoded = .Some(move encoded)
+    r
+}
+
+/// Return the encoded `application/x-www-form-urlencoded` payload when present (may contain OAuth2 secrets).
+pub fn Request.form_body(r: Request) -> Option<str> { r.form_urlencoded.clone() }
 
 pub fn Request.action(move r: Request) -> sanguicord.Action { .Request(move r) }
 

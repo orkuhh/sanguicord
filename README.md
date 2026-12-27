@@ -9,7 +9,7 @@
   <a href="https://sanguicord.cc/#/examples">Try the examples</a>
 </p>
 
-**Sanguicord** is a modular Discord API v10 library for [Blood](https://blood-lang.org/). Write typed event handlers, build rich messages, and replay a conversation locally. The same handlers can run against Discord through the native Gateway and REST client.
+**Sanguicord** is a modular, full-featured Discord API v10 library for [Blood](https://blood-lang.org/). Write typed event handlers, slash commands, interactive collectors, rich messages, OAuth2 flows, HTTP interaction webhooks, and Voice v8 / DAVE E2EE sessions—and replay everything deterministically offline before running against Discord.
 
 ## Run locally
 

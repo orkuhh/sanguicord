@@ -108,3 +108,430 @@ pub fn Member.ban(member: Member, delete_message_seconds: u64) -> Action {
 pub fn Member.timeout(member: Member, until: Option<str>) -> Action {
     Action.from_request(try member.guild_id.timeout(member.user.id, until))
 }
+
+/// Fluent patch builder for editing guild settings via `PATCH /guilds/{id}`.
+pub struct GuildEdit {
+    priv name: Option<str> = .None,
+    priv description: Option<str> = .None,
+    priv preferred_locale: Option<str> = .None,
+    priv verification_level: Option<u64> = .None,
+    priv default_message_notifications: Option<u64> = .None,
+    priv explicit_content_filter: Option<u64> = .None,
+    priv afk_channel: Option<ChannelId> = .None,
+    priv afk_timeout: Option<u64> = .None,
+    priv system_channel: Option<ChannelId> = .None,
+    priv rules_channel: Option<ChannelId> = .None,
+    priv public_updates_channel: Option<ChannelId> = .None,
+    priv premium_progress_bar_enabled: Option<bool> = .None,
+}
+
+/// Start a guild settings patch.
+pub fn GuildEdit.new() -> GuildEdit { GuildEdit {} }
+
+/// Set the guild name (2 to 100 UTF-16 units).
+pub fn GuildEdit.name(move p: GuildEdit, value: str) -> GuildEdit { p.name = .Some(value.clone()); p }
+
+/// Set the guild description (up to 120 UTF-16 units).
+pub fn GuildEdit.description(move p: GuildEdit, value: str) -> GuildEdit { p.description = .Some(value.clone()); p }
+
+/// Set the preferred locale code for a Community guild.
+pub fn GuildEdit.preferred_locale(move p: GuildEdit, locale: str) -> GuildEdit { p.preferred_locale = .Some(locale.clone()); p }
+
+/// Set guild verification level (0 to 4).
+pub fn GuildEdit.verification_level(move p: GuildEdit, level: u64) -> GuildEdit { p.verification_level = .Some(level); p }
+
+/// Set default message notification level (0 = all messages, 1 = only mentions).
+pub fn GuildEdit.default_message_notifications(move p: GuildEdit, level: u64) -> GuildEdit {
+    p.default_message_notifications = .Some(level)
+    p
+}
+
+/// Set explicit content filter level (0 = disabled, 1 = no roles, 2 = all members).
+pub fn GuildEdit.explicit_content_filter(move p: GuildEdit, level: u64) -> GuildEdit {
+    p.explicit_content_filter = .Some(level)
+    p
+}
+
+/// Set the guild AFK voice channel ID.
+pub fn GuildEdit.afk_channel(move p: GuildEdit, channel: ChannelId) -> GuildEdit { p.afk_channel = .Some(channel); p }
+
+/// Set the AFK voice timeout in seconds (60, 300, 900, 1800, or 3600).
+pub fn GuildEdit.afk_timeout(move p: GuildEdit, seconds: u64) -> GuildEdit { p.afk_timeout = .Some(seconds); p }
+
+/// Set the channel where system notices are posted.
+pub fn GuildEdit.system_channel(move p: GuildEdit, channel: ChannelId) -> GuildEdit { p.system_channel = .Some(channel); p }
+
+/// Set the Community rules channel ID.
+pub fn GuildEdit.rules_channel(move p: GuildEdit, channel: ChannelId) -> GuildEdit { p.rules_channel = .Some(channel); p }
+
+/// Set the Community public updates channel ID.
+pub fn GuildEdit.public_updates_channel(move p: GuildEdit, channel: ChannelId) -> GuildEdit {
+    p.public_updates_channel = .Some(channel)
+    p
+}
+
+/// Enable or disable the guild boost progress bar.
+pub fn GuildEdit.premium_progress_bar_enabled(move p: GuildEdit, enabled: bool) -> GuildEdit {
+    p.premium_progress_bar_enabled = .Some(enabled)
+    p
+}
+
+/// Validate and serialize this guild patch to JSON.
+pub fn GuildEdit.json(p: GuildEdit) -> str fails { sanguicord.rest.BuildError } {
+    let obj = object()
+    let changed = false
+    if p.name is .Some(name) {
+        if units(name) < 2 || !fits(name, 100) { fail .InvalidPayload }
+        obj.put("name", name)
+        changed = true
+    }
+    if p.description is .Some(desc) {
+        if units(desc) > 120 { fail .TooLong }
+        obj.put("description", desc)
+        changed = true
+    }
+    if p.preferred_locale is .Some(loc) {
+        if !fits(loc, 16) { fail .InvalidPayload }
+        obj.put("preferred_locale", loc)
+        changed = true
+    }
+    if p.verification_level is .Some(v) {
+        if v > 4 { fail .InvalidLimit }
+        obj.put("verification_level", v)
+        changed = true
+    }
+    if p.default_message_notifications is .Some(v) {
+        if v > 1 { fail .InvalidLimit }
+        obj.put("default_message_notifications", v)
+        changed = true
+    }
+    if p.explicit_content_filter is .Some(v) {
+        if v > 2 { fail .InvalidLimit }
+        obj.put("explicit_content_filter", v)
+        changed = true
+    }
+    if p.afk_channel is .Some(id) { obj.put("afk_channel_id", sanguicord.rest.path_id(id.value)?); changed = true }
+    if p.afk_timeout is .Some(sec) {
+        if !(sec == 60 || sec == 300 || sec == 900 || sec == 1800 || sec == 3600) { fail .InvalidLimit }
+        obj.put("afk_timeout", sec)
+        changed = true
+    }
+    if p.system_channel is .Some(id) { obj.put("system_channel_id", sanguicord.rest.path_id(id.value)?); changed = true }
+    if p.rules_channel is .Some(id) { obj.put("rules_channel_id", sanguicord.rest.path_id(id.value)?); changed = true }
+    if p.public_updates_channel is .Some(id) {
+        obj.put("public_updates_channel_id", sanguicord.rest.path_id(id.value)?)
+        changed = true
+    }
+    if p.premium_progress_bar_enabled is .Some(v) { obj.put("premium_progress_bar_enabled", v); changed = true }
+    if !changed { fail .Empty }
+    obj.finish()
+}
+
+/// Build a PATCH request modifying guild settings.
+pub fn GuildId.edit(guild: GuildId, patch: GuildEdit)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.update_guild(guild)?.with_body(patch.json()?)?
+}
+
+/// Leave this guild as the current bot user.
+pub fn GuildId.leave(guild: GuildId) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.leave_guild(guild)?
+}
+
+/// Fluent builder for creating or editing guild roles.
+pub struct RolePatch {
+    priv name: Option<str> = .None,
+    priv permissions: Option<u64> = .None,
+    priv color: Option<u64> = .None,
+    priv hoist: Option<bool> = .None,
+    priv mentionable: Option<bool> = .None,
+    priv unicode_emoji: Option<str> = .None,
+}
+
+/// Start a role create or edit payload.
+pub fn RolePatch.new() -> RolePatch { RolePatch {} }
+
+/// Set the role name (1 to 100 UTF-16 units).
+pub fn RolePatch.name(move p: RolePatch, value: str) -> RolePatch { p.name = .Some(value.clone()); p }
+
+/// Set the role's permission bitmask.
+pub fn RolePatch.permissions(move p: RolePatch, bits: u64) -> RolePatch { p.permissions = .Some(bits); p }
+
+/// Set the role's RGB color integer (0 to 0xffffff).
+pub fn RolePatch.color(move p: RolePatch, rgb: u64) -> RolePatch { p.color = .Some(rgb); p }
+
+/// Choose whether members with this role are displayed separately in the member list.
+pub fn RolePatch.hoist(move p: RolePatch, value: bool) -> RolePatch { p.hoist = .Some(value); p }
+
+/// Choose whether this role can be mentioned by anyone.
+pub fn RolePatch.mentionable(move p: RolePatch, value: bool) -> RolePatch { p.mentionable = .Some(value); p }
+
+/// Set a Unicode emoji as the role icon (for guilds with the ROLE_ICONS feature).
+pub fn RolePatch.unicode_emoji(move p: RolePatch, emoji: str) -> RolePatch { p.unicode_emoji = .Some(emoji.clone()); p }
+
+/// Validate and serialize this role payload to JSON.
+pub fn RolePatch.json(p: RolePatch) -> str fails { sanguicord.rest.BuildError } {
+    let obj = object()
+    let changed = false
+    if p.name is .Some(name) {
+        if !fits(name, 100) { fail .InvalidPayload }
+        obj.put("name", name)
+        changed = true
+    }
+    if p.permissions is .Some(bits) { obj.put("permissions", "$bits"); changed = true }
+    if p.color is .Some(rgb) {
+        if rgb > 0xffffff { fail .InvalidPayload }
+        obj.put("color", rgb)
+        changed = true
+    }
+    if p.hoist is .Some(v) { obj.put("hoist", v); changed = true }
+    if p.mentionable is .Some(v) { obj.put("mentionable", v); changed = true }
+    if p.unicode_emoji is .Some(e) {
+        if !fits(e, 64) { fail .InvalidEmoji }
+        obj.put("unicode_emoji", e)
+        changed = true
+    }
+    if !changed { fail .Empty }
+    obj.finish()
+}
+
+/// Create a guild role with full options (name, permissions, color, hoist, mentionable).
+pub fn GuildId.create_role_with(guild: GuildId, patch: RolePatch)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.create_guild_role(guild)?.with_body(patch.json()?)?
+}
+
+/// Update an existing guild role's properties.
+pub fn GuildId.edit_role(guild: GuildId, role: RoleId, patch: RolePatch)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.update_guild_role(guild, role)?.with_body(patch.json()?)?
+}
+
+/// Permanently delete a role from this guild.
+pub fn GuildId.delete_role(guild: GuildId, role: RoleId)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.delete_guild_role(guild, role)?
+}
+
+/// Fluent builder for updating multiple fields on a guild member in a single PATCH request.
+pub struct MemberEdit {
+    priv nick: Option<str> = .None,
+    priv clear_nick: bool = false,
+    priv roles: Option<Vec<RoleId>> = .None,
+    priv mute: Option<bool> = .None,
+    priv deaf: Option<bool> = .None,
+    priv channel: Option<ChannelId> = .None,
+    priv disconnect_voice: bool = false,
+    priv timeout_until: Option<str> = .None,
+    priv clear_timeout: bool = false,
+}
+
+/// Start a guild member update patch.
+pub fn MemberEdit.new() -> MemberEdit { MemberEdit {} }
+
+/// Set the member's guild nickname (1 to 32 UTF-16 units).
+pub fn MemberEdit.nick(move p: MemberEdit, value: str) -> MemberEdit {
+    p.nick = .Some(value.clone())
+    p.clear_nick = false
+    p
+}
+
+/// Clear the member's guild nickname.
+pub fn MemberEdit.clear_nick(move p: MemberEdit) -> MemberEdit {
+    p.nick = .None
+    p.clear_nick = true
+    p
+}
+
+/// Replace the member's complete role ID list.
+pub fn MemberEdit.roles(move p: MemberEdit, move roles: Vec<RoleId>) -> MemberEdit {
+    p.roles = .Some(move roles)
+    p
+}
+
+/// Server-mute or unmute the member in voice channels.
+pub fn MemberEdit.mute(move p: MemberEdit, value: bool) -> MemberEdit { p.mute = .Some(value); p }
+
+/// Server-deafen or undeafen the member in voice channels.
+pub fn MemberEdit.deaf(move p: MemberEdit, value: bool) -> MemberEdit { p.deaf = .Some(value); p }
+
+/// Move the member to another voice channel.
+pub fn MemberEdit.channel(move p: MemberEdit, target: ChannelId) -> MemberEdit {
+    p.channel = .Some(target)
+    p.disconnect_voice = false
+    p
+}
+
+/// Disconnect the member from their current voice channel.
+pub fn MemberEdit.disconnect_voice(move p: MemberEdit) -> MemberEdit {
+    p.channel = .None
+    p.disconnect_voice = true
+    p
+}
+
+/// Timeout the member until a UTC ISO-8601 timestamp (up to 28 days ahead).
+pub fn MemberEdit.timeout(move p: MemberEdit, until: str) -> MemberEdit {
+    p.timeout_until = .Some(until.clone())
+    p.clear_timeout = false
+    p
+}
+
+/// Clear an active communication timeout on the member.
+pub fn MemberEdit.clear_timeout(move p: MemberEdit) -> MemberEdit {
+    p.timeout_until = .None
+    p.clear_timeout = true
+    p
+}
+
+/// Validate and serialize this member update patch to JSON.
+pub fn MemberEdit.json(p: MemberEdit) -> str fails { sanguicord.rest.BuildError } {
+    let obj = object()
+    let changed = false
+    if p.clear_nick {
+        obj.node("nick", "null")
+        changed = true
+    } else if p.nick is .Some(nick) {
+        if !fits(nick, 32) { fail .InvalidPayload }
+        obj.put("nick", nick)
+        changed = true
+    }
+    if p.roles is .Some(roles) {
+        let ids: Vec<str> = []
+        for id in roles { ids.push(sanguicord.rest.path_id(id.value)?) }
+        obj.put("roles", ids)
+        changed = true
+    }
+    if p.mute is .Some(v) { obj.put("mute", v); changed = true }
+    if p.deaf is .Some(v) { obj.put("deaf", v); changed = true }
+    if p.disconnect_voice {
+        obj.node("channel_id", "null")
+        changed = true
+    } else if p.channel is .Some(cid) {
+        obj.put("channel_id", sanguicord.rest.path_id(cid.value)?)
+        changed = true
+    }
+    if p.clear_timeout {
+        obj.node("communication_disabled_until", "null")
+        changed = true
+    } else if p.timeout_until is .Some(ts) {
+        if !fits(ts, 40) || !ts.contains("T") { fail .InvalidPayload }
+        obj.put("communication_disabled_until", ts)
+        changed = true
+    }
+    if !changed { fail .Empty }
+    obj.finish()
+}
+
+/// Apply a multi-field update to a guild member.
+pub fn GuildId.edit_member(guild: GuildId, user: UserId, patch: MemberEdit)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.update_guild_member(guild, user)?.with_body(patch.json()?)?
+}
+
+/// Change or clear the current bot's own nickname in this guild.
+pub fn GuildId.edit_self_nick(guild: GuildId, nick: Option<str>)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if nick is .Some(value) {
+        if !fits(value, 32) { fail .InvalidPayload }
+    }
+    let obj = object()
+    obj.put("nick", nick)
+    sanguicord.rest.routes.update_my_guild_member(guild)?.with_body(obj.finish())?
+}
+
+/// List banned users in this guild with optional cursor pagination (1 to 1,000 per page).
+pub fn GuildId.bans(guild: GuildId, limit: u64, before: Option<UserId>, after: Option<UserId>)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if limit == 0 || limit > 1000 { fail .InvalidLimit }
+    let req = sanguicord.rest.routes.list_guild_bans(guild)?.query("limit", "$limit")?
+    if before is .Some(id) { req = req.query("before", sanguicord.rest.path_id(id.value)?)? }
+    if after is .Some(id) { req = req.query("after", sanguicord.rest.path_id(id.value)?)? }
+    req
+}
+
+/// Fetch a single guild ban record for a user.
+pub fn GuildId.get_ban(guild: GuildId, user: UserId)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.get_guild_ban(guild, user)?
+}
+
+/// Ban up to 200 users in a single bulk-ban call, optionally purging up to 7 days of messages.
+pub fn GuildId.bulk_ban(guild: GuildId, users: Vec<UserId>, delete_message_seconds: u64)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if users.is_empty() || users.len() > 200 || delete_message_seconds > 604800 { fail .InvalidLimit }
+    let seen = Set.new<UserId>()
+    let ids: Vec<str> = []
+    for uid in users {
+        if !seen.insert(uid) { fail .Duplicate }
+        ids.push(sanguicord.rest.path_id(uid.value)?)
+    }
+    let obj = object()
+    obj.put("user_ids", ids)
+    obj.put("delete_message_seconds", delete_message_seconds)
+    sanguicord.rest.routes.bulk_ban_users_from_guild(guild)?.with_body(obj.finish())?
+}
+
+/// Query filters for fetching a guild's audit log entries.
+@derive(Eq)
+pub struct AuditLogQuery {
+    pub user_id: Option<UserId> = .None,
+    pub action_type: Option<u64> = .None,
+    pub before: Option<AuditEntryId> = .None,
+    pub after: Option<AuditEntryId> = .None,
+    pub limit: u64 = 50,
+}
+
+/// Fetch filtered audit log entries for this guild (limit 1 to 100).
+pub fn GuildId.audit_logs(guild: GuildId, query: AuditLogQuery)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if query.limit == 0 || query.limit > 100 { fail .InvalidLimit }
+    let req = sanguicord.rest.routes.list_guild_audit_log_entries(guild)?.query("limit", "${query.limit}")?
+    if query.user_id is .Some(uid) { req = req.query("user_id", sanguicord.rest.path_id(uid.value)?)? }
+    if query.action_type is .Some(act) { req = req.query("action_type", "$act")? }
+    if query.before is .Some(id) { req = req.query("before", sanguicord.rest.path_id(id.value)?)? }
+    if query.after is .Some(id) { req = req.query("after", sanguicord.rest.path_id(id.value)?)? }
+    req
+}
+
+/// Estimate how many inactive members would be pruned after `days` (1 to 30).
+pub fn GuildId.prune_count(guild: GuildId, days: u64, include_roles: Vec<RoleId>)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if days == 0 || days > 30 { fail .InvalidLimit }
+    let req = sanguicord.rest.routes.preview_prune_guild(guild)?.query("days", "$days")?
+    if !include_roles.is_empty() {
+        let ids: Vec<str> = []
+        for id in include_roles { ids.push(sanguicord.rest.path_id(id.value)?) }
+        req = req.query("include_roles", std.text.join(ids, ","))?
+    }
+    req
+}
+
+/// Begin pruning members inactive for `days` (1 to 30), optionally including specific roles.
+pub fn GuildId.prune(guild: GuildId, days: u64, compute_prune_count: bool, include_roles: Vec<RoleId>)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if days == 0 || days > 30 { fail .InvalidLimit }
+    let obj = object()
+    obj.put("days", days)
+    obj.put("compute_prune_count", compute_prune_count)
+    if !include_roles.is_empty() {
+        let ids: Vec<str> = []
+        for id in include_roles { ids.push(sanguicord.rest.path_id(id.value)?) }
+        obj.put("include_roles", ids)
+    }
+    sanguicord.rest.routes.prune_guild(guild)?.with_body(obj.finish())?
+}
+
+/// Fetch all active threads across this guild.
+pub fn GuildId.active_threads(guild: GuildId) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.get_active_guild_threads(guild)?
+}
+
+/// List all webhooks configured across this guild.
+pub fn GuildId.webhooks(guild: GuildId) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.get_guild_webhooks(guild)?
+}
+
+/// List all active invites for this guild.
+pub fn GuildId.invites(guild: GuildId) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.list_guild_invites(guild)?
+}

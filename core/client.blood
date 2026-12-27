@@ -122,6 +122,7 @@ pub struct Client {
     priv stateful: Vec<fn(mut Context, Event) -> Action>,
     priv listeners: Vec<fn(Cache, Event) -> Action>,
     priv routes: Vec<Route>,
+    priv prefix_routes: Vec<Route>,
     priv commands: Vec<CommandHandler>,
     priv rest: fn(move sanguicord.rest.Completion) -> Action,
     priv unknown: fn(move UnknownEvent) -> Action,
@@ -214,6 +215,7 @@ pub fn Client.new(intents: Intents) -> Client {
         listeners: [],
         stateful: [],
         routes: [],
+        prefix_routes: [],
         commands: [],
         rest: { move _ => .Ignore },
         unknown: { move _ => .Ignore },
@@ -806,8 +808,17 @@ priv fn route_event(client: Client, mut ctx: Context, move event: Event) -> Acti
 pub fn Client.dispatch_in(client: Client, mut ctx: Context, move event: Event) -> Action {
     if event is .Ready(ready) { ctx.self_id = .Some(ready.user.id) }
     ctx.cache.update(event)
-    if client.listeners.is_empty() && client.stateful.is_empty() { return route_event(client, mut ctx, move event) }
+    let has_collectors = !ctx.msg_collectors.is_empty() || !ctx.int_collectors.is_empty()
+    if !has_collectors && client.listeners.is_empty() && client.stateful.is_empty() {
+        return route_event(client, mut ctx, move event)
+    }
     let actions: Vec<Action> = []
+    let consumed = false
+    if has_collectors {
+        let (collected, did_consume) = run_collectors(mut ctx, event)
+        for act in collected { actions.push(act.clone()) }
+        consumed = did_consume
+    }
     for handler in client.stateful {
         let action = handler(mut ctx, event)
         if !(action is .Ignore) { actions.push(action.clone()) }
@@ -816,9 +827,10 @@ pub fn Client.dispatch_in(client: Client, mut ctx: Context, move event: Event) -
         let action = handler(ctx.cache, event)
         if !(action is .Ignore) { actions.push(action.clone()) }
     }
-    let primary = route_event(client, mut ctx, move event)
+    let primary = if consumed { Action.Ignore } else { route_event(client, mut ctx, move event) }
     if actions.is_empty() { return move primary }
     if !(primary is .Ignore) { actions.push(move primary) }
+    if actions.len() == 1 { return actions[0].clone() }
     .Batch(move actions)
 }
 

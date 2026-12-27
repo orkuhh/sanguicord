@@ -129,3 +129,358 @@ pub fn Response.roles(response: Response, guild: sanguicord.GuildId) -> Vec<sang
     }
     result
 }
+
+/// Decode a single guild ban record from this HTTP response.
+pub fn Response.ban(response: Response) -> sanguicord.Ban fails { DecodeError } {
+    let data = document(response)?
+    sanguicord.gateway.ban(data) ?? fail .InvalidResponse
+}
+
+/// Decode a list of guild ban records from this HTTP response.
+pub fn Response.bans(response: Response) -> Vec<sanguicord.Ban> fails { DecodeError } {
+    let items = document(response)?
+    let result: Vec<sanguicord.Ban> = []
+    loop {
+        let next = items.next_elem() ?? fail .InvalidResponse
+        let .Some(item) = next else { break }
+        result.push(sanguicord.gateway.ban(item) ?? fail .InvalidResponse)
+    }
+    result
+}
+
+/// Decode a single webhook object from this HTTP response.
+pub fn Response.webhook(response: Response) -> sanguicord.Webhook fails { DecodeError } {
+    let data = document(response)?
+    sanguicord.gateway.webhook(data) ?? fail .InvalidResponse
+}
+
+/// Decode a list of webhook objects from this HTTP response.
+pub fn Response.webhooks(response: Response) -> Vec<sanguicord.Webhook> fails { DecodeError } {
+    let items = document(response)?
+    let result: Vec<sanguicord.Webhook> = []
+    loop {
+        let next = items.next_elem() ?? fail .InvalidResponse
+        let .Some(item) = next else { break }
+        result.push(sanguicord.gateway.webhook(item) ?? fail .InvalidResponse)
+    }
+    result
+}
+
+/// Decode a single invite object from this HTTP response.
+pub fn Response.invite(response: Response) -> sanguicord.Invite fails { DecodeError } {
+    let data = document(response)?
+    sanguicord.gateway.invite(data) ?? fail .InvalidResponse
+}
+
+/// Decode a list of invite objects from this HTTP response.
+pub fn Response.invites(response: Response) -> Vec<sanguicord.Invite> fails { DecodeError } {
+    let items = document(response)?
+    let result: Vec<sanguicord.Invite> = []
+    loop {
+        let next = items.next_elem() ?? fail .InvalidResponse
+        let .Some(item) = next else { break }
+        result.push(sanguicord.gateway.invite(item) ?? fail .InvalidResponse)
+    }
+    result
+}
+
+/// Decode a single custom emoji object from this HTTP response.
+pub fn Response.emoji(response: Response) -> sanguicord.Emoji fails { DecodeError } {
+    let data = document(response)?
+    sanguicord.gateway.emoji_item(data) ?? fail .InvalidResponse
+}
+
+/// Decode a list of custom emoji objects from this HTTP response.
+pub fn Response.emojis(response: Response) -> Vec<sanguicord.Emoji> fails { DecodeError } {
+    let items = document(response)?
+    let result: Vec<sanguicord.Emoji> = []
+    loop {
+        let next = items.next_elem() ?? fail .InvalidResponse
+        let .Some(item) = next else { break }
+        result.push(sanguicord.gateway.emoji_item(item) ?? fail .InvalidResponse)
+    }
+    result
+}
+
+/// Decode a single sticker object from this HTTP response.
+pub fn Response.sticker(response: Response) -> sanguicord.Sticker fails { DecodeError } {
+    let data = document(response)?
+    sanguicord.gateway.sticker(data) ?? fail .InvalidResponse
+}
+
+/// Decode a list of sticker objects from this HTTP response.
+pub fn Response.stickers(response: Response) -> Vec<sanguicord.Sticker> fails { DecodeError } {
+    let items = document(response)?
+    let result: Vec<sanguicord.Sticker> = []
+    loop {
+        let next = items.next_elem() ?? fail .InvalidResponse
+        let .Some(item) = next else { break }
+        result.push(sanguicord.gateway.sticker(item) ?? fail .InvalidResponse)
+    }
+    result
+}
+
+/// Decode a single soundboard sound object from this HTTP response.
+pub fn Response.sound(response: Response) -> sanguicord.Sound fails { DecodeError } {
+    let data = document(response)?
+    sanguicord.gateway.sound(data) ?? fail .InvalidResponse
+}
+
+/// Decode a list of soundboard sounds from either an array or a `{ "items": [...] }` wrapper.
+pub fn Response.sounds(response: Response) -> Vec<sanguicord.Sound> fails { DecodeError } {
+    let root = document(response)?
+    let items = if (try root.opt_field("items")) is .Ok(.Some(list)) { list } else { document(response)? }
+    let result: Vec<sanguicord.Sound> = []
+    loop {
+        let next = items.next_elem() ?? fail .InvalidResponse
+        let .Some(item) = next else { break }
+        result.push(sanguicord.gateway.sound(item) ?? fail .InvalidResponse)
+    }
+    result
+}
+
+/// Decode a single AutoModeration rule from this HTTP response.
+pub fn Response.auto_rule(response: Response) -> sanguicord.AutoRule fails { DecodeError } {
+    let data = document(response)?
+    sanguicord.gateway.auto_rule(data) ?? fail .InvalidResponse
+}
+
+/// Decode a list of AutoModeration rules from this HTTP response.
+pub fn Response.auto_rules(response: Response) -> Vec<sanguicord.AutoRule> fails { DecodeError } {
+    let items = document(response)?
+    let result: Vec<sanguicord.AutoRule> = []
+    loop {
+        let next = items.next_elem() ?? fail .InvalidResponse
+        let .Some(item) = next else { break }
+        result.push(sanguicord.gateway.auto_rule(item) ?? fail .InvalidResponse)
+    }
+    result
+}
+
+/// Decode a single guild scheduled event from this HTTP response.
+pub fn Response.scheduled_event(response: Response) -> sanguicord.ScheduledEvent fails { DecodeError } {
+    let data = document(response)?
+    sanguicord.gateway.scheduled_event(data) ?? fail .InvalidResponse
+}
+
+/// Decode a list of guild scheduled events from this HTTP response.
+pub fn Response.scheduled_events(response: Response) -> Vec<sanguicord.ScheduledEvent> fails { DecodeError } {
+    let items = document(response)?
+    let result: Vec<sanguicord.ScheduledEvent> = []
+    loop {
+        let next = items.next_elem() ?? fail .InvalidResponse
+        let .Some(item) = next else { break }
+        result.push(sanguicord.gateway.scheduled_event(item) ?? fail .InvalidResponse)
+    }
+    result
+}
+
+/// Decode a stage instance object from this HTTP response.
+pub fn Response.stage(response: Response) -> sanguicord.Stage fails { DecodeError } {
+    let data = document(response)?
+    sanguicord.gateway.stage(data) ?? fail .InvalidResponse
+}
+
+/// Decode a guild audit log response, supplying the enclosing guild ID for referenced threads.
+pub fn Response.audit_log(response: Response, guild: sanguicord.GuildId) -> sanguicord.AuditLog
+    fails { DecodeError } {
+    let data = document(response)?
+    sanguicord.gateway.audit_log(data, guild) ?? fail .InvalidResponse
+}
+
+/// Decode active or archived guild threads, supplying the enclosing guild ID.
+pub fn Response.active_threads(response: Response, guild: sanguicord.GuildId) -> sanguicord.ActiveThreads
+    fails { DecodeError } {
+    let data = document(response)?
+    sanguicord.gateway.active_threads(data, guild) ?? fail .InvalidResponse
+}
+
+/// Decode a single thread member record, supplying the enclosing guild ID.
+pub fn Response.thread_member(response: Response, guild: sanguicord.GuildId) -> sanguicord.ThreadMember
+    fails { DecodeError } {
+    let data = document(response)?
+    sanguicord.gateway.thread_member(data, guild) ?? fail .InvalidResponse
+}
+
+/// Decode a list of thread member records, supplying the enclosing guild ID.
+pub fn Response.thread_members(response: Response, guild: sanguicord.GuildId) -> Vec<sanguicord.ThreadMember>
+    fails { DecodeError } {
+    let items = document(response)?
+    let result: Vec<sanguicord.ThreadMember> = []
+    loop {
+        let next = items.next_elem() ?? fail .InvalidResponse
+        let .Some(item) = next else { break }
+        result.push(sanguicord.gateway.thread_member(item, guild) ?? fail .InvalidResponse)
+    }
+    result
+}
+
+/// Decode a single entitlement object from this HTTP response.
+pub fn Response.entitlement(response: Response) -> sanguicord.Entitlement fails { DecodeError } {
+    let data = document(response)?
+    sanguicord.gateway.entitlement(data) ?? fail .InvalidResponse
+}
+
+/// Decode a list of entitlement objects from this HTTP response.
+pub fn Response.entitlements(response: Response) -> Vec<sanguicord.Entitlement> fails { DecodeError } {
+    let items = document(response)?
+    let result: Vec<sanguicord.Entitlement> = []
+    loop {
+        let next = items.next_elem() ?? fail .InvalidResponse
+        let .Some(item) = next else { break }
+        result.push(sanguicord.gateway.entitlement(item) ?? fail .InvalidResponse)
+    }
+    result
+}
+
+/// Decode a single subscription object from this HTTP response.
+pub fn Response.subscription(response: Response) -> sanguicord.Subscription fails { DecodeError } {
+    let data = document(response)?
+    sanguicord.gateway.subscription(data) ?? fail .InvalidResponse
+}
+
+/// Decode a list of subscription objects from this HTTP response.
+pub fn Response.subscriptions(response: Response) -> Vec<sanguicord.Subscription> fails { DecodeError } {
+    let items = document(response)?
+    let result: Vec<sanguicord.Subscription> = []
+    loop {
+        let next = items.next_elem() ?? fail .InvalidResponse
+        let .Some(item) = next else { break }
+        result.push(sanguicord.gateway.subscription(item) ?? fail .InvalidResponse)
+    }
+    result
+}
+
+/// Decode a single monetization SKU from this HTTP response.
+pub fn Response.sku(response: Response) -> sanguicord.Sku fails { DecodeError } {
+    let data = document(response)?
+    sanguicord.gateway.sku(data) ?? fail .InvalidResponse
+}
+
+/// Decode a list of monetization SKUs from this HTTP response.
+pub fn Response.skus(response: Response) -> Vec<sanguicord.Sku> fails { DecodeError } {
+    let items = document(response)?
+    let result: Vec<sanguicord.Sku> = []
+    loop {
+        let next = items.next_elem() ?? fail .InvalidResponse
+        let .Some(item) = next else { break }
+        result.push(sanguicord.gateway.sku(item) ?? fail .InvalidResponse)
+    }
+    result
+}
+
+/// Decode an application metadata object from this HTTP response.
+pub fn Response.application(response: Response) -> sanguicord.Application fails { DecodeError } {
+    let data = document(response)?
+    sanguicord.gateway.application(data) ?? fail .InvalidResponse
+}
+
+/// Decode a single registered application command from this HTTP response.
+pub fn Response.registered_command(response: Response) -> sanguicord.RegisteredCommand fails { DecodeError } {
+    let data = document(response)?
+    sanguicord.gateway.registered_command(data) ?? fail .InvalidResponse
+}
+
+/// Decode a list of registered application commands from this HTTP response.
+pub fn Response.registered_commands(response: Response) -> Vec<sanguicord.RegisteredCommand> fails { DecodeError } {
+    let items = document(response)?
+    let result: Vec<sanguicord.RegisteredCommand> = []
+    loop {
+        let next = items.next_elem() ?? fail .InvalidResponse
+        let .Some(item) = next else { break }
+        result.push(sanguicord.gateway.registered_command(item) ?? fail .InvalidResponse)
+    }
+    result
+}
+
+/// Decode a guild prune count or execution result from this HTTP response.
+pub fn Response.prune_result(response: Response) -> sanguicord.PruneResult fails { DecodeError } {
+    let data = document(response)?
+    sanguicord.gateway.prune_result(data) ?? fail .InvalidResponse
+}
+
+/// Decode a poll answer voters response from this HTTP response.
+pub fn Response.poll_voters(response: Response) -> sanguicord.PollVoters fails { DecodeError } {
+    let data = document(response)?
+    sanguicord.gateway.poll_voters(data) ?? fail .InvalidResponse
+}
+
+/// Decode a list of Discord voice regions from this HTTP response.
+pub fn Response.voice_regions(response: Response) -> Vec<sanguicord.VoiceRegion> fails { DecodeError } {
+    let items = document(response)?
+    let result: Vec<sanguicord.VoiceRegion> = []
+    loop {
+        let next = items.next_elem() ?? fail .InvalidResponse
+        let .Some(item) = next else { break }
+        result.push(sanguicord.gateway.voice_region(item) ?? fail .InvalidResponse)
+    }
+    result
+}
+
+/// Decode a guild onboarding configuration from this HTTP response.
+pub fn Response.onboarding(response: Response) -> sanguicord.GuildOnboarding fails { DecodeError } {
+    let data = document(response)?
+    sanguicord.gateway.guild_onboarding(data) ?? fail .InvalidResponse
+}
+
+/// Decode a guild welcome screen from this HTTP response.
+pub fn Response.welcome_screen(response: Response) -> sanguicord.WelcomeScreen fails { DecodeError } {
+    let data = document(response)?
+    sanguicord.gateway.welcome_screen(data) ?? fail .InvalidResponse
+}
+
+/// Decode guild widget settings from this HTTP response.
+pub fn Response.widget_settings(response: Response) -> sanguicord.WidgetSettings fails { DecodeError } {
+    let data = document(response)?
+    sanguicord.gateway.widget_settings(data) ?? fail .InvalidResponse
+}
+
+/// Decode a single guild template from this HTTP response.
+pub fn Response.guild_template(response: Response) -> sanguicord.GuildTemplate fails { DecodeError } {
+    let data = document(response)?
+    sanguicord.gateway.guild_template(data) ?? fail .InvalidResponse
+}
+
+/// Decode a list of guild templates from this HTTP response.
+pub fn Response.guild_templates(response: Response) -> Vec<sanguicord.GuildTemplate> fails { DecodeError } {
+    let items = document(response)?
+    let result: Vec<sanguicord.GuildTemplate> = []
+    loop {
+        let next = items.next_elem() ?? fail .InvalidResponse
+        let .Some(item) = next else { break }
+        result.push(sanguicord.gateway.guild_template(item) ?? fail .InvalidResponse)
+    }
+    result
+}
+
+/// Decode application emojis returned as `{ "items": [...] }` by `GET /applications/{id}/emojis`.
+pub fn Response.application_emojis(response: Response) -> Vec<sanguicord.Emoji> fails { DecodeError } {
+    let root = document(response)?
+    let items = if (try root.opt_field("items")) is .Ok(.Some(list)) { list } else { document(response)? }
+    let result: Vec<sanguicord.Emoji> = []
+    loop {
+        let next = items.next_elem() ?? fail .InvalidResponse
+        let .Some(item) = next else { break }
+        result.push(sanguicord.gateway.emoji_item(item) ?? fail .InvalidResponse)
+    }
+    result
+}
+
+/// Decode application Linked Roles connection metadata records from this HTTP response.
+pub fn Response.role_connection_metadata(response: Response) -> Vec<sanguicord.RoleConnectionMetadata>
+    fails { DecodeError } {
+    let items = document(response)?
+    let result: Vec<sanguicord.RoleConnectionMetadata> = []
+    loop {
+        let next = items.next_elem() ?? fail .InvalidResponse
+        let .Some(item) = next else { break }
+        result.push(sanguicord.gateway.role_connection_metadata(item) ?? fail .InvalidResponse)
+    }
+    result
+}
+
+/// Decode a guild vanity URL response from this HTTP response.
+pub fn Response.vanity_url(response: Response) -> sanguicord.VanityUrl fails { DecodeError } {
+    let data = document(response)?
+    sanguicord.gateway.vanity_url(data) ?? fail .InvalidResponse
+}

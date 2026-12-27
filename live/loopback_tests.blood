@@ -9,7 +9,7 @@ priv enum FixtureError {
 }
 
 @derive(Copy, Eq)
-priv enum Scenario { RateLimited, Forbidden, DisallowedIntent, Resume, Tracked, TrackedDenied, Buckets, Deferred, Stop }
+priv enum Scenario { RateLimited, Forbidden, DisallowedIntent, Resume, Tracked, TrackedDenied, Buckets, Deferred, Stop, ZstdStream }
 
 priv fn fixture_server(root: Vec<u8>, validity: tls.CertValidity) -> tls.TlsServer
     fails { FixtureError } {
@@ -86,18 +86,32 @@ priv fn accept_discovery(listener: std.os.Fd, server: tls.TlsServer, until: u64)
     respond(mut sock, "200 OK", "", INFO, until)?
 }
 
-priv fn upgrade(mut ws: http.Socket, until: u64)
+priv fn upgrade_path(mut ws: http.Socket, expected_path: str, until: u64)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
-    let h = headers(mut ws, "GET /?v=10&encoding=json HTTP/1.1", until)?
+    let h = headers(mut ws, "GET $expected_path HTTP/1.1", until)?
     if h.key.is_empty() || !h.authorization.is_empty() { fail .BadUpgrade }
     let accept = http.websocket_accept_key(h.key)
     let head = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: $accept\r\n\r\n"
     ws.write_all(head, until) ?? fail .Write
 }
 
+priv fn upgrade(mut ws: http.Socket, until: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
+    upgrade_path(mut ws, "/?v=10&encoding=json", until)?
+}
+
 priv fn emit(mut ws: http.Socket, text: str, until: u64)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
     let frame = http.ws_encode_frame(true, 1, text, .None)
+    ws.write_all(frame.view_of(), until) ?? fail .Write
+}
+
+priv fn emit_zstd(mut ws: http.Socket, mut enc: std.compress.zstd.Encoder, text: str, until: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
+    let chunk: Vec<u8> = []
+    enc.push(std.bytes.of_str(text).view_of(), mut chunk)
+    enc.flush(mut chunk)
+    let frame = http.ws_encode_frame(true, 2, chunk.view_of(), .None)
     ws.write_all(frame.view_of(), until) ?? fail .Write
 }
 
@@ -243,6 +257,24 @@ priv fn fixture(listener: std.os.Fd, root: Vec<u8>, validity: tls.CertValidity, 
     accept_discovery(listener, server, until)?
     let ws = accept_tls(listener, server, 2, until)?
     defer ws.close_before(0)
+    if scenario is .ZstdStream {
+        upgrade_path(mut ws, "/?v=10&encoding=json&compress=zstd-stream", until)?
+        let enc = std.compress.zstd.Encoder.new()
+        let pending = std.bytes.Bytes.new()
+        emit_zstd(mut ws, mut enc, r#"{"op":10,"d":{"heartbeat_interval":1500}}"#, until)?
+        let login_frame = next_text(mut ws, mut pending, until)?
+        if !(check_identify(login_frame) ?? false) { fail .BadIdentify }
+        if next_text(mut ws, mut pending, until)? != r#"{"op":1,"d":null}"# { fail .BadHeartbeat }
+        emit_zstd(mut ws, mut enc, r#"{"op":11}"#, until)?
+        emit_zstd(mut ws, mut enc, r#"{"op":0,"s":1,"t":"READY","d":{"session_id":"zstd-session","resume_gateway_url":"wss://gateway.discord.gg","user":{"id":"3","username":"Sanguicord","bot":true}}}"#, until)?
+        emit_zstd(mut ws, mut enc, r#"{"op":0,"s":2,"t":"MESSAGE_CREATE","d":{"id":"99","channel_id":"42","author":{"id":"4","username":"Ada"},"content":"!ping"}}"#, until)?
+        let post = accept_tls(listener, server, 3, until)?
+        defer post.close_before(0)
+        let _ = check_post(mut post, 42, until)?
+        respond(mut post, "200 OK", "", r#"{"id":"100"}"#, until)?
+        emit_zstd(mut ws, mut enc, r#"{"op":7,"d":null}"#, until)?
+        return
+    }
     upgrade(mut ws, until)?
     let pending = std.bytes.Bytes.new()
     emit(mut ws, r#"{"op":10,"d":{"heartbeat_interval":1500}}"#, until)?
@@ -362,10 +394,15 @@ priv fn exercise(scenario: Scenario) -> (Result<(), FixtureError>, Result<(), Er
         std.sys.Net.set_nonblocking(listener, true)?
         let port = std.sys.Net.local_port(listener)?
         let origin = "https://127.0.0.1:$port"
-        let url = "wss://127.0.0.1:$port/?v=10&encoding=json"
+        let url = if scenario is .ZstdStream {
+            "wss://127.0.0.1:$port/?v=10&encoding=json&compress=zstd-stream"
+        } else {
+            "wss://127.0.0.1:$port/?v=10&encoding=json"
+        }
         let token = Token { raw: "loopback.dummy" }
         defer token.clear()
         let client = sanguicord.Client.new(guilds: true, guild_messages: true, message_content: true)
+        if scenario is .ZstdStream { client.gateway.compression = .ZstdStream }
         client.gateway.max_reconnects = if scenario is .Resume { 1 } else { 0 }
         client.cache = sanguicord.CacheConfig { messages: 2 }
         client.listen { cache, event =>
@@ -503,5 +540,14 @@ test "stateful handlers see socket metrics and can close normally without reconn
         let (server, client) = exercise(.Stop)?
         assert server == .Ok(())
         assert client == .Ok(())
+    }
+}
+
+@timeout(ms: 20000)
+test "zstd-stream transport compression decodes continuous streaming binary gateway frames" {
+    provide { Loopback } {
+        let (server, client) = exercise(.ZstdStream)?
+        assert server == .Ok(())
+        assert client == .Err(.Gateway(.ReconnectRequested))
     }
 }

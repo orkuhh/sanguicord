@@ -134,3 +134,396 @@ pub fn WebhookId.execute(webhook: WebhookId, token: str, move message: Message, 
     let body = req.with_body(message.json()?)?
     body.with_uploads(move message.files)
 }
+
+/// Optional overrides for executing an incoming webhook, including thread targeting.
+pub struct WebhookExecute {
+    pub username: Option<str> = .None,
+    pub avatar_url: Option<str> = .None,
+    pub thread_id: Option<ChannelId> = .None,
+    pub thread_name: Option<str> = .None,
+    pub wait: bool = true,
+}
+
+/// Execute a webhook with optional display overrides or thread targeting.
+pub fn WebhookId.execute_with(webhook: WebhookId, token: str, move message: Message, opts: WebhookExecute)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    let req = sanguicord.rest.routes.execute_webhook(webhook, token)?.query("wait", "${opts.wait}")?
+    if opts.thread_id is .Some(tid) {
+        req = req.query("thread_id", sanguicord.rest.path_id(tid.value)?)?
+    }
+    if message.layout is .Some(_) || !message.rows.is_empty() {
+        req = req.query("with_components", "true")?
+    }
+    let base = message.json()?
+    let body = if opts.username is .None && opts.avatar_url is .None && opts.thread_name is .None {
+        base
+    } else {
+        // Splice optional webhook-only fields onto the validated JSON object.
+        let extra = ""
+        if opts.username is .Some(name) {
+            if !fits(name, 80) { fail .InvalidPayload }
+            extra.push(",\"username\":${std.json.encode(name)}")
+        }
+        if opts.avatar_url is .Some(url) {
+            if !web_url(url) { fail .InvalidUrl }
+            extra.push(",\"avatar_url\":${std.json.encode(url)}")
+        }
+        if opts.thread_name is .Some(tname) {
+            if opts.thread_id is .Some(_) || !fits(tname, 100) { fail .InvalidPayload }
+            extra.push(",\"thread_name\":${std.json.encode(tname)}")
+        }
+        "${base[0..base.len()-1]}$extra}"
+    }
+    req.with_body(body)?.with_uploads(move message.files)
+}
+
+/// Fetch webhook metadata using bot authentication.
+pub fn WebhookId.get(webhook: WebhookId) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.get_webhook(webhook)?
+}
+
+/// Rename or move an existing webhook using bot authentication.
+pub fn WebhookId.edit(webhook: WebhookId, name: Option<str>, channel: Option<ChannelId>)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    let obj = object()
+    let changed = false
+    if name is .Some(value) {
+        if !fits(value, 80) { fail .InvalidPayload }
+        obj.put("name", value)
+        changed = true
+    }
+    if channel is .Some(cid) {
+        obj.put("channel_id", sanguicord.rest.path_id(cid.value)?)
+        changed = true
+    }
+    if !changed { fail .Empty }
+    sanguicord.rest.routes.update_webhook(webhook)?.with_body(obj.finish())?
+}
+
+/// Permanently delete a webhook using bot authentication.
+pub fn WebhookId.delete(webhook: WebhookId) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.delete_webhook(webhook)?
+}
+
+/// Fetch a message previously sent by a webhook using its token.
+pub fn WebhookId.get_message(webhook: WebhookId, token: str, id: MessageId)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.get_webhook_message(webhook, token, id)?
+}
+
+/// Edit a message previously sent by a webhook using its token.
+pub fn WebhookId.edit_message(webhook: WebhookId, token: str, id: MessageId, move message: Message)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    let body = message_json(message, .None, true, false)?
+    let req = sanguicord.rest.routes.update_webhook_message(webhook, token, id)?
+    if message.layout is .Some(_) || !message.rows.is_empty() {
+        req = req.query("with_components", "true")?
+    }
+    req.with_body(body)?.with_uploads(move message.files)
+}
+
+/// Delete a message previously sent by a webhook using its token.
+pub fn WebhookId.delete_message(webhook: WebhookId, token: str, id: MessageId)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.delete_webhook_message(webhook, token, id)?
+}
+
+/// Fluent patch builder for editing channels and threads via `PATCH /channels/{id}`.
+pub struct ChannelEdit {
+    priv name: Option<str> = .None,
+    priv topic: Option<str> = .None,
+    priv clear_topic: bool = false,
+    priv nsfw: Option<bool> = .None,
+    priv slowmode: Option<u64> = .None,
+    priv position: Option<i64> = .None,
+    priv parent: Option<ChannelId> = .None,
+    priv clear_parent: bool = false,
+    priv bitrate: Option<u64> = .None,
+    priv user_limit: Option<u64> = .None,
+    priv rtc_region: Option<str> = .None,
+    priv archived: Option<bool> = .None,
+    priv locked: Option<bool> = .None,
+    priv auto_archive_duration: Option<u64> = .None,
+    priv invitable: Option<bool> = .None,
+    priv applied_tags: Option<Vec<u64>> = .None,
+}
+
+/// Start a channel or thread update patch.
+pub fn ChannelEdit.new() -> ChannelEdit { ChannelEdit {} }
+
+/// Set a new channel or thread name (1 to 100 UTF-16 units).
+pub fn ChannelEdit.name(move p: ChannelEdit, value: str) -> ChannelEdit { p.name = .Some(value.clone()); p }
+
+/// Set the channel topic (up to 1,024 UTF-16 units; 4,096 for forums/media).
+pub fn ChannelEdit.topic(move p: ChannelEdit, value: str) -> ChannelEdit {
+    p.topic = .Some(value.clone())
+    p.clear_topic = false
+    p
+}
+
+/// Clear the channel topic by sending `null`.
+pub fn ChannelEdit.clear_topic(move p: ChannelEdit) -> ChannelEdit {
+    p.topic = .None
+    p.clear_topic = true
+    p
+}
+
+/// Toggle age-restricted (NSFW) status on the channel.
+pub fn ChannelEdit.nsfw(move p: ChannelEdit, enabled: bool) -> ChannelEdit { p.nsfw = .Some(enabled); p }
+
+/// Set per-user slowmode cooldown in seconds (0 to 21,600).
+pub fn ChannelEdit.slowmode(move p: ChannelEdit, seconds: u64) -> ChannelEdit { p.slowmode = .Some(seconds); p }
+
+/// Set the channel sorting position inside its guild.
+pub fn ChannelEdit.position(move p: ChannelEdit, pos: i64) -> ChannelEdit { p.position = .Some(pos); p }
+
+/// Move the channel under a parent category channel ID.
+pub fn ChannelEdit.parent(move p: ChannelEdit, id: ChannelId) -> ChannelEdit {
+    p.parent = .Some(id)
+    p.clear_parent = false
+    p
+}
+
+/// Remove the channel from its parent category by sending `null`.
+pub fn ChannelEdit.clear_parent(move p: ChannelEdit) -> ChannelEdit {
+    p.parent = .None
+    p.clear_parent = true
+    p
+}
+
+/// Set voice channel bitrate in bits per second (minimum 8,000).
+pub fn ChannelEdit.bitrate(move p: ChannelEdit, bps: u64) -> ChannelEdit { p.bitrate = .Some(bps); p }
+
+/// Set voice channel user limit (0 for unlimited, up to 99 for voice or 10,000 for stage).
+pub fn ChannelEdit.user_limit(move p: ChannelEdit, max_users: u64) -> ChannelEdit { p.user_limit = .Some(max_users); p }
+
+/// Set voice region override ID, or empty string for automatic selection.
+pub fn ChannelEdit.rtc_region(move p: ChannelEdit, value: str) -> ChannelEdit { p.rtc_region = .Some(value.clone()); p }
+
+/// Archive or unarchive a thread channel.
+pub fn ChannelEdit.archived(move p: ChannelEdit, value: bool) -> ChannelEdit { p.archived = .Some(value); p }
+
+/// Lock or unlock a thread channel.
+pub fn ChannelEdit.locked(move p: ChannelEdit, value: bool) -> ChannelEdit { p.locked = .Some(value); p }
+
+/// Set thread auto-archive duration in minutes (60, 1440, 4320, or 10080).
+pub fn ChannelEdit.auto_archive_duration(move p: ChannelEdit, minutes: u64) -> ChannelEdit {
+    p.auto_archive_duration = .Some(minutes)
+    p
+}
+
+/// Set whether non-moderators can invite others to a private thread.
+pub fn ChannelEdit.invitable(move p: ChannelEdit, value: bool) -> ChannelEdit { p.invitable = .Some(value); p }
+
+/// Replace applied forum tag IDs on a forum thread (up to 5 tags).
+pub fn ChannelEdit.applied_tags(move p: ChannelEdit, move tags: Vec<u64>) -> ChannelEdit {
+    p.applied_tags = .Some(move tags)
+    p
+}
+
+/// Validate and serialize this channel update patch to JSON.
+pub fn ChannelEdit.json(p: ChannelEdit) -> str fails { sanguicord.rest.BuildError } {
+    let obj = object()
+    let changed = false
+    if p.name is .Some(name) {
+        if !fits(name, 100) { fail .InvalidPayload }
+        obj.put("name", name)
+        changed = true
+    }
+    if p.clear_topic {
+        obj.node("topic", "null")
+        changed = true
+    } else if p.topic is .Some(topic) {
+        if units(topic) > 4096 { fail .TooLong }
+        obj.put("topic", topic)
+        changed = true
+    }
+    if p.nsfw is .Some(v) { obj.put("nsfw", v); changed = true }
+    if p.slowmode is .Some(sec) {
+        if sec > 21600 { fail .InvalidLimit }
+        obj.put("rate_limit_per_user", sec)
+        changed = true
+    }
+    if p.position is .Some(pos) { obj.put("position", pos); changed = true }
+    if p.clear_parent {
+        obj.node("parent_id", "null")
+        changed = true
+    } else if p.parent is .Some(pid) {
+        obj.put("parent_id", sanguicord.rest.path_id(pid.value)?)
+        changed = true
+    }
+    if p.bitrate is .Some(bps) {
+        if bps < 8000 { fail .InvalidLimit }
+        obj.put("bitrate", bps)
+        changed = true
+    }
+    if p.user_limit is .Some(lim) {
+        if lim > 10000 { fail .InvalidLimit }
+        obj.put("user_limit", lim)
+        changed = true
+    }
+    if p.rtc_region is .Some(reg) {
+        if reg.is_empty() { obj.node("rtc_region", "null") } else { obj.put("rtc_region", reg) }
+        changed = true
+    }
+    if p.archived is .Some(v) { obj.put("archived", v); changed = true }
+    if p.locked is .Some(v) { obj.put("locked", v); changed = true }
+    if p.auto_archive_duration is .Some(mins) {
+        if !(mins == 60 || mins == 1440 || mins == 4320 || mins == 10080) { fail .InvalidLimit }
+        obj.put("auto_archive_duration", mins)
+        changed = true
+    }
+    if p.invitable is .Some(v) { obj.put("invitable", v); changed = true }
+    if p.applied_tags is .Some(tags) {
+        if tags.len() > 5 { fail .InvalidLimit }
+        let encoded: Vec<str> = []
+        for id in tags { encoded.push(sanguicord.rest.path_id(id)?) }
+        obj.put("applied_tags", encoded)
+        changed = true
+    }
+    if !changed { fail .Empty }
+    obj.finish()
+}
+
+/// Build a PATCH request to modify a channel or thread.
+pub fn ChannelId.edit(channel: ChannelId, patch: ChannelEdit)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.update_channel(channel)?.with_body(patch.json()?)?
+}
+
+/// Build a DELETE request to permanently remove a channel or close a DM.
+pub fn ChannelId.delete(channel: ChannelId) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.delete_channel(channel)?
+}
+
+/// Build a DELETE request removing a role or member permission overwrite from a channel.
+pub fn ChannelId.delete_overwrite(channel: ChannelId, target: OverwriteTarget)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    let raw: u64 = match target { .Role(id) => id.value, .Member(id) => id.value }
+    sanguicord.rest.routes.delete_channel_permission_overwrite(channel, OverwriteId { value: raw })?
+}
+
+/// Build a GET request listing pinned messages in this channel.
+pub fn ChannelId.pins(channel: ChannelId) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.list_pins(channel)?
+}
+
+/// Follow an announcement channel so its crossposted messages publish to `target`.
+pub fn ChannelId.follow(channel: ChannelId, target: ChannelId)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    let obj = object()
+    obj.put("webhook_channel_id", sanguicord.rest.path_id(target.value)?)
+    sanguicord.rest.routes.follow_channel(channel)?.with_body(obj.finish())?
+}
+
+/// Join this thread channel as the current bot user.
+pub fn ChannelId.join_thread(channel: ChannelId) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.join_thread(channel)?
+}
+
+/// Leave this thread channel as the current bot user.
+pub fn ChannelId.leave_thread(channel: ChannelId) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.leave_thread(channel)?
+}
+
+/// Add a guild member to this thread channel.
+pub fn ChannelId.add_thread_member(channel: ChannelId, user: UserId)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.add_thread_member(channel, user)?
+}
+
+/// Remove a member from this thread channel.
+pub fn ChannelId.remove_thread_member(channel: ChannelId, user: UserId)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.delete_thread_member(channel, user)?
+}
+
+/// List members of this thread channel.
+pub fn ChannelId.thread_members(channel: ChannelId) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.list_thread_members(channel)?
+}
+
+/// List archived public threads in this channel, optionally paging before an ISO timestamp.
+pub fn ChannelId.archived_public_threads(channel: ChannelId, before: Option<str>, limit: Option<u64>)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    let req = sanguicord.rest.routes.list_public_archived_threads(channel)?
+    if before is .Some(ts) { req = req.query("before", ts)? }
+    if limit is .Some(n) {
+        if n == 0 || n > 100 { fail .InvalidLimit }
+        req = req.query("limit", "$n")?
+    }
+    req
+}
+
+/// List archived private threads in this channel, optionally paging before an ISO timestamp.
+pub fn ChannelId.archived_private_threads(channel: ChannelId, before: Option<str>, limit: Option<u64>)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    let req = sanguicord.rest.routes.list_private_archived_threads(channel)?
+    if before is .Some(ts) { req = req.query("before", ts)? }
+    if limit is .Some(n) {
+        if n == 0 || n > 100 { fail .InvalidLimit }
+        req = req.query("limit", "$n")?
+    }
+    req
+}
+
+/// Fetch users who reacted to a message with the given Unicode or `name:id` emoji.
+pub fn ChannelId.reactions(channel: ChannelId, message: MessageId, emoji: str, limit: u64, after: Option<UserId>)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if !fits(emoji, 96) { fail .InvalidEmoji }
+    if limit == 0 || limit > 100 { fail .InvalidLimit }
+    let req = sanguicord.rest.routes.list_message_reactions_by_emoji(channel, message, emoji)?.query("limit", "$limit")?
+    if after is .Some(uid) { return req.query("after", sanguicord.rest.path_id(uid.value)?)? }
+    req
+}
+
+/// Remove a specific user's reaction for an emoji from this message.
+pub fn MessageCreate.remove_user_reaction(m: MessageCreate, emoji: str, user: UserId) -> Action {
+    if !fits(emoji, 96) { return .Invalid(.InvalidEmoji) }
+    Action.from_request(try sanguicord.rest.routes.delete_user_message_reaction(m.channel_id, m.id, emoji, user))
+}
+
+/// Remove every reaction for a single emoji from this message.
+pub fn MessageCreate.clear_emoji_reactions(m: MessageCreate, emoji: str) -> Action {
+    if !fits(emoji, 96) { return .Invalid(.InvalidEmoji) }
+    Action.from_request(try sanguicord.rest.routes.delete_all_message_reactions_by_emoji(m.channel_id, m.id, emoji))
+}
+
+/// Set or clear the status text displayed on a voice channel.
+pub fn ChannelId.set_voice_status(channel: ChannelId, status: Option<str>)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if status is .Some(text) {
+        if units(text) > 500 { fail .TooLong }
+    }
+    let obj = object()
+    obj.put("status", status)
+    sanguicord.rest.routes.update_voice_channel_status(channel)?.with_body(obj.finish())?
+}
+
+/// Fetch users who voted for a specific poll answer ID on a message.
+pub fn ChannelId.poll_voters(channel: ChannelId, message: MessageId, answer_id: u64, limit: u64, after: Option<UserId>)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if limit == 0 || limit > 100 { fail .InvalidLimit }
+    let req = sanguicord.rest.routes.get_answer_voters(channel, message, answer_id)?.query("limit", "$limit")?
+    if after is .Some(uid) { return req.query("after", sanguicord.rest.path_id(uid.value)?)? }
+    req
+}
+
+/// Create a new incoming webhook inside this channel.
+pub fn ChannelId.create_webhook(channel: ChannelId, name: str)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if !fits(name, 80) { fail .InvalidPayload }
+    let obj = object()
+    obj.put("name", name)
+    sanguicord.rest.routes.create_webhook(channel)?.with_body(obj.finish())?
+}
+
+/// List webhooks configured on this channel.
+pub fn ChannelId.webhooks(channel: ChannelId) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.list_channel_webhooks(channel)?
+}
+
+/// List invites targeting this channel.
+pub fn ChannelId.invites(channel: ChannelId) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.list_channel_invites(channel)?
+}

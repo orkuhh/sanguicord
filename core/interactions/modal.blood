@@ -51,14 +51,29 @@ priv enum FormControl {
     Text(str),
 }
 
-priv struct FormField { label: str, control: FormControl }
+priv struct FormField { label: str, description: str = "", control: FormControl }
 
-pub struct Modal { priv id: str, priv title: str, priv fields: Vec<FormField> = [] }
+pub struct Modal { priv id: str, priv title: str, priv fields: Vec<FormField> = [], priv bad_describe: bool = false }
 
 pub fn Modal.new(id: str, title: str) -> Modal { Modal { id: id.clone(), title: title.clone() } }
 
 priv fn add_field(move modal: Modal, label: str, move control: FormControl) -> Modal {
     modal.fields.push(FormField { label: label.clone(), control })
+    modal
+}
+
+/// Attach helper text (up to 100 UTF-16 units) to the most recently added labeled modal field.
+pub fn Modal.describe(move modal: Modal, text: str) -> Modal {
+    if modal.fields.is_empty() {
+        modal.bad_describe = true
+        return modal
+    }
+    let last = modal.fields.len() - 1
+    if modal.fields[last].control is .Text(_) {
+        modal.bad_describe = true
+        return modal
+    }
+    modal.fields[last].description = text.clone()
     modal
 }
 
@@ -166,7 +181,7 @@ priv fn form_control(control: FormControl, mut ids: Set<str>) -> str fails { san
 }
 
 pub fn Modal.json(modal: Modal) -> str fails { sanguicord.rest.BuildError } {
-    if !fits(modal.id, 100) || !fits(modal.title, 45) ||
+    if modal.bad_describe || !fits(modal.id, 100) || !fits(modal.title, 45) ||
         modal.fields.is_empty() || modal.fields.len() > 5 { fail .InvalidComponent }
     let ids = Set.new<str>()
     let rows: Vec<str> = []
@@ -176,10 +191,11 @@ pub fn Modal.json(modal: Modal) -> str fails { sanguicord.rest.BuildError } {
             rows.push(move data)
             continue
         }
-        if !fits(field.label, 45) { fail .InvalidComponent }
+        if !fits(field.label, 45) || units(field.description) > 100 { fail .InvalidComponent }
         let label = object()
         label.put("type", 18u64)
         label.put("label", field.label)
+        if !field.description.is_empty() { label.put("description", field.description) }
         label.node("component", data)
         rows.push(label.finish())
     }

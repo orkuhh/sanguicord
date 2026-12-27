@@ -1,0 +1,150 @@
+namespace sanguicord.live
+
+/// Linear owner of a Discord OAuth2 user bearer token. Cleared on `clear()`.
+pub linear struct BearerToken {
+    priv raw: str,
+}
+
+/// Validate and take ownership of a raw OAuth2 bearer token without a `Bearer ` prefix.
+pub fn BearerToken.take(move raw: str) -> BearerToken fails { TokenError } {
+    if !valid_token(raw) {
+        std.text.zeroize(mut raw)
+        fail .InvalidToken
+    }
+    BearerToken { raw }
+}
+
+/// Zeroize and consume this OAuth2 bearer token.
+pub fn BearerToken.clear(move token: BearerToken) {
+    let BearerToken { raw } = move token
+    std.text.zeroize(mut raw)
+}
+
+/// Standalone REST client authenticated with an OAuth2 user `Bearer` token.
+pub linear struct BearerClient {
+    priv token: BearerToken,
+}
+
+/// Create a user-scoped REST client owning a validated `BearerToken`.
+pub fn BearerClient.new(move token: BearerToken) -> BearerClient { BearerClient { token } }
+
+/// Consume the client and zeroize its owned bearer token.
+pub fn BearerClient.close(move client: BearerClient) {
+    let BearerClient { token } = move client
+    token.clear()
+}
+
+/// Execute a user-scoped request through a caller-provided HTTP client layer.
+pub fn BearerClient.execute_with(client: BearerClient, request: sanguicord.rest.Request)
+    -> sanguicord.rest.Response needs { http.Client, std.tasks.Tasks } fails { Error } {
+    let auth = "Bearer ${client.token.raw}"
+    defer std.text.zeroize(mut auth)
+    perform(auth, API_ORIGIN, request)?
+}
+
+/// Execute a user-scoped request against `https://discord.com` with `Bearer` authorization.
+pub fn BearerClient.execute(client: BearerClient, request: sanguicord.rest.Request)
+    -> sanguicord.rest.Response
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
+        client.execute_with(request)?
+    }
+}
+
+/// Fetch the authorized user profile via `GET /api/v10/users/@me`.
+pub fn BearerClient.me(client: BearerClient) -> sanguicord.User
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let req = sanguicord.rest.routes.get_my_user() catch { e => fail .Build(e) }
+    let resp = client.execute(req)?
+    resp.user() catch { e => fail .Decode(e) }
+}
+
+/// Inspect the current OAuth2 authorization scopes, expiry, and user via `GET /api/v10/oauth2/@me`.
+pub fn BearerClient.authorization(client: BearerClient) -> sanguicord.oauth2.AuthorizationInfo
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let req = sanguicord.rest.routes.get_my_oauth2_authorization() catch { e => fail .Build(e) }
+    let resp = client.execute(req)?
+    sanguicord.oauth2.decode_authorization(resp) catch { e => fail .Decode(e) }
+}
+
+/// List guilds the authorized user belongs to (requires the `guilds` scope).
+pub fn BearerClient.guilds(client: BearerClient) -> Vec<sanguicord.Guild>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let req = sanguicord.rest.routes.list_my_guilds() catch { e => fail .Build(e) }
+    let resp = client.execute(req)?
+    resp.guilds() catch { e => fail .Decode(e) }
+}
+
+/// List third-party connections on the authorized user's account (requires `connections` scope).
+pub fn BearerClient.connections(client: BearerClient) -> Vec<sanguicord.oauth2.UserConnection>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let req = sanguicord.rest.routes.list_my_connections() catch { e => fail .Build(e) }
+    let resp = client.execute(req)?
+    sanguicord.oauth2.decode_connections(resp) catch { e => fail .Decode(e) }
+}
+
+/// Update the user's linked role connection record for an application (requires `role_connections.write`).
+pub fn BearerClient.update_role_connection(client: BearerClient, app: sanguicord.ApplicationId,
+    conn: sanguicord.oauth2.RoleConnection) -> sanguicord.rest.Response
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let req = sanguicord.oauth2.update_role_connection_request(app, conn) catch { e => fail .Build(e) }
+    client.execute(req)?
+}
+
+/// Exchange an OAuth2 authorization code (confidential or public PKCE) through a caller-provided HTTP client.
+pub fn exchange_oauth2_code_with(spec: sanguicord.oauth2.CodeExchange)
+    -> sanguicord.oauth2.TokenResponse needs { http.Client, std.tasks.Tasks } fails { Error } {
+    let req = sanguicord.oauth2.exchange_code_request(spec) catch { e => fail .Build(e) }
+    let resp = perform("", API_ORIGIN, req)?
+    sanguicord.oauth2.decode_token_response(resp) catch { e => fail .Decode(e) }
+}
+
+/// Exchange an OAuth2 authorization code against `https://discord.com/api/v10/oauth2/token`.
+pub fn exchange_oauth2_code(spec: sanguicord.oauth2.CodeExchange)
+    -> sanguicord.oauth2.TokenResponse
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
+        exchange_oauth2_code_with(spec)?
+    }
+}
+
+/// Refresh an OAuth2 token through a caller-provided HTTP client layer.
+pub fn refresh_oauth2_token_with(spec: sanguicord.oauth2.TokenRefresh)
+    -> sanguicord.oauth2.TokenResponse needs { http.Client, std.tasks.Tasks } fails { Error } {
+    let req = sanguicord.oauth2.refresh_token_request(spec) catch { e => fail .Build(e) }
+    let resp = perform("", API_ORIGIN, req)?
+    sanguicord.oauth2.decode_token_response(resp) catch { e => fail .Decode(e) }
+}
+
+/// Refresh an OAuth2 token against `https://discord.com/api/v10/oauth2/token`.
+pub fn refresh_oauth2_token(spec: sanguicord.oauth2.TokenRefresh)
+    -> sanguicord.oauth2.TokenResponse
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
+        refresh_oauth2_token_with(spec)?
+    }
+}
+
+/// Revoke an OAuth2 access or refresh token through a caller-provided HTTP client layer.
+pub fn revoke_oauth2_token_with(spec: sanguicord.oauth2.TokenRevoke)
+    needs { http.Client, std.tasks.Tasks } fails { Error } {
+    let req = sanguicord.oauth2.revoke_token_request(spec) catch { e => fail .Build(e) }
+    let _ = perform("", API_ORIGIN, req)?
+}
+
+/// Revoke an OAuth2 access or refresh token against `https://discord.com/api/v10/oauth2/token/revoke`.
+pub fn revoke_oauth2_token(spec: sanguicord.oauth2.TokenRevoke)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
+        revoke_oauth2_token_with(spec)?
+    }
+}

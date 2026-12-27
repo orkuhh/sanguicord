@@ -1,0 +1,355 @@
+namespace sanguicord.voice
+
+/// Magic footer marker byte repeated twice (`0xFA, 0xFA`) at the end of every DAVE E2EE media frame.
+pub const DAVE_MAGIC_BYTE: u8 = 0xFA
+
+/// Byte slice within a media frame left unencrypted and authenticated as AES-128-GCM AAD in DAVE.
+@derive(Copy, Eq, Show)
+pub struct UnencryptedRange {
+    pub offset: u64,
+    pub len: u64,
+}
+
+/// Encode an unsigned integer as ULEB128 into `out`.
+pub fn encode_uleb128(value: u64, mut out: Vec<u8>) {
+    let v = value
+    loop {
+        let byte = (v & 0x7F).to_u8()
+        v >>= 7
+        if v == 0 {
+            out.push(byte)
+            return
+        }
+        out.push(byte | 0x80u8)
+    }
+}
+
+/// Decode a ULEB128 unsigned integer starting at `pos`, returning `(value, next_pos)`.
+pub fn decode_uleb128(data: [u8], pos: u64) -> (u64, u64) fails { VoiceError } {
+    let result: u64 = 0
+    let shift: u64 = 0
+    let idx = pos
+    loop {
+        if idx >= data.len() || shift >= 64 { fail .InvalidPacket }
+        let b = data[idx]
+        idx += 1
+        result |= (b & 0x7Fu8).to_u64() << shift
+        if (b & 0x80u8) == 0 { return (result, idx) }
+        shift += 7
+    }
+}
+
+/// Expand a 32-bit DAVE truncated nonce into a 12-byte AES-128-GCM IV (little-endian in bytes 8..12).
+pub fn expand_dave_nonce(truncated_nonce: u32) -> [u8; 12] {
+    let out: [u8; 12] = [0u8; 12]
+    out[8] = (truncated_nonce & 0xFF).to_u8()
+    out[9] = ((truncated_nonce >> 8) & 0xFF).to_u8()
+    out[10] = ((truncated_nonce >> 16) & 0xFF).to_u8()
+    out[11] = ((truncated_nonce >> 24) & 0xFF).to_u8()
+    out
+}
+
+/// Return true when `frame` is the 3-byte Opus silence frame (`[0xF8, 0xFF, 0xFE]`) passed through unencrypted.
+pub fn is_opus_silence(frame: [u8]) -> bool {
+    frame.len() == 3 && frame[0] == 0xF8u8 && frame[1] == 0xFFu8 && frame[2] == 0xFEu8
+}
+
+/// Return true when `frame` carries a valid DAVE supplemental footer terminated by `[0xFA, 0xFA]`.
+pub fn is_dave_frame(frame: [u8]) -> bool {
+    if frame.len() < 13 { return false }
+    let n = frame.len()
+    if frame[n - 2] != DAVE_MAGIC_BYTE || frame[n - 1] != DAVE_MAGIC_BYTE { return false }
+    let supp = frame[n - 3].to_u64()
+    supp >= 12 && supp <= n
+}
+
+priv fn validate_ranges(frame_len: u64, ranges: Vec<UnencryptedRange>) fails { VoiceError } {
+    let cursor: u64 = 0
+    for r in ranges {
+        if r.offset < cursor || r.offset > frame_len || r.len > frame_len - r.offset {
+            fail .InvalidPacket
+        }
+        cursor = r.offset + r.len
+    }
+}
+
+/// Encrypt a media frame according to Discord DAVE E2EE (AES-128-GCM, 8-byte truncated tag, `0xFAFA` footer).
+pub fn dave_encrypt_frame(key: [u8; 16], truncated_nonce: u32, frame: [u8],
+    unencrypted: Vec<UnencryptedRange>) -> Vec<u8> fails { VoiceError } {
+    if is_opus_silence(frame) { return opus_silence() }
+    validate_ranges(frame.len(), unencrypted)?
+    let aad: Vec<u8> = []
+    let plain: Vec<u8> = []
+    let pos: u64 = 0
+    for r in unencrypted {
+        while pos < r.offset { plain.push(frame[pos]); pos += 1 }
+        let end = r.offset + r.len
+        while pos < end { aad.push(frame[pos]); pos += 1 }
+    }
+    while pos < frame.len() { plain.push(frame[pos]); pos += 1 }
+    let nonce12 = expand_dave_nonce(truncated_nonce)
+    let sealed = std.bytes.Bytes.new()
+    std.crypto.aes_gcm_seal(key, nonce12, aad.view_of(), plain.view_of(), mut sealed)
+        ?? fail .AuthenticationFailed
+    let sealed_view = sealed.view_of()
+    let cipher_len = plain.len()
+    if sealed_view.len() != cipher_len + 16 { fail .AuthenticationFailed }
+    // Re-interleave unencrypted and encrypted slices in original frame order.
+    let out: Vec<u8> = []
+    let src_pos: u64 = 0
+    let c_pos: u64 = 0
+    for r in unencrypted {
+        let enc_span = r.offset - src_pos
+        for _ in 0..enc_span { out.push(sealed_view[c_pos]); c_pos += 1 }
+        let end = r.offset + r.len
+        for i in r.offset..end { out.push(frame[i]) }
+        src_pos = end
+    }
+    while c_pos < cipher_len { out.push(sealed_view[c_pos]); c_pos += 1 }
+    // Append DAVE supplemental footer: [8-byte tag][ULEB128 nonce][ULEB128 ranges][1-byte size][0xFA, 0xFA].
+    let footer: Vec<u8> = []
+    for i in 0..8 { footer.push(sealed_view[cipher_len + i]) }
+    encode_uleb128(truncated_nonce.to_u64(), mut footer)
+    for r in unencrypted {
+        encode_uleb128(r.offset, mut footer)
+        encode_uleb128(r.len, mut footer)
+    }
+    let supp_size = footer.len() + 3
+    if supp_size > 255 { fail .InvalidPacket }
+    for b in footer { out.push(b) }
+    out.push(supp_size.to_u8())
+    out.push(DAVE_MAGIC_BYTE)
+    out.push(DAVE_MAGIC_BYTE)
+    out
+}
+
+/// Authenticate and decrypt a DAVE E2EE media frame, verifying the 8-byte truncated AES-128-GCM tag in constant time.
+pub fn dave_decrypt_frame(key: [u8; 16], frame: [u8]) -> (Vec<u8>, u32) fails { VoiceError } {
+    if is_opus_silence(frame) { return (opus_silence(), 0u32) }
+    if !is_dave_frame(frame) { fail .InvalidPacket }
+    let total = frame.len()
+    let supp_size = frame[total - 3].to_u64()
+    let media_len = total - supp_size
+    let footer_start = media_len
+    let footer_end = total - 3
+    if footer_end < footer_start + 9 { fail .InvalidPacket }
+    let tag8: [u8; 8] = [0u8; 8]
+    for i in 0..8 { tag8[i] = frame[footer_start + i] }
+    let (nonce_u64, cursor) = decode_uleb128(frame, footer_start + 8)?
+    if nonce_u64 > 0xFFFF_FFFF { fail .InvalidPacket }
+    let truncated_nonce = nonce_u64.to_u32()
+    let ranges: Vec<UnencryptedRange> = []
+    let pos = cursor
+    while pos < footer_end {
+        let (off, p1) = decode_uleb128(frame, pos)?
+        if p1 >= footer_end { fail .InvalidPacket }
+        let (rlen, p2) = decode_uleb128(frame, p1)?
+        ranges.push(UnencryptedRange { offset: off, len: rlen })
+        pos = p2
+    }
+    validate_ranges(media_len, ranges)?
+    let aad: Vec<u8> = []
+    let cipher: Vec<u8> = []
+    let scan: u64 = 0
+    for r in ranges {
+        while scan < r.offset { cipher.push(frame[scan]); scan += 1 }
+        let end = r.offset + r.len
+        while scan < end { aad.push(frame[scan]); scan += 1 }
+    }
+    while scan < media_len { cipher.push(frame[scan]); scan += 1 }
+    let nonce12 = expand_dave_nonce(truncated_nonce)
+    // Recover candidate plaintext using AES-GCM CTR involution, then re-seal to compute and verify truncated 8-byte tag.
+    let ctr_out = std.bytes.Bytes.new()
+    defer ctr_out.zeroize()
+    let empty_aad: [u8; 0] = []
+    std.crypto.aes_gcm_seal(key, nonce12, empty_aad, cipher.view_of(), mut ctr_out)
+        ?? fail .AuthenticationFailed
+    let ctr_view = ctr_out.view_of()
+    let plain_cand: Vec<u8> = []
+    for i in 0..cipher.len() { plain_cand.push(ctr_view[i]) }
+    let verify_out = std.bytes.Bytes.new()
+    defer verify_out.zeroize()
+    std.crypto.aes_gcm_seal(key, nonce12, aad.view_of(), plain_cand.view_of(), mut verify_out)
+        ?? fail .AuthenticationFailed
+    let v_view = verify_out.view_of()
+    if v_view.len() != cipher.len() + 16 {
+        plain_cand.zeroize()
+        fail .AuthenticationFailed
+    }
+    let calc_tag8: [u8; 8] = [0u8; 8]
+    for i in 0..8 { calc_tag8[i] = v_view[cipher.len() + i] }
+    if !std.crypto.ct_eq(calc_tag8, tag8) {
+        plain_cand.zeroize()
+        fail .AuthenticationFailed
+    }
+    // Re-interleave unencrypted slices and verified plaintext.
+    let out: Vec<u8> = []
+    let src_pos: u64 = 0
+    let p_pos: u64 = 0
+    for r in ranges {
+        let dec_span = r.offset - src_pos
+        for _ in 0..dec_span { out.push(plain_cand[p_pos]); p_pos += 1 }
+        let end = r.offset + r.len
+        for i in r.offset..end { out.push(frame[i]) }
+        src_pos = end
+    }
+    while p_pos < plain_cand.len() { out.push(plain_cand[p_pos]); p_pos += 1 }
+    plain_cand.zeroize()
+    (move out, truncated_nonce)
+}
+
+/// Per-sender HKDF-SHA256 generation key ratchet deriving 16-byte DAVE AES-128-GCM keys.
+pub struct DaveKeyRatchet {
+    priv base_secret: Vec<u8>,
+}
+
+/// Create a per-sender DAVE key ratchet seeded by an MLS-exported 32-byte sender base secret.
+pub fn DaveKeyRatchet.new(base_secret: [u8; 32]) -> DaveKeyRatchet {
+    let owned: Vec<u8> = []
+    for b in base_secret { owned.push(b) }
+    DaveKeyRatchet { base_secret: move owned }
+}
+
+/// Derive the 16-byte AES-128-GCM media key for DAVE nonce `generation` (`truncated_nonce >> 24`).
+pub fn DaveKeyRatchet.key_for_generation(ratchet: DaveKeyRatchet, generation: u8)
+    -> [u8; 16] fails { VoiceError } {
+    if ratchet.base_secret.len() != 32 { fail .AuthenticationFailed }
+    let salt: [u8; 1] = [generation]
+    let prk = std.crypto.hkdf_sha256_extract(salt, ratchet.base_secret.view_of())
+    let info = std.bytes.of_str("Discord DAVE AES128GCM Key")
+    let raw = std.crypto.hkdf_sha256_expand(prk, info.view_of(), 16) ?? fail .AuthenticationFailed
+    if raw.len() != 16 { fail .AuthenticationFailed }
+    let key: [u8; 16] = [0u8; 16]
+    for i in 0..16 { key[i] = raw[i] }
+    key
+}
+
+/// Zeroize the underlying 32-byte sender base secret.
+pub fn DaveKeyRatchet.clear(mut ratchet: DaveKeyRatchet) { ratchet.base_secret.zeroize() }
+
+priv struct PeerRatchet {
+    user_id: sanguicord.UserId,
+    ratchet: DaveKeyRatchet,
+    highest_nonce: Option<u32>,
+}
+
+/// Stateful DAVE E2EE media session managing local encryption, peer key ratchets, and replay protection.
+pub struct DaveSession {
+    pub protocol_version: u64,
+    pub epoch: u64,
+    priv local_ratchet: DaveKeyRatchet,
+    priv outbound_nonce: u32 = 0,
+    priv peers: Vec<PeerRatchet> = [],
+}
+
+/// Initialize a DAVE E2EE media session from the local sender's 32-byte MLS-exported secret.
+pub fn DaveSession.new(protocol_version: u64, epoch: u64, local_secret: [u8; 32]) -> DaveSession {
+    DaveSession {
+        protocol_version,
+        epoch,
+        local_ratchet: DaveKeyRatchet.new(local_secret),
+    }
+}
+
+/// Register or rotate a remote participant's 32-byte MLS-exported sender secret.
+pub fn DaveSession.set_peer_secret(mut session: DaveSession, user_id: sanguicord.UserId, secret: [u8; 32]) {
+    for i in 0..session.peers.len() {
+        if session.peers[i].user_id == user_id {
+            session.peers[i].ratchet.clear()
+            session.peers[i] = PeerRatchet { user_id, ratchet: DaveKeyRatchet.new(secret), highest_nonce: .None }
+            return
+        }
+    }
+    session.peers.push(PeerRatchet { user_id, ratchet: DaveKeyRatchet.new(secret), highest_nonce: .None })
+}
+
+/// Remove a disconnected participant and zeroize their ratchet secret.
+pub fn DaveSession.remove_peer(mut session: DaveSession, user_id: sanguicord.UserId) {
+    let idx: Option<u64> = .None
+    for i in 0..session.peers.len() {
+        if session.peers[i].user_id == user_id { idx = .Some(i); break }
+    }
+    if idx is .Some(i) {
+        session.peers[i].ratchet.clear()
+        let .Ok(_) = try session.peers.remove(i) else { return }
+    }
+}
+
+/// Encrypt an outbound Opus frame under the current local DAVE ratchet and increment the truncated nonce.
+pub fn DaveSession.encrypt_opus(mut session: DaveSession, opus_frame: [u8]) -> Vec<u8> fails { VoiceError } {
+    if is_opus_silence(opus_frame) { return opus_silence() }
+    let nonce = session.outbound_nonce
+    let gen = ((nonce >> 24) & 0xFF).to_u8()
+    let key = session.local_ratchet.key_for_generation(gen)?
+    let empty_ranges: Vec<UnencryptedRange> = []
+    let out = dave_encrypt_frame(key, nonce, opus_frame, empty_ranges)?
+    session.outbound_nonce = std.u32.wrapping_add(session.outbound_nonce, 1)
+    out
+}
+
+/// Decrypt an inbound DAVE Opus frame from `user_id` with replay rejection.
+pub fn DaveSession.decrypt_opus(mut session: DaveSession, user_id: sanguicord.UserId, frame: [u8])
+    -> Vec<u8> fails { VoiceError } {
+    if is_opus_silence(frame) { return opus_silence() }
+    let idx: Option<u64> = .None
+    for i in 0..session.peers.len() {
+        if session.peers[i].user_id == user_id { idx = .Some(i); break }
+    }
+    let .Some(pos) = idx else { fail .AuthenticationFailed }
+    if !is_dave_frame(frame) { fail .InvalidPacket }
+    let total = frame.len()
+    let supp_size = frame[total - 3].to_u64()
+    let footer_start = total - supp_size
+    let (nonce_u64, _) = decode_uleb128(frame, footer_start + 8)?
+    if nonce_u64 > 0xFFFF_FFFF { fail .InvalidPacket }
+    let nonce = nonce_u64.to_u32()
+    if session.peers[pos].highest_nonce is .Some(prev) && nonce <= prev { fail .ReplayDetected }
+    let gen = ((nonce >> 24) & 0xFF).to_u8()
+    let key = session.peers[pos].ratchet.key_for_generation(gen)?
+    let (plain, verified_nonce) = dave_decrypt_frame(key, frame)?
+    session.peers[pos].highest_nonce = .Some(verified_nonce)
+    move plain
+}
+
+/// Zeroize all local and peer DAVE ratchet secrets in this session.
+pub fn DaveSession.clear(mut session: DaveSession) {
+    session.local_ratchet.clear()
+    for i in 0..session.peers.len() { session.peers[i].ratchet.clear() }
+    session.peers.clear()
+}
+
+/// Outbound response produced by an attached `DaveMlsProvider` when processing Voice v8 MLS events.
+pub enum DaveMlsAction {
+    None,
+    SendKeyPackage(Vec<u8>),
+    SendCommitWelcome(Vec<u8>),
+    TransitionReady(u16),
+    InvalidCommitWelcome(u16),
+    UpdateLocalSecret { epoch: u64, secret: [u8; 32] },
+}
+
+/// Capability-free extension point for plugging an MLS RFC 9420 engine (such as `libdave` via FFI) into Voice v8.
+pub service DaveMlsProvider default PassthroughDaveMls {
+    fn on_prepare_epoch(protocol_version: u64, epoch: u64) -> DaveMlsAction
+    fn on_external_sender(payload: [u8]) -> DaveMlsAction
+    fn on_proposals(payload: [u8]) -> DaveMlsAction
+    fn on_commit(transition_id: u16, commit: [u8]) -> DaveMlsAction
+    fn on_welcome(transition_id: u16, welcome: [u8]) -> DaveMlsAction
+}
+
+/// Default passthrough MLS provider used when DAVE E2EE MLS negotiation is handled externally or disabled.
+pub layer PassthroughDaveMls: DaveMlsProvider {
+    fn on_prepare_epoch(protocol_version: u64, epoch: u64) -> DaveMlsAction {
+        let _ = protocol_version
+        let _ = epoch
+        .None
+    }
+    fn on_external_sender(payload: [u8]) -> DaveMlsAction { let _ = payload; .None }
+    fn on_proposals(payload: [u8]) -> DaveMlsAction { let _ = payload; .None }
+    fn on_commit(transition_id: u16, commit: [u8]) -> DaveMlsAction {
+        let _ = transition_id; let _ = commit; .None
+    }
+    fn on_welcome(transition_id: u16, welcome: [u8]) -> DaveMlsAction {
+        let _ = transition_id; let _ = welcome; .None
+    }
+}

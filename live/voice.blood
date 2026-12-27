@@ -1,0 +1,380 @@
+namespace sanguicord.live
+
+/// Configuration for connecting to a Discord Voice Gateway v8 server and UDP audio socket.
+@derive(Copy)
+pub struct VoiceConnectConfig {
+    pub max_dave_version: u64 = 1,
+    pub handshake_timeout_ms: u64 = 15_000,
+    pub ws_config: http.WsDialConfig = http.WsDialConfig {},
+}
+
+/// Return default Voice Gateway v8 connection settings (DAVE v1 advertised, 15s handshake timeout).
+pub fn VoiceConnectConfig.default() -> VoiceConnectConfig { VoiceConnectConfig {} }
+
+/// Live Discord Voice v8 connection owning the WSS signaling socket, UDP RTP socket, and AEAD/DAVE keys.
+pub linear struct VoiceConnection {
+    priv ws: http.WsConn,
+    priv udp: std.os.Fd,
+    priv remote_udp: std.sys.SocketAddr,
+    priv session: sanguicord.voice.VoiceSession,
+    priv sender: sanguicord.voice.RtpSender,
+    priv receiver: sanguicord.voice.RtpReceiver,
+    priv dave_active: bool,
+    priv dave: sanguicord.voice.DaveSession,
+    priv last_heartbeat_ms: u64,
+    priv ssrc_val: u32,
+    priv enc_mode: sanguicord.voice.VoiceEncryptionMode,
+}
+
+priv fn parse_udp_addr(ip: str, port: u16) -> std.sys.SocketAddr fails { Error } {
+    if (try std.sys.Ipv4Addr.parse(ip)) is .Ok(v4) {
+        return std.sys.SocketAddr.V4 { ip: v4, port }
+    }
+    if (try std.sys.Ipv6Addr.parse(ip)) is .Ok(v6) {
+        return std.sys.SocketAddr.V6 { ip: v6, port }
+    }
+    fail .Voice(.InvalidEndpoint)
+}
+
+priv fn open_udp_socket(remote: std.sys.SocketAddr) -> std.os.Fd needs { std.sys.Net } fails { Error } {
+    let family = match remote {
+        .V4 { .. } => std.sys.IpFamily.V4,
+        .V6 { .. } => std.sys.IpFamily.V6,
+    }
+    let fd = std.sys.Net.socket(family, .Datagram) ?? fail .UdpTransport
+    let bind_addr = match remote {
+        .V4 { .. } => std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.from_octets([0, 0, 0, 0]), port: 0 },
+        .V6 { .. } => {
+            let any6 = std.sys.Ipv6Addr.parse("::") catch { _ => {
+                std.sys.Net.close_quiet(move fd)
+                fail .UdpTransport
+            } }
+            std.sys.SocketAddr.V6 { ip: any6, port: 0 }
+        },
+    }
+    let setup = try {
+        std.sys.Net.bind(fd, bind_addr)?
+        std.sys.Net.set_nonblocking(fd, true)?
+    }
+    if setup is .Err(_) {
+        std.sys.Net.close_quiet(move fd)
+        fail .UdpTransport
+    }
+    move fd
+}
+
+priv fn udp_discover(udp: std.os.Fd, remote: std.sys.SocketAddr, ssrc: u32, deadline: u64)
+    -> sanguicord.voice.DiscoveredAddress needs { std.sys.Net, std.sys.Clock } fails { Error } {
+    let req = sanguicord.voice.encode_ip_discovery(ssrc)
+    let _ = std.sys.Net.send_to(udp, remote, req.view_of()) ?? fail .UdpTransport
+    let buf = std.bytes.Bytes.new()
+    loop {
+        if std.sys.Clock.now() >= deadline { fail .ReadyTimeout }
+        buf.clear()
+        let received = try std.sys.Net.recv_from(udp, mut buf, 128)
+        match received {
+            .Ok(info) => {
+                if info.len >= 74 {
+                    let disc = sanguicord.voice.decode_ip_discovery(buf.view_of()) catch {
+                        sanguicord.voice.VoiceError.InvalidPacket => continue,
+                        e => fail .Voice(e),
+                    }
+                    if disc.ssrc == ssrc { return disc }
+                }
+            },
+            .Err(std.sys.IoError { kind: .WouldBlock, .. }) => {
+                std.sys.Clock.sleep(std.time.millis(2))
+            },
+            .Err(_) => fail .UdpTransport,
+        }
+    }
+}
+
+priv fn read_voice_step(mut ws: http.WsConn, mut session: sanguicord.voice.VoiceSession, deadline: u64)
+    -> sanguicord.voice.VoiceStep
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let event = ws.next_event(deadline) catch {
+        http.WsConnError.Transport(.Timeout { .. }) => {
+            if ws.phase() is .Open { return .None }
+            fail .GatewayRead
+        },
+        _ => fail .GatewayRead,
+    }
+    match move event {
+        .Some(.Message(.Text(text))) => {
+            session.receive_text(text) catch { e => fail .Voice(e) }
+        },
+        .Some(.Message(.Binary(bytes))) => {
+            session.receive_binary(bytes.view_of()) catch { e => fail .Voice(e) }
+        },
+        .Some(.Closed(.Clean(.Status { code, .. }))) => fail .GatewayClosed { code },
+        .Some(.Closed(.Clean(.NoStatus))) => fail .GatewayClosed { code: 1005 },
+        .Some(.Closed(.Abnormal)) | .None => fail .GatewayClosed { code: 1006 },
+        .Some(.Opened { .. }) | .Some(.Ping(_)) | .Some(.Pong(_)) => .None,
+    }
+}
+
+priv fn wait_voice_ready(mut ws: http.WsConn, mut session: sanguicord.voice.VoiceSession,
+    creds: sanguicord.voice.VoiceCredentials, max_dave: u64, deadline: u64)
+    -> sanguicord.voice.VoiceReadyInfo
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let identified = false
+    loop {
+        if std.sys.Clock.now() >= deadline { fail .ReadyTimeout }
+        let step = read_voice_step(mut ws, mut session, deadline)?
+        match move step {
+            .Hello { .. } => {
+                if !identified {
+                    let payload = creds.identify_json(max_dave)
+                    defer std.text.zeroize(mut payload)
+                    write_frame(mut ws, payload)?
+                    identified = true
+                }
+            },
+            .Ready(info) => return info,
+            _ => (),
+        }
+    }
+}
+
+priv fn wait_session_description(mut ws: http.WsConn, mut session: sanguicord.voice.VoiceSession,
+    deadline: u64) -> sanguicord.voice.VoiceSessionDescription
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    loop {
+        if std.sys.Clock.now() >= deadline { fail .ReadyTimeout }
+        let step = read_voice_step(mut ws, mut session, deadline)?
+        match move step {
+            .SessionDescription(desc) => return desc,
+            _ => (),
+        }
+    }
+}
+
+/// Connect to a Discord Voice Gateway v8 endpoint using a caller-provided host lookup layer and optional URL override.
+pub fn VoiceConnection.connect_with(creds: sanguicord.voice.VoiceCredentials, config: VoiceConnectConfig,
+    ws_url_override: Option<str>) -> VoiceConnection
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        http.HostLookup } fails { Error } {
+    let url = if ws_url_override is .Some(u) { u.clone() }
+        else { creds.gateway_url() catch { e => fail .Voice(e) } }
+    let deadline = http.read_deadline(std.sys.Clock.now(), config.handshake_timeout_ms)
+    let ws = connect(url, config.ws_config)?
+    let session = sanguicord.voice.VoiceSession.new()
+    let ready_res = try wait_voice_ready(mut ws, mut session, creds, config.max_dave_version, deadline)
+    let ready = match move ready_res {
+        .Ok(info) => info,
+        .Err(err) => {
+            ws.abort()
+            fail err
+        },
+    }
+    let remote_res = try parse_udp_addr(ready.ip, ready.port)
+    let remote_udp = match remote_res {
+        .Ok(addr) => addr,
+        .Err(err) => {
+            ws.abort()
+            fail err
+        },
+    }
+    let udp_res = try open_udp_socket(remote_udp)
+    let udp = match move udp_res {
+        .Ok(fd) => move fd,
+        .Err(err) => {
+            ws.abort()
+            fail err
+        },
+    }
+    let desc_res = try {
+        let ext = udp_discover(udp, remote_udp, ready.ssrc, deadline)?
+        let sp = sanguicord.voice.select_protocol_json(ext.ip, ext.port, ready.preferred_mode)
+        write_frame(mut ws, sp)?
+        wait_session_description(mut ws, mut session, deadline)?
+    }
+    let desc = match move desc_res {
+        .Ok(d) => d,
+        .Err(err) => {
+            std.sys.Net.close_quiet(move udp)
+            ws.abort()
+            fail err
+        },
+    }
+    let crypto_res = try {
+        let sender = sanguicord.voice.RtpSender.from_bytes(
+            desc.mode, ready.ssrc, desc.secret_key.view_of()) catch { e => fail Error.Voice(e) }
+        let receiver = sanguicord.voice.RtpReceiver.from_bytes(
+            desc.mode, desc.secret_key.view_of()) catch { e => fail Error.Voice(e) }
+        (move sender, move receiver)
+    }
+    desc.secret_key.zeroize()
+    let (sender, receiver) = match move crypto_res {
+        .Ok(pair) => move pair,
+        .Err(err) => {
+            std.sys.Net.close_quiet(move udp)
+            ws.abort()
+            fail err
+        },
+    }
+    VoiceConnection {
+        ws: move ws,
+        udp: move udp,
+        remote_udp,
+        session,
+        sender: move sender,
+        receiver: move receiver,
+        dave_active: false,
+        dave: sanguicord.voice.DaveSession.new(0, 0, [0u8; 32]),
+        last_heartbeat_ms: now_ms(),
+        ssrc_val: ready.ssrc,
+        enc_mode: desc.mode,
+    }
+}
+
+/// Connect to Discord's Voice Gateway v8 using system DNS and complete UDP IP discovery and AEAD setup.
+pub fn VoiceConnection.connect(creds: sanguicord.voice.VoiceCredentials, config: VoiceConnectConfig)
+    -> VoiceConnection
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns } fails { Error } {
+    provide { http.DnsLookup } {
+        VoiceConnection.connect_with(creds, config, .None)?
+    }
+}
+
+/// Return the assigned RTP SSRC for this voice connection.
+pub fn VoiceConnection.ssrc(conn: VoiceConnection) -> u32 { conn.ssrc_val }
+
+/// Return the negotiated UDP AEAD encryption mode for this voice connection.
+pub fn VoiceConnection.mode(conn: VoiceConnection) -> sanguicord.voice.VoiceEncryptionMode { conn.enc_mode }
+
+/// Return the active DAVE E2EE protocol version negotiated with the Voice Gateway.
+pub fn VoiceConnection.dave_version(conn: VoiceConnection) -> u64 { conn.session.dave_version() }
+
+/// Return the highest Voice Gateway v8 sequence number acknowledged so far.
+pub fn VoiceConnection.seq_ack(conn: VoiceConnection) -> Option<u64> { conn.session.seq_ack() }
+
+/// Attach or replace the active DAVE E2EE media session used to encrypt outbound and decrypt inbound frames.
+pub fn VoiceConnection.set_dave(mut conn: VoiceConnection, move dave: sanguicord.voice.DaveSession) {
+    conn.dave.clear()
+    conn.dave = move dave
+    conn.dave_active = true
+}
+
+/// Disable DAVE E2EE framing and zeroize any active DAVE session keys.
+pub fn VoiceConnection.clear_dave(mut conn: VoiceConnection) {
+    conn.dave.clear()
+    conn.dave_active = false
+}
+
+/// Send Voice Gateway Opcode 5 (Speaking) announcing microphone, soundshare, or priority audio.
+pub fn VoiceConnection.set_speaking(mut conn: VoiceConnection, flags: sanguicord.voice.VoiceSpeakingFlags,
+    delay: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let payload = sanguicord.voice.speaking_json(flags, delay, conn.ssrc_val)
+    write_frame(mut conn.ws, payload)?
+}
+
+/// Encrypt (with DAVE if active and AEAD RTP) and transmit one 20 ms Opus audio frame over UDP.
+pub fn VoiceConnection.send_opus(mut conn: VoiceConnection, opus_frame: [u8])
+    needs { std.sys.Net } fails { Error } {
+    let media: Vec<u8> = if conn.dave_active {
+        conn.dave.encrypt_opus(opus_frame) catch { e => fail .Voice(e) }
+    } else {
+        let raw: Vec<u8> = []
+        for b in opus_frame { raw.push(b) }
+        raw
+    }
+    let packet = conn.sender.next_packet(
+        media.view_of(), sanguicord.voice.OPUS_FRAME_SAMPLES) catch { e => fail .Voice(e) }
+    let _ = std.sys.Net.send_to(conn.udp, conn.remote_udp, packet.view_of()) ?? fail .UdpTransport
+}
+
+/// Transmit one Opus silence frame (`[0xF8, 0xFF, 0xFE]`) over UDP.
+pub fn VoiceConnection.send_silence_frame(mut conn: VoiceConnection)
+    needs { std.sys.Net } fails { Error } {
+    let silence = sanguicord.voice.opus_silence()
+    conn.send_opus(silence.view_of())?
+}
+
+/// Transmit five consecutive Opus silence frames as recommended by Discord after stopping speech.
+pub fn VoiceConnection.send_silence_burst(mut conn: VoiceConnection)
+    needs { std.sys.Net } fails { Error } {
+    let silence = sanguicord.voice.opus_silence()
+    for _ in 0..5 { conn.send_opus(silence.view_of())? }
+}
+
+/// Poll the UDP socket non-blockingly for one incoming AEAD RTP packet and decrypt transport encryption.
+pub fn VoiceConnection.recv_opus(mut conn: VoiceConnection, max_bytes: u64)
+    -> Option<sanguicord.voice.DecodedRtpPacket> needs { std.sys.Net } fails { Error } {
+    let buf = std.bytes.Bytes.new()
+    let info = std.sys.Net.recv_from(conn.udp, mut buf, max_bytes) catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => return .None,
+        _ => fail .UdpTransport,
+    }
+    if info.len < 32 { return .None }
+    let decoded = conn.receiver.decrypt(buf.view_of()) catch { e => fail .Voice(e) }
+    .Some(move decoded)
+}
+
+/// Receive one incoming UDP RTP packet and additionally decrypt DAVE E2EE framing for `speaker` when active.
+pub fn VoiceConnection.recv_opus_dave(mut conn: VoiceConnection, max_bytes: u64, speaker: sanguicord.UserId)
+    -> Option<sanguicord.voice.DecodedRtpPacket> needs { std.sys.Net } fails { Error } {
+    let .Some(pkt) = conn.recv_opus(max_bytes)? else { return .None }
+    if conn.dave_active {
+        let plain = conn.dave.decrypt_opus(speaker, pkt.payload.view_of()) catch { e => fail .Voice(e) }
+        return .Some(sanguicord.voice.DecodedRtpPacket {
+            header: pkt.header,
+            payload: move plain,
+            nonce: pkt.nonce,
+        })
+    }
+    .Some(move pkt)
+}
+
+/// Poll the Voice Gateway v8 WebSocket for one JSON or binary event and send due `seq_ack` heartbeats.
+pub fn VoiceConnection.poll_gateway(mut conn: VoiceConnection, timeout_ms: u64)
+    -> sanguicord.voice.VoiceStep
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let now = now_ms()
+    let interval = conn.session.heartbeat_interval_ms()
+    if interval > 0 && now >= conn.last_heartbeat_ms + interval {
+        let hb = conn.session.heartbeat_json(now)
+        write_frame(mut conn.ws, hb)?
+        conn.last_heartbeat_ms = now
+    }
+    let deadline = http.read_deadline(std.sys.Clock.now(), timeout_ms)
+    read_voice_step(mut conn.ws, mut conn.session, deadline)?
+}
+
+/// Send DAVE Opcode 23 (`dave_protocol_ready_for_transition`) over the Voice Gateway WebSocket.
+pub fn VoiceConnection.send_dave_transition_ready(mut conn: VoiceConnection, transition_id: u16)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    write_frame(mut conn.ws, sanguicord.voice.dave_transition_ready_json(transition_id))?
+}
+
+/// Send DAVE binary Opcode 26 (`mls_key_package`) over the Voice Gateway WebSocket.
+pub fn VoiceConnection.send_mls_key_package(mut conn: VoiceConnection, key_package: [u8])
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let frame = sanguicord.voice.encode_mls_key_package_frame(key_package)
+    let deadline = http.read_deadline(std.sys.Clock.now(), 5000)
+    conn.ws.send_binary(frame.view_of(), deadline) ?? fail .GatewayWrite
+}
+
+/// Send DAVE binary Opcode 28 (`mls_commit_welcome`) over the Voice Gateway WebSocket.
+pub fn VoiceConnection.send_mls_commit_welcome(mut conn: VoiceConnection, payload: [u8])
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let frame = sanguicord.voice.encode_mls_commit_welcome_frame(payload)
+    let deadline = http.read_deadline(std.sys.Clock.now(), 5000)
+    conn.ws.send_binary(frame.view_of(), deadline) ?? fail .GatewayWrite
+}
+
+/// Zeroize all RTP and DAVE keys and close both the UDP audio socket and Voice Gateway WebSocket.
+pub fn VoiceConnection.close(move conn: VoiceConnection)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let VoiceConnection {
+        ws, udp, session: _, sender, receiver, dave_active: _, dave,
+        remote_udp: _, last_heartbeat_ms: _, ssrc_val: _, enc_mode: _,
+    } = move conn
+    sender.clear()
+    receiver.clear()
+    dave.clear()
+    std.sys.Net.close_quiet(move udp)
+    ws.close(http.WsClose.normal(), 1500)
+}

@@ -1,5 +1,8 @@
 namespace sanguicord
 
+@derive(Copy)
+priv struct ForwardRef { channel_id: ChannelId, message_id: MessageId, guild_id: Option<GuildId> }
+
 /// Outgoing message, independent of how it will be delivered. Empty lists
 /// are omitted on create, and can be explicitly cleared on edit.
 pub struct Message {
@@ -8,10 +11,19 @@ pub struct Message {
     priv embeds: Vec<Embed> = [],
     priv rows: Vec<Row> = [],
     priv files: Vec<Upload> = [],
+    priv kept_attachments: Vec<AttachmentId> = [],
+    priv stickers: Vec<StickerId> = [],
+    priv forward_ref: Option<ForwardRef> = .None,
     priv poll: Option<Poll> = .None,
     priv reset_rows: bool = false,
     priv reset_embeds: bool = false,
+    priv reset_attachments: bool = false,
     priv ping_author: bool = false,
+    priv fail_if_not_exists: bool = true,
+    priv tts: bool = false,
+    priv parse_everyone: bool = false,
+    priv parse_users: bool = false,
+    priv parse_roles: bool = false,
     priv users: Vec<UserId> = [],
     priv roles: Vec<RoleId> = [],
     priv flags: u64 = 0,
@@ -20,6 +32,11 @@ pub struct Message {
 pub fn Message.new() -> Message { Message {} }
 
 pub fn Message.text(text: str) -> Message { Message { content: .Some(text.clone()) } }
+
+/// Create a message that forwards an existing message using Discord's forward reference type.
+pub fn Message.forward(channel: ChannelId, message: MessageId, guild: Option<GuildId>) -> Message {
+    Message { forward_ref: .Some(ForwardRef { channel_id: channel, message_id: message, guild_id: guild }) }
+}
 
 pub fn Message.layout(move layout: Layout) -> Message {
     Message { layout: .Some(move layout), flags: 32768 }
@@ -62,6 +79,38 @@ pub fn Message.upload(move msg: Message, move file: Upload) -> Message {
     msg
 }
 
+/// Retain an existing attachment ID when editing a message, with or without new uploads.
+pub fn Message.keep_attachment(move msg: Message, id: AttachmentId) -> Message {
+    if !msg.kept_attachments.contains(id) { msg.kept_attachments.push(id) }
+    msg
+}
+
+/// Clear all existing attachments when editing a message.
+pub fn Message.clear_attachments(move msg: Message) -> Message {
+    msg.kept_attachments.clear()
+    msg.files.clear()
+    msg.reset_attachments = true
+    msg
+}
+
+/// Attach a guild or standard sticker ID to a new message (up to 3 stickers).
+pub fn Message.sticker(move msg: Message, id: StickerId) -> Message {
+    if !msg.stickers.contains(id) { msg.stickers.push(id) }
+    msg
+}
+
+/// Mark a new message as text-to-speech.
+pub fn Message.tts(move msg: Message) -> Message {
+    msg.tts = true
+    msg
+}
+
+/// Send a reply as an ordinary message if the referenced message was deleted.
+pub fn Message.ignore_missing_reference(move msg: Message) -> Message {
+    msg.fail_if_not_exists = false
+    msg
+}
+
 pub fn Message.poll(move msg: Message, move poll: Poll) -> Message {
     msg.poll = .Some(move poll)
     msg
@@ -74,6 +123,24 @@ pub fn Message.mention_user(move msg: Message, user: UserId) -> Message {
 
 pub fn Message.mention_role(move msg: Message, role: RoleId) -> Message {
     if !msg.roles.contains(role) { msg.roles.push(role) }
+    msg
+}
+
+/// Explicitly allow `@everyone` and `@here` mentions in this message.
+pub fn Message.allow_everyone(move msg: Message) -> Message {
+    msg.parse_everyone = true
+    msg
+}
+
+/// Explicitly allow all user mentions parsed from content (mutually exclusive with mention_user).
+pub fn Message.allow_all_users(move msg: Message) -> Message {
+    msg.parse_users = true
+    msg
+}
+
+/// Explicitly allow all role mentions parsed from content (mutually exclusive with mention_role).
+pub fn Message.allow_all_roles(move msg: Message) -> Message {
+    msg.parse_roles = true
     msg
 }
 
@@ -93,8 +160,15 @@ pub fn Message.suppress_embeds(move msg: Message) -> Message {
 }
 
 priv fn mentions_json(m: Message) -> str fails { sanguicord.rest.BuildError } {
+    if m.parse_users && !m.users.is_empty() || m.parse_roles && !m.roles.is_empty() {
+        fail .InvalidPayload
+    }
     let allowed = object()
-    allowed.node("parse", "[]")
+    let parse: Vec<str> = []
+    if m.parse_everyone { parse.push("everyone") }
+    if m.parse_users { parse.push("users") }
+    if m.parse_roles { parse.push("roles") }
+    allowed.put("parse", parse)
     allowed.put("replied_user", m.ping_author)
     if m.users.len() > 100 || m.roles.len() > 100 { fail .InvalidLimit }
     let users: Vec<str> = []
@@ -112,9 +186,50 @@ priv fn mentions_json(m: Message) -> str fails { sanguicord.rest.BuildError } {
     allowed.finish()
 }
 
+priv fn attachments_json(kept: Vec<AttachmentId>, files: Vec<Upload>) -> str fails { sanguicord.rest.BuildError } {
+    if kept.len() + files.len() > 10 { fail .InvalidAttachment }
+    let items: Vec<str> = []
+    for id in kept {
+        check_id(id.value)?
+        let obj = object()
+        obj.put("id", "${id.value}")
+        items.push(obj.finish())
+    }
+    let names = Set.new<str>()
+    for i in 0..files.len() {
+        let file = files[i]
+        file.validate()?
+        if !names.insert(file.filename.clone()) { fail .Duplicate }
+        let obj = object()
+        obj.put("id", i)
+        obj.put("filename", file.filename)
+        if !file.description.is_empty() { obj.put("description", file.description) }
+        items.push(obj.finish())
+    }
+    json_array(items)
+}
+
 priv fn message_json(m: Message, reference: Option<Reference>, editing: bool, ephemeral: bool) -> str
     fails { sanguicord.rest.BuildError } {
     let obj = object()
+    if m.forward_ref is .Some(fwd) {
+        if editing || ephemeral || reference is .Some(_) || m.content is .Some(_) || m.layout is .Some(_) ||
+            !m.embeds.is_empty() || !m.rows.is_empty() || !m.files.is_empty() || !m.stickers.is_empty() ||
+            m.poll is .Some(_) || m.tts { fail .InvalidPayload }
+        check_id(fwd.channel_id.value)?
+        check_id(fwd.message_id.value)?
+        let ref_obj = object()
+        ref_obj.put("type", 1u64)
+        ref_obj.put("channel_id", "${fwd.channel_id.value}")
+        ref_obj.put("message_id", "${fwd.message_id.value}")
+        if fwd.guild_id is .Some(gid) {
+            check_id(gid.value)?
+            ref_obj.put("guild_id", "${gid.value}")
+        }
+        obj.node("message_reference", ref_obj.finish())
+        if m.flags != 0 { obj.put("flags", m.flags) }
+        return obj.finish()
+    }
     if m.layout is .Some(layout) {
         if m.content is .Some(_) || !m.embeds.is_empty() || !m.rows.is_empty() ||
             m.poll is .Some(_) || m.reset_embeds || m.reset_rows { fail .InvalidComponent }
@@ -138,9 +253,26 @@ priv fn message_json(m: Message, reference: Option<Reference>, editing: bool, ep
         if editing || ephemeral { fail .InvalidPoll }
         obj.node("poll", poll.json()?)
     }
-    if !m.files.is_empty() { obj.node("attachments", file_metadata(m.files)?) }
-    if !text && m.layout is .None && m.embeds.is_empty() && m.rows.is_empty() && m.files.is_empty() && m.poll is .None {
-        if !editing || !(m.reset_rows || m.reset_embeds || m.content is .Some(_) || m.flags != 0) {
+    if !m.stickers.is_empty() {
+        if editing || ephemeral || m.stickers.len() > 3 { fail .InvalidPayload }
+        let ids: Vec<str> = []
+        for sid in m.stickers {
+            check_id(sid.value)?
+            ids.push("${sid.value}")
+        }
+        obj.put("sticker_ids", ids)
+    }
+    if m.tts {
+        if editing { fail .InvalidPayload }
+        obj.put("tts", true)
+    }
+    if !m.kept_attachments.is_empty() && !editing { fail .InvalidAttachment }
+    if !m.kept_attachments.is_empty() || !m.files.is_empty() || editing && m.reset_attachments {
+        obj.node("attachments", attachments_json(m.kept_attachments, m.files)?)
+    }
+    if !text && m.layout is .None && m.embeds.is_empty() && m.rows.is_empty() &&
+        m.files.is_empty() && m.kept_attachments.is_empty() && m.stickers.is_empty() && m.poll is .None {
+        if !editing || !(m.reset_rows || m.reset_embeds || m.reset_attachments || m.content is .Some(_) || m.flags != 0) {
             fail .Empty
         }
     }
@@ -168,7 +300,8 @@ pub fn Message.reply_to(move m: Message, channel: ChannelId, id: MessageId) -> s
     check_id(channel.value)?
     check_id(id.value)?
     let reference = Reference {
-        channel_id: "${channel.value}", message_id: "${id.value}", fail_if_not_exists: true,
+        channel_id: "${channel.value}", message_id: "${id.value}",
+        fail_if_not_exists: m.fail_if_not_exists,
     }
     let body = message_json(m, .Some(move reference), false, false)?
     let req = sanguicord.rest.Request.post("/channels/${channel.value}/messages", body)

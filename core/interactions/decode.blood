@@ -99,6 +99,33 @@ pub fn Interaction.decode(d: std.json.Cursor) -> Interaction
     if guild_id is .Some(guild) && member is .Some(fields) {
         invoker = .Some(sanguicord.gateway.member_for(fields, guild, user.clone())?)
     }
+    let auth_guild: Option<GuildId> = .None
+    let auth_user: Option<UserId> = .None
+    if d.opt_field("authorizing_integration_owners")? is .Some(owners) {
+        if owners.opt_str("0")? is .Some(raw) {
+            if raw != "0" { auth_guild = .Some(GuildId { value: sanguicord.gateway.snowflake(raw)? }) }
+        }
+        if owners.opt_str("1")? is .Some(raw) {
+            auth_user = .Some(UserId { value: sanguicord.gateway.snowflake(raw)? })
+        }
+    }
+    let source_message: Option<MessageCreate> = .None
+    let message_id: Option<MessageId> = .None
+    if d.opt_field("message")? is .Some(msg) {
+        message_id = sanguicord.gateway.optional_message(msg, "id")?
+        source_message = try sanguicord.gateway.message(msg)
+    }
+    let source_channel: Option<Channel> = .None
+    if d.opt_field("channel")? is .Some(ch) {
+        source_channel = try sanguicord.gateway.channel(ch, guild_id)
+    }
+    let entitlements: Vec<Entitlement> = []
+    if d.opt_field("entitlements")? is .Some(list) {
+        let items = list
+        while items.next_elem()? is .Some(item) {
+            entitlements.push(sanguicord.gateway.entitlement(item)?)
+        }
+    }
     let interaction = Interaction {
         id: InteractionId { value: sanguicord.gateway.id_at(d, "id")? },
         application_id: ApplicationId { value: sanguicord.gateway.id_at(d, "application_id")? },
@@ -106,6 +133,12 @@ pub fn Interaction.decode(d: std.json.Cursor) -> Interaction
         member: invoker,
         locale: d.opt_str("locale")?,
         guild_locale: d.opt_str("guild_locale")?,
+        context: d.opt_u64("context")?,
+        authorizing_guild_id: auth_guild,
+        authorizing_user_id: auth_user,
+        message: move source_message,
+        channel: move source_channel,
+        entitlements,
         app_permissions: std.num.parse_u64(d.str_or("app_permissions", "0")?) ?? fail .InvalidPayload,
         resolved: read_resolved(data, guild_id)?,
         channel_id: sanguicord.gateway.optional_channel(d, "channel_id")?,
@@ -116,9 +149,7 @@ pub fn Interaction.decode(d: std.json.Cursor) -> Interaction
         target_id: if data.opt_str("target_id")? is .Some(s) {
             .Some(sanguicord.gateway.snowflake(s)?)
         } else { .None },
-        message_id: if d.opt_field("message")? is .Some(msg) {
-            sanguicord.gateway.optional_message(msg, "id")?
-        } else { .None },
+        message_id,
         subcommands: [],
         arguments: [],
         values: if data.opt_field("values")? is .Some(items) { items.decode<Vec<str>>()? } else { [] },

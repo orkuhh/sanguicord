@@ -1,0 +1,73 @@
+namespace sanguicord
+
+test "format helpers cover timestamps mentions and markdown" {
+    assert sanguicord.format.timestamp(1700000000, .Relative) == "<t:1700000000:R>"
+    assert sanguicord.format.timestamp(1700000000, .ShortDateTime) == "<t:1700000000:f>"
+    assert sanguicord.format.timestamp_default(1700000000) == "<t:1700000000>"
+    assert sanguicord.format.command_mention("ping", CommandId { value: 42 }) == "</ping:42>"
+    assert sanguicord.format.emoji("wave", EmojiId { value: 7 }, false) == "<:wave:7>"
+    assert sanguicord.format.emoji("spin", EmojiId { value: 8 }, true) == "<a:spin:8>"
+    assert sanguicord.format.spoiler("a||b") == "||a\\|\\|b||"
+    assert sanguicord.format.inline_code("x`y") == "`x\\`y`"
+    assert sanguicord.format.code_block("blood", "let x = 1") == "```blood\nlet x = 1\n```"
+    assert sanguicord.format.quote("hi") == "> hi"
+    assert sanguicord.format.block_quote("a\nb") == ">>> a\nb"
+    assert sanguicord.format.hyperlink("Docs", "https://sanguicord.cc") == "[Docs](https://sanguicord.cc)"
+    assert sanguicord.format.suppress_embed("https://sanguicord.cc") == "<https://sanguicord.cc>"
+    assert sanguicord.format.escape_markdown("*bold* _it_ ~st~ `c` ||sp|| > q") ==
+        "\\*bold\\* \\_it\\_ \\~st\\~ \\`c\\` \\|\\|sp\\|\\| \\> q"
+}
+
+test "cdn urls validate ids hashes and power of two sizes" {
+    let uid = UserId { value: 4194304 }
+    let gid = GuildId { value: 99 }
+    assert sanguicord.cdn.user_avatar(uid, "abc123", .Webp, .Some(256))? ==
+        "https://cdn.discordapp.com/avatars/4194304/abc123.webp?size=256"
+    assert sanguicord.cdn.default_avatar(uid, "0")? == "https://cdn.discordapp.com/embed/avatars/1.png"
+    assert sanguicord.cdn.default_avatar(uid, "1234")? == "https://cdn.discordapp.com/embed/avatars/4.png"
+    assert sanguicord.cdn.member_avatar(gid, uid, "a_xyz", .Gif, .None)? ==
+        "https://cdn.discordapp.com/guilds/99/users/4194304/avatars/a_xyz.gif"
+    assert sanguicord.cdn.guild_icon(gid, "icon1", .Png, .Some(512))? ==
+        "https://cdn.discordapp.com/icons/99/icon1.png?size=512"
+    assert sanguicord.cdn.emoji_url(EmojiId { value: 77 }, true, .Some(64))? ==
+        "https://cdn.discordapp.com/emojis/77.gif?size=64"
+    assert sanguicord.cdn.sticker_url(StickerId { value: 88 }, .Png)? ==
+        "https://cdn.discordapp.com/stickers/88.png"
+    assert (try sanguicord.cdn.user_avatar(uid, "abc", .Png, .Some(100))) is .Err(.InvalidLimit)
+    assert (try sanguicord.cdn.user_avatar(uid, "../bad", .Png, .None)) is .Err(.InvalidPath)
+    let user = User { id: uid, username: "alice", bot: false, avatar: .Some("a_anim") }
+    assert user.avatar_url(.Some(128))? == "https://cdn.discordapp.com/avatars/4194304/a_anim.gif?size=128"
+    let plain = User { id: uid, username: "bob", bot: false }
+    assert plain.avatar_url(.None)? == "https://cdn.discordapp.com/embed/avatars/1.png"
+}
+
+test "extended model decoding populates rich fields on user message channel guild and interaction" {
+    let msg_json = r#"{"id":"10","channel_id":"20","guild_id":"30","author":{"id":"40","username":"alice","discriminator":"0","public_flags":64,"banner":"b1","accent_color":16711680},"content":"forwarded","timestamp":"2026-01-01T00:00:00Z","edited_timestamp":"2026-01-01T00:01:00Z","tts":true,"mention_everyone":true,"mention_roles":["50"],"flags":16384,"message_reference":{"type":1,"message_id":"11","channel_id":"21","guild_id":"31"},"attachments":[{"id":"60","filename":"voice.ogg","url":"https://cdn.discordapp.com/a","size":1024,"description":"clip","width":640,"height":480,"duration_secs":2.5,"waveform":"AAA="}]}"#
+    let msg = sanguicord.gateway.message(std.json.Cursor.new(msg_json))?
+    assert msg.is_forward()
+    assert msg.reference == .Some(MessageId { value: 11 })
+    assert msg.reference_channel_id == .Some(ChannelId { value: 21 })
+    assert msg.reference_guild_id == .Some(GuildId { value: 31 })
+    assert msg.author.banner == .Some("b1")
+    assert msg.author.accent_color == .Some(16711680)
+    assert msg.author.public_flags == 64
+    assert msg.tts && msg.mention_everyone && msg.mention_roles.len() == 1
+    assert msg.attachments[0].duration_secs == .Some(2.5)
+    assert msg.attachments[0].waveform == .Some("AAA=")
+
+    let ch_json = r#"{"id":"20","guild_id":"30","type":11,"name":"topic","rate_limit_per_user":5,"last_message_id":"99","flags":2,"applied_tags":["701","702"],"thread_metadata":{"archived":true,"locked":true,"auto_archive_duration":1440}}"#
+    let ch = sanguicord.gateway.channel(std.json.Cursor.new(ch_json), .None)?
+    assert ch.is_thread() && ch.archived && ch.locked
+    assert ch.rate_limit_per_user == 5
+    assert ch.auto_archive_duration == .Some(1440)
+    assert ch.applied_tags.len() == 2 && ch.applied_tags[0] == 701
+
+    let ix_json = r#"{"id":"100","application_id":"200","type":3,"token":"tok.valid","context":0,"authorizing_integration_owners":{"0":"30","1":"40"},"guild_id":"30","channel_id":"20","channel":{"id":"20","type":0,"name":"general"},"user":{"id":"40","username":"alice"},"message":{"id":"10","channel_id":"20","author":{"id":"40","username":"alice"},"content":"hello"},"entitlements":[{"id":"500","sku_id":"600","application_id":"200","type":8,"deleted":false,"consumed":false}],"data":{"component_type":2,"custom_id":"ticket:1"}}"#
+    let ix = Interaction.decode(std.json.Cursor.new(ix_json))?
+    assert ix.context == .Some(0)
+    assert ix.authorizing_guild_id == .Some(GuildId { value: 30 })
+    assert ix.authorizing_user_id == .Some(UserId { value: 40 })
+    assert ix.message is .Some(_)
+    assert ix.channel is .Some(_)
+    assert ix.entitlements.len() == 1 && ix.entitlements[0].sku_id == SkuId { value: 600 }
+}

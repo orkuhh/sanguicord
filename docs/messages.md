@@ -26,7 +26,7 @@ pub fn review_client() -> sanguicord.Client {
 }
 ```
 
-Embed builders support a title, description, URL, timestamp, color, author, footer, icons, image, thumbnail and fields. Each `buttons` call adds a row of up to five buttons. A select menu occupies its own row. Legacy messages allow five rows. Use `SelectMenu.new` for string options or `SelectMenu.entities` for `.User`, `.Role`, `.Mentionable` or `.Channel`.
+Embed builders support a title, description, URL, timestamp, color, author, footer, icons, image, thumbnail and fields. Each `buttons` call adds a row of up to five buttons, including `.custom_emoji(emoji)` and monetization `Button.premium(sku_id)`. A select menu occupies its own row. Legacy messages allow five rows. Use `SelectMenu.new` for string options (with optional emojis via `.choice_with_emoji`) or `SelectMenu.entities` for `.User`, `.Role`, `.Mentionable` or `.Channel` (with `.channel_types` and `.default_user` / `.default_role` / `.default_channel`).
 
 | Task | Inside a handler |
 | --- | --- |
@@ -38,7 +38,7 @@ Embed builders support a title, description, URL, timestamp, color, author, foot
 | Publish an announcement | `m.crosspost()` |
 | Remove a message | `m.delete()` |
 
-The bot can edit its own content with `m.edit(move updated)`. For independent calls use `message.send_to(channel)?`, `message.reply_to(channel, id)?` or `message.edit(channel, id)?`. Omitted fields on edits stay unchanged. To clear a value use `.content("")`, `.clear_embeds()` or `.clear_components()`. Discord can still reject an edit that would leave a message empty. Uploading new files on an edit sends a replacement attachment list. Use a custom REST body to retain existing attachment IDs.
+The bot can edit its own content with `m.edit(move updated)`. For independent calls use `message.send_to(channel)?`, `message.reply_to(channel, id)?` or `message.edit(channel, id)?`. Omitted fields on edits stay unchanged. To clear a value use `.content("")`, `.clear_embeds()`, `.clear_components()` or `.clear_attachments()`. Retain existing attachments on edits with `.keep_attachment(id)`, even alongside new uploads. Use `Message.forward(channel, message, guild)` to forward a message, `.sticker(id)` to attach up to three stickers, `.tts()` for text-to-speech, and `.ignore_missing_reference()` so a reply falls back cleanly if the source message was deleted. Discord can still reject an edit that would leave a message empty.
 
 ## Components V2 with an attachment
 
@@ -95,9 +95,9 @@ pub fn poll(channel: sanguicord.ChannelId) -> sanguicord.Action {
 }
 ```
 
-`Poll` accepts two to ten answers. Its duration is in hours. Edits and ephemeral messages reject polls. `m.end_poll()` builds the request to finish voting.
+`Poll` accepts two to ten answers (with optional emoji via `.answer_with_emoji`). Its duration is in hours. Edits and ephemeral messages reject polls. `m.end_poll()` builds the request to finish voting, and `channel.poll_voters(message, answer_id, limit, after)` fetches voters.
 
-Message helpers always disable automatic mention parsing and reply pings. `mention_user(id)` and `mention_role(id)` allow specific mentions already present in the text. `mention_author()` opts in to a reply notification. `silent()` suppresses notifications on a new message. `suppress_embeds()` sets the suppress-embeds flag. Explicit raw REST JSON is your responsibility.
+Message helpers always disable automatic mention parsing and reply pings. `mention_user(id)` and `mention_role(id)` allow specific mentions already present in the text; `allow_everyone()`, `allow_all_users()` and `allow_all_roles()` explicitly opt into Discord's parsed mention categories. `mention_author()` opts in to a reply notification. `silent()` suppresses notifications on a new message. `suppress_embeds()` sets the suppress-embeds flag. Use [`sanguicord.format`](../core/format.blood) for dynamic timestamps, slash mentions, spoilers, code blocks and Markdown escaping, and [`sanguicord.cdn`](../core/cdn.blood) for Discord CDN image URLs. Explicit raw REST JSON is your responsibility.
 
 Content and embed limits are checked conservatively in UTF-16 code units. Validation covers common mistakes, including empty sends, duplicate controls, invalid ID values and oversized fields. Handle HTTP errors too. Verify the bot’s permissions for history, embeds, attachments, polls, external emoji and thread access as applicable.
 

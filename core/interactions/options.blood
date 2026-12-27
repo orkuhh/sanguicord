@@ -2,7 +2,11 @@ namespace sanguicord
 
 priv enum ChoiceValue { Text(str), Integer(i64), Number(f64) }
 
-pub struct Choice { priv name: str, priv value: ChoiceValue }
+pub struct Choice {
+    priv name: str,
+    priv value: ChoiceValue,
+    priv name_localizations: Vec<(str, str)> = [],
+}
 
 pub fn Choice.text(name: str, value: str) -> Choice {
     Choice { name: name.clone(), value: .Text(value.clone()) }
@@ -16,10 +20,19 @@ pub fn Choice.number(name: str, value: f64) -> Choice {
     Choice { name: name.clone(), value: .Number(value) }
 }
 
+/// Add a localized display label for this option choice.
+pub fn Choice.name_localization(move choice: Choice, locale: str, value: str) -> Choice {
+    choice.name_localizations.push((locale.clone(), value.clone()))
+    choice
+}
+
 priv fn choice_json(choice: Choice, kind: u64) -> str fails { sanguicord.rest.BuildError } {
     if !fits(choice.name, 100) { fail .InvalidCommand }
     let obj = object()
     obj.put("name", choice.name)
+    if !choice.name_localizations.is_empty() {
+        obj.node("name_localizations", localizations_json(choice.name_localizations, 100, false)?)
+    }
     match choice.value {
         .Text(value) => {
             if kind != 0 && kind != 3 || units(value) > 100 { fail .InvalidCommand }
@@ -50,6 +63,10 @@ pub struct CommandOption {
     priv children: Vec<CommandOption> = [],
     priv length: Option<(u64, u64)> = .None,
     priv range: Option<(i64, i64)> = .None,
+    priv float_range: Option<(f64, f64)> = .None,
+    priv channel_types: Vec<u64> = [],
+    priv name_localizations: Vec<(str, str)> = [],
+    priv description_localizations: Vec<(str, str)> = [],
 }
 
 pub fn CommandOption.subcommand(name: str, description: str) -> CommandOption {
@@ -126,6 +143,30 @@ pub fn CommandOption.range(move opt: CommandOption, min: i64, max: i64) -> Comma
     opt
 }
 
+/// Restrict a floating-point number option to an inclusive decimal range.
+pub fn CommandOption.number_range(move opt: CommandOption, min: f64, max: f64) -> CommandOption {
+    opt.float_range = .Some((min, max))
+    opt
+}
+
+/// Restrict a channel option to specific Discord channel type numbers.
+pub fn CommandOption.channel_types(move opt: CommandOption, move types: Vec<u64>) -> CommandOption {
+    opt.channel_types = move types
+    opt
+}
+
+/// Add a localized name for this command option.
+pub fn CommandOption.name_localization(move opt: CommandOption, locale: str, value: str) -> CommandOption {
+    opt.name_localizations.push((locale.clone(), value.clone()))
+    opt
+}
+
+/// Add a localized description for this command option.
+pub fn CommandOption.description_localization(move opt: CommandOption, locale: str, value: str) -> CommandOption {
+    opt.description_localizations.push((locale.clone(), value.clone()))
+    opt
+}
+
 priv fn command_name(name: str) -> bool {
     if !fits(name, 32) { return false }
     for i in 0..name.len() {
@@ -187,9 +228,29 @@ priv fn options_json(options: Vec<CommandOption>, parent: u64) -> str
         if opt.range is .Some(bounds) {
             let (min, max) = bounds
             if !(opt.kind == 4 || opt.kind == 10) || min > max ||
-                min < -9007199254740991 || max > 9007199254740991 { fail .InvalidCommand }
+                min < -9007199254740991 || max > 9007199254740991 || opt.float_range is .Some(_) {
+                fail .InvalidCommand
+            }
             item.put("min_value", min)
             item.put("max_value", max)
+        }
+        if opt.float_range is .Some(bounds) {
+            let (min, max) = bounds
+            if opt.kind != 10 || !(min >= -9007199254740992.0 && max <= 9007199254740992.0 && min <= max) {
+                fail .InvalidCommand
+            }
+            item.put("min_value", min)
+            item.put("max_value", max)
+        }
+        if !opt.channel_types.is_empty() {
+            if opt.kind != 7 { fail .InvalidCommand }
+            item.put("channel_types", opt.channel_types)
+        }
+        if !opt.name_localizations.is_empty() {
+            item.node("name_localizations", localizations_json(opt.name_localizations, 32, true)?)
+        }
+        if !opt.description_localizations.is_empty() {
+            item.node("description_localizations", localizations_json(opt.description_localizations, 100, false)?)
         }
         items.push(item.finish())
     }

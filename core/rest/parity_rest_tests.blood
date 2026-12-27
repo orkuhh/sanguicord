@@ -1,0 +1,143 @@
+namespace sanguicord
+
+test "channel guild role member and webhook builders validate and emit exact REST bodies" {
+    let ch = ChannelId { value: 10 }
+    let g = GuildId { value: 20 }
+    let u = UserId { value: 30 }
+    let r = RoleId { value: 40 }
+    let edit = ChannelEdit.new().name("dev-chat").topic("Blood SDK").slowmode(5)
+        .nsfw(false).archived(true).locked(true).auto_archive_duration(1440).applied_tags([101, 102])
+    let creq = ch.edit(edit)?
+    assert creq.method is .Patch && creq.path == "/api/v10/channels/10"
+    let cdoc = std.json.Cursor.new(creq.body)
+    assert cdoc.field("rate_limit_per_user")?.as_u64()? == 5
+    assert cdoc.field("auto_archive_duration")?.as_u64()? == 1440
+    assert cdoc.field("applied_tags")?.decode<Vec<str>>()? == ["101", "102"]
+    assert (try ChannelEdit.new().json()) is .Err(.Empty)
+    assert (try ChannelEdit.new().auto_archive_duration(99).json()) is .Err(.InvalidLimit)
+
+    let rpatch = RolePatch.new().name("Maintainer").permissions(sanguicord.permissions.MANAGE_CHANNELS)
+        .color(0xe32642).hoist(true).mentionable(true)
+    let rreq = g.edit_role(r, rpatch)?
+    assert rreq.method is .Patch && rreq.body.contains("\"hoist\":true")
+
+    let mpatch = MemberEdit.new().nick("Ada").roles([r]).mute(false).disconnect_voice().clear_timeout()
+    let mreq = g.edit_member(u, mpatch)?
+    let mdoc = std.json.Cursor.new(mreq.body)
+    assert mdoc.field("nick")?.as_str()? == "Ada"
+    assert mdoc.field("roles")?.decode<Vec<str>>()? == ["40"]
+    assert mreq.body.contains("\"channel_id\":null")
+    assert mreq.body.contains("\"communication_disabled_until\":null")
+
+    let bban = g.bulk_ban([u, UserId { value: 31 }], 3600)?
+    assert bban.method is .Post && bban.path == "/api/v10/guilds/20/bulk-ban"
+    assert (try g.bulk_ban([u, u], 0)) is .Err(.Duplicate)
+
+    let wh = WebhookId { value: 55 }
+    let wreq = wh.execute_with("secret_tok", Message.text("Deploy ok"), WebhookExecute {
+        username: .Some("CI"), avatar_url: .Some("https://example.org/a.png"),
+        thread_id: .Some(ChannelId { value: 99 }),
+    })?
+    assert wreq.path.contains("thread_id=99") && !wreq.requires_auth()
+    assert std.json.Cursor.new(wreq.body).field("username")?.as_str()? == "CI"
+
+    assert ch.reactions(MessageId { value: 7 }, "🍓", 25, .Some(u))?.path.contains("limit=25&after=30")
+    assert ch.poll_voters(MessageId { value: 7 }, 2, 10, .None)?.path.ends_with("/polls/7/answers/2?limit=10")
+    assert ch.set_voice_status(.Some("Pairing"))?.body == r#"{"status":"Pairing"}"#
+    assert g.audit_logs(AuditLogQuery { user_id: .Some(u), action_type: .Some(22), limit: 15 })?
+        .path.contains("limit=15&user_id=30&action_type=22")
+}
+
+test "automod scheduled events stages invites and monetization builders validate properly" {
+    let g = GuildId { value: 20 }
+    let ch = ChannelId { value: 10 }
+    let app = ApplicationId { value: 77 }
+
+    let rule = AutoModRuleBuilder.new("No spam", .Keyword)
+        .keywords(["badword"]).allow_list(["good"]).exempt_roles([RoleId { value: 4 }])
+        .action(.BlockMessage { custom_message: .Some("Blocked.") })
+        .action(.Timeout { duration_seconds: 60 })
+    let areq = g.create_auto_mod_rule(rule)?
+    let adoc = std.json.Cursor.new(areq.body)
+    assert adoc.field("trigger_type")?.as_u64()? == 1
+    assert adoc.field("trigger_metadata")?.field("keyword_filter")?.index(0)?.as_str()? == "badword"
+    assert adoc.field("actions")?.index(1)?.field("metadata")?.field("duration_seconds")?.as_u64()? == 60
+    assert (try AutoModRuleBuilder.new("Empty", .Spam).json()) is .Err(.InvalidPayload)
+
+    let ev = ScheduledEventBuilder.external(ExternalEvent {
+        name: "Launch", location: "https://sanguicord.cc",
+        start_time: "2026-12-30T18:00:00Z", end_time: "2026-12-30T20:00:00Z",
+    }).description("Release stream").status(.Active)
+    let ereq = g.create_scheduled_event(ev)?
+    let edoc = std.json.Cursor.new(ereq.body)
+    assert edoc.field("entity_type")?.as_u64()? == 3
+    assert edoc.field("entity_metadata")?.field("location")?.as_str()? == "https://sanguicord.cc"
+
+    let stage_req = ch.create_stage("Q&A", true, .Some(ScheduledEventId { value: 88 }))?
+    assert stage_req.path == "/api/v10/stage-instances" && stage_req.body.contains("\"topic\":\"Q&A\"")
+
+    let ent_req = app.create_test_entitlement(SkuId { value: 500 }, .User(UserId { value: 30 }))?
+    assert ent_req.body.contains("\"owner_type\":2")
+    let list_ent = app.entitlements(EntitlementQuery { sku_ids: [SkuId { value: 500 }], limit: 20 })?
+    assert list_ent.path.contains("sku_ids=500")
+    assert app.skus()?.path == "/api/v10/applications/77/skus"
+    assert Invite.get("blood", InviteQuery { with_counts: true, with_expiration: true })?
+        .path == "/api/v10/invites/blood?with_counts=true&with_expiration=true"
+    assert ch.send_soundboard_sound(SoundId { value: 9 }, .Some(g))?.body.contains("\"source_guild_id\":\"20\"")
+}
+
+test "typed response decoders parse bans webhooks audit logs active threads commands skus and polls" {
+    let g = GuildId { value: 20 }
+    let ban_resp = sanguicord.rest.Response {
+        status: 200, body: r#"[{"reason":"spam","user":{"id":"3","username":"botter"}}]"#,
+    }
+    let bans = ban_resp.bans()?
+    assert bans.len() == 1 && bans[0].reason == .Some("spam") && bans[0].user.username == "botter"
+
+    let wh_resp = sanguicord.rest.Response {
+        status: 200, body: r#"{"id":"55","type":1,"channel_id":"10","name":"Hook","token":"t"}"#,
+    }
+    let wh = wh_resp.webhook()?
+    assert wh.id == WebhookId { value: 55 } && wh.name == .Some("Hook")
+
+    let app_resp = sanguicord.rest.Response {
+        status: 200, body: r#"{"id":"77","name":"Sanguicord","description":"SDK","bot_public":true,"flags":0,"verify_key":"abcd"}"#,
+    }
+    assert app_resp.application()?.verify_key == "abcd"
+
+    let cmd_resp = sanguicord.rest.Response {
+        status: 200, body: r#"[{"id":"100","application_id":"77","type":1,"name":"ping","description":"Ping","version":"101"}]"#,
+    }
+    let cmds = cmd_resp.registered_commands()?
+    assert cmds.len() == 1 && cmds[0].id == CommandId { value: 100 } && cmds[0].version == 101
+
+    let log_resp = sanguicord.rest.Response {
+        status: 200,
+        body: r#"{"audit_log_entries":[{"id":"9","user_id":"3","target_id":"4","action_type":22,"reason":"r","changes":[{"key":"name","old_value":"\"a\"","new_value":"\"b\""}]}],"users":[{"id":"3","username":"mod"}],"webhooks":[],"threads":[],"auto_moderation_rules":[],"guild_scheduled_events":[]}"#,
+    }
+    let log = log_resp.audit_log(g)?
+    assert log.entries.len() == 1 && log.entries[0].changes[0].key == "name" && log.users.len() == 1
+
+    let threads_resp = sanguicord.rest.Response {
+        status: 200,
+        body: r#"{"threads":[{"id":"88","type":11,"name":"help"}],"members":[{"id":"88","user_id":"3","flags":0}],"has_more":true}"#,
+    }
+    let active = threads_resp.active_threads(g)?
+    assert active.threads.len() == 1 && active.members.len() == 1 && active.has_more
+
+    let voters_resp = sanguicord.rest.Response { status: 200, body: r#"{"users":[{"id":"3","username":"ada"}]}"# }
+    assert voters_resp.poll_voters()?.users.len() == 1
+
+    let prune_resp = sanguicord.rest.Response { status: 200, body: r#"{"pruned":12}"# }
+    assert prune_resp.prune_result()?.pruned == .Some(12)
+
+    let sku_resp = sanguicord.rest.Response {
+        status: 200, body: r#"[{"id":"500","type":5,"application_id":"77","name":"Pro","slug":"pro","flags":1}]"#,
+    }
+    assert sku_resp.skus()?[0].slug == "pro"
+
+    let sounds_resp = sanguicord.rest.Response {
+        status: 200, body: r#"{"items":[{"sound_id":"9","name":"airhorn","volume":1.0,"available":true}]}"#,
+    }
+    assert sounds_resp.sounds()?[0].name == "airhorn"
+}

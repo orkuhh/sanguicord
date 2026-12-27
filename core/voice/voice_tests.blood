@@ -1,0 +1,152 @@
+namespace sanguicord.voice
+
+test "HChaCha20 matches draft-irtf-cfrg-xchacha Section 2.2.1 test vector" {
+    let key: [u8; 32] = [
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+        0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+        0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+        0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
+    ]
+    let nonce: [u8; 16] = [
+        0x00, 0x00, 0x00, 0x09, 0x00, 0x00, 0x00, 0x4a,
+        0x00, 0x00, 0x00, 0x00, 0x31, 0x41, 0x59, 0x27,
+    ]
+    let expected: [u8; 32] = [
+        0x82, 0x41, 0x3b, 0x42, 0x27, 0xb2, 0x7b, 0xfe,
+        0xd3, 0x0e, 0x42, 0x50, 0x8a, 0x87, 0x7d, 0x73,
+        0xa0, 0xf9, 0xe4, 0xd5, 0x8a, 0x74, 0xa8, 0x53,
+        0xc1, 0x2e, 0xc4, 0x13, 0x26, 0xd3, 0xec, 0xdc,
+    ]
+    let actual = hchacha20(key, nonce)
+    assert std.crypto.ct_eq(actual, expected)
+}
+
+test "Voice Gateway v8 JSON and binary state machine handles Ready, SessionDescription, seq_ack, and DAVE" {
+    let server = sanguicord.VoiceServer.new(
+        sanguicord.GuildId { value: 42 },
+        .Some("us-east1234.discord.media"),
+        .Some("voice_secret_tok"),
+    )
+    let creds = VoiceCredentials.from_server(sanguicord.UserId { value: 7 }, "sess_99", server)?
+    assert creds.gateway_url()? == "wss://us-east1234.discord.media/?v=8"
+    let id_json = creds.identify_json(1)
+    assert id_json.contains("\"op\":0") && id_json.contains("\"max_dave_protocol_version\":1")
+    let session = VoiceSession.new()
+    let .Hello { heartbeat_interval_ms } = session.receive_text(r#"{"op":8,"d":{"heartbeat_interval":13750}}"#)?
+        else { fail VoiceError.InvalidPayload }
+    assert heartbeat_interval_ms == 13750
+    let .Ready(info) = session.receive_text(
+        r#"{"op":2,"d":{"ssrc":12345,"ip":"198.51.100.7","port":50002,"modes":["xsalsa20_poly1305","aead_xchacha20_poly1305_rtpsize","aead_aes256_gcm_rtpsize"]}}"#
+    )? else { fail VoiceError.InvalidPayload }
+    assert info.ssrc == 12345 && info.port == 50002
+    assert info.preferred_mode == .AeadAes256GcmRtpSize
+    let sp = select_protocol_json("203.0.113.5", 40001, info.preferred_mode)
+    assert sp.contains("\"aead_aes256_gcm_rtpsize\"") && sp.contains("\"203.0.113.5\"")
+    let .SessionDescription(desc) = session.receive_text(
+        r#"{"op":4,"d":{"mode":"aead_aes256_gcm_rtpsize","secret_key":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32],"dave_protocol_version":1}}"#
+    )? else { fail VoiceError.InvalidPayload }
+    assert desc.dave_protocol_version == 1 && desc.secret_key[0] == 1 && desc.secret_key[31] == 32
+    assert session.is_ready() && session.dave_version() == 1
+    // Voice v8 binary frame [seq=5 BE][op=29 AnnounceCommitTransition][tid=7 BE][commit=0xAA,0xBB]
+    let bin: Vec<u8> = [0x00, 0x05, 29, 0x00, 0x07, 0xAA, 0xBB]
+    let .DaveAnnounceCommitTransition { seq, transition_id, commit } = session.receive_binary(bin.view_of())?
+        else { fail VoiceError.InvalidPacket }
+    assert seq == 5 && transition_id == 7 && commit.len() == 2 && commit[0] == 0xAA
+    assert session.seq_ack() == .Some(5)
+    let hb = session.heartbeat_json(999)
+    assert hb.contains("\"t\":999") && hb.contains("\"seq_ack\":5")
+    assert dave_transition_ready_json(7).contains("\"op\":23")
+    assert encode_mls_key_package_frame([1u8, 2u8])[0] == 26
+    creds.clear()
+}
+
+test "UDP IP Discovery and both AEAD RTP transport modes round-trip and reject tampering" {
+    let req = encode_ip_discovery(0x11223344)
+    assert req.len() == 74 && req[1] == 1 && req[3] == 70 && req[4] == 0x11 && req[7] == 0x44
+    // Build a valid 74-byte discovery response for 203.0.113.42:54321
+    let resp: Vec<u8> = [0x00, 0x02, 0x00, 0x46, 0x11, 0x22, 0x33, 0x44]
+    let ip_txt = std.bytes.of_str("203.0.113.42")
+    for b in ip_txt.view_of() { resp.push(b) }
+    while resp.len() < 72 { resp.push(0u8) }
+    resp.push(((54321u16 >> 8) & 0xFF).to_u8())
+    resp.push((54321u16 & 0xFF).to_u8())
+    let disc = decode_ip_discovery(resp.view_of())?
+    assert disc.ssrc == 0x11223344 && disc.ip == "203.0.113.42" && disc.port == 54321
+    // Test both AES-256-GCM and XChaCha20-Poly1305 RTP AEAD
+    let key: [u8; 32] = [0x5Au8; 32]
+    let audio = std.bytes.of_str("opus-audio-frame-bytes")
+    for mode in [VoiceEncryptionMode.AeadAes256GcmRtpSize, VoiceEncryptionMode.AeadXChaCha20Poly1305RtpSize] {
+        let sender = RtpSender.new(mode, 777, key)
+        let receiver = RtpReceiver.new(mode, key)
+        let pkt = sender.next_packet(audio.view_of(), OPUS_FRAME_SAMPLES)?
+        assert pkt.len() == 12 + audio.len() + 16 + 4
+        let decoded = receiver.decrypt(pkt.view_of())?
+        assert decoded.header.ssrc == 777 && decoded.header.sequence == 0 && decoded.nonce == 0
+        assert std.crypto.ct_eq(decoded.payload.view_of(), audio.view_of())
+        // Flip one ciphertext byte -> must fail authentication
+        let tampered = pkt.clone()
+        tampered[15] ^= 0xFFu8
+        let .Err(err) = try receiver.decrypt(tampered.view_of()) else { fail VoiceError.InvalidPacket }
+        assert err == .AuthenticationFailed
+        // Flip one header AAD byte -> must also fail authentication
+        let bad_aad = pkt.clone()
+        bad_aad[2] ^= 0x01u8
+        let .Err(err2) = try receiver.decrypt(bad_aad.view_of()) else { fail VoiceError.InvalidPacket }
+        assert err2 == .AuthenticationFailed
+        sender.clear()
+        receiver.clear()
+    }
+}
+
+test "DAVE E2EE frame cipher supports truncated 8-byte tags, unencrypted ranges, Opus silence, and replay guard" {
+    let key: [u8; 16] = [0x11u8; 16]
+    let expanded = expand_dave_nonce(0x01020304)
+    assert expanded[8] == 0x04 && expanded[9] == 0x03 && expanded[10] == 0x02 && expanded[11] == 0x01
+    // Plain Opus frame
+    let frame = std.bytes.of_str("secret-voice-payload-123456")
+    let empty_ranges: Vec<UnencryptedRange> = []
+    let enc = dave_encrypt_frame(key, 42, frame.view_of(), empty_ranges)?
+    assert is_dave_frame(enc.view_of())
+    assert enc[enc.len() - 2] == 0xFA && enc[enc.len() - 1] == 0xFA
+    let (dec, nonce) = dave_decrypt_frame(key, enc.view_of())?
+    assert nonce == 42 && std.crypto.ct_eq(dec.view_of(), frame.view_of())
+    // Tampered tag or ciphertext must fail authentication
+    let bad = enc.clone()
+    bad[0] ^= 0x01u8
+    let .Err(e) = try dave_decrypt_frame(key, bad.view_of()) else { fail VoiceError.InvalidPacket }
+    assert e == .AuthenticationFailed
+    // Unencrypted header ranges (e.g. video codec NAL prefix) remain clear and authenticated as AAD
+    let ranges: Vec<UnencryptedRange> = [UnencryptedRange { offset: 0, len: 6 }]
+    let enc_r = dave_encrypt_frame(key, 700, frame.view_of(), ranges)?
+    assert std.crypto.ct_eq(enc_r.view_of()[0..6], frame.view_of()[0..6])
+    let (dec_r, nonce_r) = dave_decrypt_frame(key, enc_r.view_of())?
+    assert nonce_r == 700 && std.crypto.ct_eq(dec_r.view_of(), frame.view_of())
+    // Tampering unencrypted AAD bytes fails verification
+    let bad_aad = enc_r.clone()
+    bad_aad[1] ^= 0x40u8
+    let .Err(e2) = try dave_decrypt_frame(key, bad_aad.view_of()) else { fail VoiceError.InvalidPacket }
+    assert e2 == .AuthenticationFailed
+    // Opus silence passes through unencrypted
+    let sil = opus_silence()
+    assert dave_encrypt_frame(key, 99, sil.view_of(), empty_ranges)? == sil
+    let (dec_sil, _) = dave_decrypt_frame(key, sil.view_of())?
+    assert dec_sil == sil
+    // DaveSession ratchet + replay rejection
+    let secret: [u8; 32] = [0xABu8; 32]
+    let alice = DaveSession.new(1, 1, secret)
+    let bob = DaveSession.new(1, 1, [0xCDu8; 32])
+    let alice_id = sanguicord.UserId { value: 1001 }
+    bob.set_peer_secret(alice_id, secret)
+    let f0 = alice.encrypt_opus(frame.view_of())?
+    let f1 = alice.encrypt_opus(frame.view_of())?
+    let p0 = bob.decrypt_opus(alice_id, f0.view_of())?
+    assert std.crypto.ct_eq(p0.view_of(), frame.view_of())
+    // Replaying f0 must be rejected with ReplayDetected
+    let .Err(rep) = try bob.decrypt_opus(alice_id, f0.view_of()) else { fail VoiceError.InvalidPacket }
+    assert rep == .ReplayDetected
+    // Newer frame f1 succeeds
+    let p1 = bob.decrypt_opus(alice_id, f1.view_of())?
+    assert std.crypto.ct_eq(p1.view_of(), frame.view_of())
+    alice.clear()
+    bob.clear()
+}

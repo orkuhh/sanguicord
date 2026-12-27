@@ -2,16 +2,25 @@ namespace sanguicord.live
 
 /// Authenticated REST without a Gateway connection. Keep one owner, pass
 /// borrowed references to helpers, and defer close at the edge of the app.
-pub linear struct RestClient { priv token: Token }
+pub linear struct RestClient {
+    priv token: Token,
+    priv limits: std.sync.Mutex<sanguicord.rest.RateLimits>,
+}
 
-pub fn RestClient.new(move token: Token) -> RestClient { RestClient { token } }
+/// Create a standalone REST client taking ownership of a validated bot token.
+pub fn RestClient.new(move token: Token) -> RestClient {
+    RestClient { token, limits: std.sync.Mutex.new(sanguicord.rest.RateLimits.new()) }
+}
 
+/// Create a standalone REST client by reading `DISCORD_TOKEN` from the environment.
 pub fn RestClient.from_env() -> RestClient needs { std.sys.Env } fails { TokenError } {
     RestClient.new(Token.from_env()?)
 }
 
+/// Consume the client, release its rate-limit state, and zeroize the owned token.
 pub fn RestClient.close(move client: RestClient) {
-    let RestClient { token } = move client
+    let RestClient { token, limits } = move client
+    let _ = std.sync.Mutex.into_inner(move limits)
     token.clear()
 }
 
@@ -24,12 +33,38 @@ pub fn RestClient.execute_with(client: RestClient, request: sanguicord.rest.Requ
     perform(auth, API_ORIGIN, request)?
 }
 
+/// Execute a request through a caller-provided HTTP service while tracking per-bucket and global rate limits.
+pub fn RestClient.execute_paced_with(client: RestClient, request: sanguicord.rest.Request)
+    -> sanguicord.rest.Response needs { http.Client, std.sys.Clock, std.tasks.Tasks } fails { Error } {
+    let key = request.rate_key()
+    let auth = if request.requires_auth() { "Bot ${client.token.raw}" } else { "" }
+    defer std.text.zeroize(mut auth)
+    let retries: u64 = 0
+    loop {
+        let wait: u64 = client.limits.with { mut table => table.wait_ms(key, now_ms()) }
+        if wait > 0 { pause(wait)? }
+        let response = send_once(auth, API_ORIGIN, request)?
+        let outcome = client.limits.with { mut table =>
+            try table.observe(key, response, retries, now_ms())
+        }
+        let decision = match move outcome {
+            .Ok(v) => v,
+            .Err(e) => fail .Rest(e),
+        }
+        match decision {
+            .Sent { .. } => return response,
+            .Retry { .. } => { retries += 1 },
+        }
+    }
+}
+
+/// Execute any Sanguicord REST request against `https://discord.com` with per-bucket rate-limit tracking.
 pub fn RestClient.execute(client: RestClient, request: sanguicord.rest.Request)
     -> sanguicord.rest.Response
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
         std.sys.Dns, std.tasks.Tasks } fails { Error } {
     provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
-        client.execute_with(request)?
+        client.execute_paced_with(request)?
     }
 }
 
@@ -40,6 +75,16 @@ pub fn RestClient.me(client: RestClient)
     let request = sanguicord.rest.routes.get_my_user() catch { e => fail .Build(e) }
     let response = client.execute(request)?
     response.user() catch { e => fail .Decode(e) }
+}
+
+/// Fetch metadata for the current bot application via `GET /applications/@me`.
+pub fn RestClient.application(client: RestClient)
+    -> sanguicord.Application
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = sanguicord.rest.routes.get_my_application() catch { e => fail .Build(e) }
+    let response = client.execute(request)?
+    response.application() catch { e => fail .Decode(e) }
 }
 
 pub fn RestClient.user(client: RestClient, user: sanguicord.UserId)
@@ -60,11 +105,50 @@ pub fn RestClient.channel(client: RestClient, id: sanguicord.ChannelId)
     response.channel() catch { e => fail .Decode(e) }
 }
 
+/// Create a channel inside a guild and decode the resulting Channel object.
+pub fn RestClient.create_channel(client: RestClient, guild: sanguicord.GuildId, name: str,
+    kind: sanguicord.ChannelKind, parent: Option<sanguicord.ChannelId>)
+    -> sanguicord.Channel
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = guild.create_channel(name, kind, parent) catch { e => fail .Build(e) }
+    let response = client.execute(request)?
+    response.channel() catch { e => fail .Decode(e) }
+}
+
+/// Apply a ChannelEdit patch to an existing channel or thread and return the updated Channel.
+pub fn RestClient.edit_channel(client: RestClient, id: sanguicord.ChannelId, patch: sanguicord.ChannelEdit)
+    -> sanguicord.Channel
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = id.edit(patch) catch { e => fail .Build(e) }
+    let response = client.execute(request)?
+    response.channel() catch { e => fail .Decode(e) }
+}
+
+/// Delete a guild channel or close a DM channel.
+pub fn RestClient.delete_channel(client: RestClient, id: sanguicord.ChannelId)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = id.delete() catch { e => fail .Build(e) }
+    let _ = client.execute(request)?
+}
+
 pub fn RestClient.guild(client: RestClient, id: sanguicord.GuildId)
     -> sanguicord.Guild
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
         std.sys.Dns, std.tasks.Tasks } fails { Error } {
     let request = sanguicord.rest.routes.get_guild(id) catch { e => fail .Build(e) }
+    let response = client.execute(request)?
+    response.guild() catch { e => fail .Decode(e) }
+}
+
+/// Apply a GuildEdit patch to a guild and return the updated Guild object.
+pub fn RestClient.edit_guild(client: RestClient, id: sanguicord.GuildId, patch: sanguicord.GuildEdit)
+    -> sanguicord.Guild
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = id.edit(patch) catch { e => fail .Build(e) }
     let response = client.execute(request)?
     response.guild() catch { e => fail .Decode(e) }
 }
@@ -96,6 +180,71 @@ pub fn RestClient.members(client: RestClient, guild: sanguicord.GuildId, limit: 
     response.members(guild) catch { e => fail .Decode(e) }
 }
 
+/// Fetch up to `max_members` guild members across multiple pages using `after` cursor pagination.
+pub fn RestClient.members_all(client: RestClient, guild: sanguicord.GuildId, max_members: u64)
+    -> Vec<sanguicord.Member>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let out: Vec<sanguicord.Member> = []
+    let after: Option<sanguicord.UserId> = .None
+    while out.len() < max_members {
+        let page_size = std.num.min(1000, max_members - out.len())
+        let page = client.members(guild, page_size, after)?
+        if page.is_empty() { break }
+        let last_id = page[page.len() - 1].user.id
+        let count = page.len()
+        for item in move page { out.push(move item) }
+        if count < page_size { break }
+        after = .Some(last_id)
+    }
+    out
+}
+
+/// Apply a MemberEdit patch to a guild member and return the updated Member.
+pub fn RestClient.edit_member(client: RestClient, guild: sanguicord.GuildId, user: sanguicord.UserId,
+    patch: sanguicord.MemberEdit) -> sanguicord.Member
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = guild.edit_member(user, patch) catch { e => fail .Build(e) }
+    let response = client.execute(request)?
+    response.member(guild) catch { e => fail .Decode(e) }
+}
+
+/// Kick a member from a guild.
+pub fn RestClient.kick(client: RestClient, guild: sanguicord.GuildId, user: sanguicord.UserId)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = guild.kick(user) catch { e => fail .Build(e) }
+    let _ = client.execute(request)?
+}
+
+/// Ban a user from a guild, optionally purging recent messages (0 to 604,800 seconds).
+pub fn RestClient.ban(client: RestClient, guild: sanguicord.GuildId, user: sanguicord.UserId,
+    delete_message_seconds: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = guild.ban(user, delete_message_seconds) catch { e => fail .Build(e) }
+    let _ = client.execute(request)?
+}
+
+/// Remove a guild ban for a user.
+pub fn RestClient.unban(client: RestClient, guild: sanguicord.GuildId, user: sanguicord.UserId)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = guild.unban(user) catch { e => fail .Build(e) }
+    let _ = client.execute(request)?
+}
+
+/// List a page of bans in a guild.
+pub fn RestClient.bans(client: RestClient, guild: sanguicord.GuildId, limit: u64,
+    before: Option<sanguicord.UserId>, after: Option<sanguicord.UserId>) -> Vec<sanguicord.Ban>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = guild.bans(limit, before, after) catch { e => fail .Build(e) }
+    let response = client.execute(request)?
+    response.bans() catch { e => fail .Decode(e) }
+}
+
 pub fn RestClient.roles(client: RestClient, guild: sanguicord.GuildId)
     -> Vec<sanguicord.Role>
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
@@ -103,6 +252,34 @@ pub fn RestClient.roles(client: RestClient, guild: sanguicord.GuildId)
     let request = sanguicord.rest.routes.list_guild_roles(guild) catch { e => fail .Build(e) }
     let response = client.execute(request)?
     response.roles(guild) catch { e => fail .Decode(e) }
+}
+
+/// Create a new role in a guild using a RolePatch builder and decode the resulting Role.
+pub fn RestClient.create_role(client: RestClient, guild: sanguicord.GuildId, patch: sanguicord.RolePatch)
+    -> sanguicord.Role
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = guild.create_role_with(patch) catch { e => fail .Build(e) }
+    let response = client.execute(request)?
+    response.role(guild) catch { e => fail .Decode(e) }
+}
+
+/// Edit an existing guild role using a RolePatch builder and decode the updated Role.
+pub fn RestClient.edit_role(client: RestClient, guild: sanguicord.GuildId, role: sanguicord.RoleId,
+    patch: sanguicord.RolePatch) -> sanguicord.Role
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = guild.edit_role(role, patch) catch { e => fail .Build(e) }
+    let response = client.execute(request)?
+    response.role(guild) catch { e => fail .Decode(e) }
+}
+
+/// Delete a role from a guild.
+pub fn RestClient.delete_role(client: RestClient, guild: sanguicord.GuildId, role: sanguicord.RoleId)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = guild.delete_role(role) catch { e => fail .Build(e) }
+    let _ = client.execute(request)?
 }
 
 pub fn RestClient.message(client: RestClient, channel: sanguicord.ChannelId, id: sanguicord.MessageId)
@@ -121,6 +298,26 @@ pub fn RestClient.history(client: RestClient, channel: sanguicord.ChannelId, lim
     let request = channel.history(limit, cursor) catch { e => fail .Build(e) }
     let response = client.execute(request)?
     response.messages() catch { e => fail .Decode(e) }
+}
+
+/// Fetch up to `max_messages` messages backwards from a channel using `before` cursor pagination.
+pub fn RestClient.history_all(client: RestClient, channel: sanguicord.ChannelId, max_messages: u64)
+    -> Vec<sanguicord.MessageCreate>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let out: Vec<sanguicord.MessageCreate> = []
+    let cursor = sanguicord.History.Latest
+    while out.len() < max_messages {
+        let page_size = std.num.min(100, max_messages - out.len())
+        let page = client.history(channel, page_size, cursor)?
+        if page.is_empty() { break }
+        let oldest = page[page.len() - 1].id
+        let count = page.len()
+        for msg in move page { out.push(move msg) }
+        if count < page_size { break }
+        cursor = .Before(oldest)
+    }
+    out
 }
 
 pub fn RestClient.open_dm(client: RestClient, user: sanguicord.UserId)
@@ -166,11 +363,229 @@ pub fn RestClient.delete_message(client: RestClient, channel: sanguicord.Channel
     let _ = client.execute(request)?
 }
 
+/// Bulk-delete 2 to 100 messages under 14 days old in a channel.
+pub fn RestClient.bulk_delete(client: RestClient, channel: sanguicord.ChannelId,
+    messages: Vec<sanguicord.MessageId>)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = channel.bulk_delete(messages) catch { e => fail .Build(e) }
+    let _ = client.execute(request)?
+}
+
 pub fn RestClient.add_reaction(client: RestClient, channel: sanguicord.ChannelId, id: sanguicord.MessageId, emoji: str)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
         std.sys.Dns, std.tasks.Tasks } fails { Error } {
     let request = sanguicord.rest.routes.add_my_message_reaction(channel, id, emoji) catch { e => fail .Build(e) }
     let _ = client.execute(request)?
+}
+
+/// Fetch users who reacted to a message with the specified emoji.
+pub fn RestClient.reactions(client: RestClient, channel: sanguicord.ChannelId, id: sanguicord.MessageId,
+    emoji: str, limit: u64, after: Option<sanguicord.UserId>) -> Vec<sanguicord.User>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = channel.reactions(id, emoji, limit, after) catch { e => fail .Build(e) }
+    let response = client.execute(request)?
+    response.users() catch { e => fail .Decode(e) }
+}
+
+/// List active threads across a guild.
+pub fn RestClient.active_threads(client: RestClient, guild: sanguicord.GuildId)
+    -> sanguicord.ActiveThreads
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = guild.active_threads() catch { e => fail .Build(e) }
+    let response = client.execute(request)?
+    response.active_threads(guild) catch { e => fail .Decode(e) }
+}
+
+/// Start a new thread in a channel and return the created thread Channel.
+pub fn RestClient.create_thread(client: RestClient, channel: sanguicord.ChannelId, name: str,
+    kind: sanguicord.ThreadKind) -> sanguicord.Channel
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = channel.thread(name, kind) catch { e => fail .Build(e) }
+    let response = client.execute(request)?
+    response.channel() catch { e => fail .Decode(e) }
+}
+
+/// Create a forum or media post thread with an initial Message payload.
+pub fn RestClient.forum_post(client: RestClient, channel: sanguicord.ChannelId, name: str,
+    move message: sanguicord.Message) -> sanguicord.Channel
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = channel.forum_post(name, move message) catch { e => fail .Build(e) }
+    let response = client.execute(request)?
+    response.channel() catch { e => fail .Decode(e) }
+}
+
+/// Fetch webhooks configured on a channel.
+pub fn RestClient.webhooks(client: RestClient, channel: sanguicord.ChannelId)
+    -> Vec<sanguicord.Webhook>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = channel.webhooks() catch { e => fail .Build(e) }
+    let response = client.execute(request)?
+    response.webhooks() catch { e => fail .Decode(e) }
+}
+
+/// Create an incoming webhook inside a channel.
+pub fn RestClient.create_webhook(client: RestClient, channel: sanguicord.ChannelId, name: str)
+    -> sanguicord.Webhook
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = channel.create_webhook(name) catch { e => fail .Build(e) }
+    let response = client.execute(request)?
+    response.webhook() catch { e => fail .Decode(e) }
+}
+
+/// Resolve an invite code using the supplied query options.
+pub fn RestClient.invite(client: RestClient, code: str, query: sanguicord.InviteQuery)
+    -> sanguicord.Invite
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = sanguicord.Invite.get(code, query) catch { e => fail .Build(e) }
+    let response = client.execute(request)?
+    response.invite() catch { e => fail .Decode(e) }
+}
+
+/// Fetch filtered audit log entries for a guild.
+pub fn RestClient.audit_logs(client: RestClient, guild: sanguicord.GuildId, query: sanguicord.AuditLogQuery)
+    -> sanguicord.AuditLog
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = guild.audit_logs(query) catch { e => fail .Build(e) }
+    let response = client.execute(request)?
+    response.audit_log(guild) catch { e => fail .Decode(e) }
+}
+
+/// List AutoModeration rules configured in a guild.
+pub fn RestClient.auto_mod_rules(client: RestClient, guild: sanguicord.GuildId)
+    -> Vec<sanguicord.AutoRule>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = guild.auto_mod_rules() catch { e => fail .Build(e) }
+    let response = client.execute(request)?
+    response.auto_rules() catch { e => fail .Decode(e) }
+}
+
+/// Create a new AutoModeration rule in a guild.
+pub fn RestClient.create_auto_mod_rule(client: RestClient, guild: sanguicord.GuildId,
+    rule: sanguicord.AutoModRuleBuilder) -> sanguicord.AutoRule
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = guild.create_auto_mod_rule(rule) catch { e => fail .Build(e) }
+    let response = client.execute(request)?
+    response.auto_rule() catch { e => fail .Decode(e) }
+}
+
+/// List scheduled events in a guild.
+pub fn RestClient.scheduled_events(client: RestClient, guild: sanguicord.GuildId, with_user_count: bool)
+    -> Vec<sanguicord.ScheduledEvent>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = guild.scheduled_events(with_user_count) catch { e => fail .Build(e) }
+    let response = client.execute(request)?
+    response.scheduled_events() catch { e => fail .Decode(e) }
+}
+
+/// Create a guild scheduled event.
+pub fn RestClient.create_scheduled_event(client: RestClient, guild: sanguicord.GuildId,
+    event: sanguicord.ScheduledEventBuilder) -> sanguicord.ScheduledEvent
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = guild.create_scheduled_event(event) catch { e => fail .Build(e) }
+    let response = client.execute(request)?
+    response.scheduled_event() catch { e => fail .Decode(e) }
+}
+
+/// Fetch the active stage instance for a stage channel.
+pub fn RestClient.stage(client: RestClient, channel: sanguicord.ChannelId)
+    -> sanguicord.Stage
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = channel.get_stage() catch { e => fail .Build(e) }
+    let response = client.execute(request)?
+    response.stage() catch { e => fail .Decode(e) }
+}
+
+/// List custom emojis in a guild.
+pub fn RestClient.emojis(client: RestClient, guild: sanguicord.GuildId)
+    -> Vec<sanguicord.Emoji>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = guild.emojis() catch { e => fail .Build(e) }
+    let response = client.execute(request)?
+    response.emojis() catch { e => fail .Decode(e) }
+}
+
+/// List custom stickers in a guild.
+pub fn RestClient.stickers(client: RestClient, guild: sanguicord.GuildId)
+    -> Vec<sanguicord.Sticker>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = guild.stickers() catch { e => fail .Build(e) }
+    let response = client.execute(request)?
+    response.stickers() catch { e => fail .Decode(e) }
+}
+
+/// List soundboard sounds in a guild.
+pub fn RestClient.soundboard_sounds(client: RestClient, guild: sanguicord.GuildId)
+    -> Vec<sanguicord.Sound>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = guild.soundboard_sounds() catch { e => fail .Build(e) }
+    let response = client.execute(request)?
+    response.sounds() catch { e => fail .Decode(e) }
+}
+
+/// List registered global or guild application commands.
+pub fn RestClient.commands(client: RestClient, app: sanguicord.ApplicationId, target: sanguicord.CommandScope)
+    -> Vec<sanguicord.RegisteredCommand>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = app.commands(target) catch { e => fail .Build(e) }
+    let response = client.execute(request)?
+    response.registered_commands() catch { e => fail .Decode(e) }
+}
+
+/// Bulk-replace all application commands in the chosen scope (omitted commands are deleted).
+pub fn RestClient.replace_commands(client: RestClient, app: sanguicord.ApplicationId,
+    target: sanguicord.CommandScope, commands: Vec<sanguicord.Command>)
+    -> Vec<sanguicord.RegisteredCommand>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = app.replace_commands(target, commands) catch { e => fail .Build(e) }
+    let response = client.execute(request)?
+    response.registered_commands() catch { e => fail .Decode(e) }
+}
+
+/// Delete a single registered application command.
+pub fn RestClient.delete_command(client: RestClient, app: sanguicord.ApplicationId,
+    target: sanguicord.CommandScope, id: sanguicord.CommandId)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = app.delete_command(target, id) catch { e => fail .Build(e) }
+    let _ = client.execute(request)?
+}
+
+/// List monetization entitlements matching the query filters.
+pub fn RestClient.entitlements(client: RestClient, app: sanguicord.ApplicationId,
+    query: sanguicord.EntitlementQuery) -> Vec<sanguicord.Entitlement>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = app.entitlements(query) catch { e => fail .Build(e) }
+    let response = client.execute(request)?
+    response.entitlements() catch { e => fail .Decode(e) }
+}
+
+/// List monetization SKUs configured for an application.
+pub fn RestClient.skus(client: RestClient, app: sanguicord.ApplicationId) -> Vec<sanguicord.Sku>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = app.skus() catch { e => fail .Build(e) }
+    let response = client.execute(request)?
+    response.skus() catch { e => fail .Decode(e) }
 }
 
 pub fn RestClient.register(client: RestClient, app: sanguicord.ApplicationId, target: sanguicord.CommandScope, cmd: sanguicord.Command)
@@ -179,4 +594,83 @@ pub fn RestClient.register(client: RestClient, app: sanguicord.ApplicationId, ta
         std.sys.Dns, std.tasks.Tasks } fails { Error } {
     let request = cmd.register(app, target) catch { e => fail .Build(e) }
     client.execute(request)?
+}
+
+/// Fetch a guild's onboarding configuration.
+pub fn RestClient.onboarding(client: RestClient, guild: sanguicord.GuildId)
+    -> sanguicord.GuildOnboarding
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = guild.onboarding() catch { e => fail .Build(e) }
+    let response = client.execute(request)?
+    response.onboarding() catch { e => fail .Decode(e) }
+}
+
+/// Fetch a guild's welcome screen.
+pub fn RestClient.welcome_screen(client: RestClient, guild: sanguicord.GuildId)
+    -> sanguicord.WelcomeScreen
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = guild.welcome_screen() catch { e => fail .Build(e) }
+    let response = client.execute(request)?
+    response.welcome_screen() catch { e => fail .Decode(e) }
+}
+
+/// Fetch a guild's widget visibility settings.
+pub fn RestClient.widget_settings(client: RestClient, guild: sanguicord.GuildId)
+    -> sanguicord.WidgetSettings
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = guild.widget_settings() catch { e => fail .Build(e) }
+    let response = client.execute(request)?
+    response.widget_settings() catch { e => fail .Decode(e) }
+}
+
+/// List reusable templates configured on a guild.
+pub fn RestClient.templates(client: RestClient, guild: sanguicord.GuildId)
+    -> Vec<sanguicord.GuildTemplate>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = guild.templates() catch { e => fail .Build(e) }
+    let response = client.execute(request)?
+    response.guild_templates() catch { e => fail .Decode(e) }
+}
+
+/// List global Discord voice regions.
+pub fn RestClient.voice_regions(client: RestClient) -> Vec<sanguicord.VoiceRegion>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = sanguicord.VoiceRegion.list() catch { e => fail .Build(e) }
+    let response = client.execute(request)?
+    response.voice_regions() catch { e => fail .Decode(e) }
+}
+
+/// List voice regions available to a specific guild.
+pub fn RestClient.guild_voice_regions(client: RestClient, guild: sanguicord.GuildId)
+    -> Vec<sanguicord.VoiceRegion>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = guild.voice_regions() catch { e => fail .Build(e) }
+    let response = client.execute(request)?
+    response.voice_regions() catch { e => fail .Decode(e) }
+}
+
+/// List application-owned custom emojis.
+pub fn RestClient.application_emojis(client: RestClient, app: sanguicord.ApplicationId)
+    -> Vec<sanguicord.Emoji>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = app.emojis() catch { e => fail .Build(e) }
+    let response = client.execute(request)?
+    response.application_emojis() catch { e => fail .Decode(e) }
+}
+
+/// Fetch an application's Linked Roles connection metadata definitions.
+pub fn RestClient.role_connection_metadata(client: RestClient, app: sanguicord.ApplicationId)
+    -> Vec<sanguicord.RoleConnectionMetadata>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    let request = app.role_connection_metadata() catch { e => fail .Build(e) }
+    let response = client.execute(request)?
+    response.role_connection_metadata() catch { e => fail .Decode(e) }
 }

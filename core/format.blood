@@ -1,0 +1,82 @@
+namespace sanguicord.format
+
+/// Discord dynamic timestamp display styles for `<t:unix:style>` formatting.
+@derive(Copy, Eq, Show)
+pub enum TimestampStyle {
+    ShortTime,
+    LongTime,
+    ShortDate,
+    LongDate,
+    ShortDateTime,
+    LongDateTime,
+    Relative,
+}
+
+/// Format a Unix timestamp in seconds using Discord's dynamic timestamp syntax.
+pub fn timestamp(unix_seconds: i64, style: TimestampStyle) -> str {
+    let code = match style {
+        .ShortTime => "t",
+        .LongTime => "T",
+        .ShortDate => "d",
+        .LongDate => "D",
+        .ShortDateTime => "f",
+        .LongDateTime => "F",
+        .Relative => "R",
+    }
+    "<t:$unix_seconds:$code>"
+}
+
+/// Format a Unix timestamp in seconds using Discord's default timestamp format.
+pub fn timestamp_default(unix_seconds: i64) -> str { "<t:$unix_seconds>" }
+
+/// Format a clickable slash command mention such as `</ping:123456>`.
+pub fn command_mention(name: str, id: sanguicord.CommandId) -> str { "</$name:${id.value}>" }
+
+/// Format a custom emoji for use inside message content or embeds.
+pub fn emoji(name: str, id: sanguicord.EmojiId, animated: bool) -> str {
+    if animated { return "<a:$name:${id.value}>" }
+    "<:$name:${id.value}>"
+}
+
+/// Wrap text in Discord spoiler tags, escaping any embedded spoiler pipes.
+pub fn spoiler(text: str) -> str {
+    let safe = text.replace("|", "\\|")
+    "||$safe||"
+}
+
+/// Wrap text in an inline Markdown code span, escaping backticks when needed.
+pub fn inline_code(text: str) -> str {
+    let safe = text.replace("`", "\\`")
+    "`$safe`"
+}
+
+/// Wrap code in a fenced Discord Markdown code block with an optional language tag.
+pub fn code_block(language: str, code: str) -> str {
+    let safe = code.replace("```", "`\u{200b}``")
+    "```$language\n$safe\n```"
+}
+
+/// Format a single-line Discord Markdown quote.
+pub fn quote(text: str) -> str { "> $text" }
+
+/// Format a multi-line Discord Markdown block quote.
+pub fn block_quote(text: str) -> str { ">>> $text" }
+
+/// Format a Discord Markdown hyperlink with a visible label and target URL.
+pub fn hyperlink(label: str, url: str) -> str { "[$label]($url)" }
+
+/// Wrap a URL in angle brackets so Discord suppresses its link embed preview.
+pub fn suppress_embed(url: str) -> str { "<$url>" }
+
+/// Escape Discord Markdown control characters in untrusted user text.
+pub fn escape_markdown(text: str) -> str {
+    let out = ""
+    for i in 0..text.len() {
+        let ch = text.byte(i)
+        if ch == '\\' || ch == '*' || ch == '_' || ch == '~' || ch == '`' || ch == '|' || ch == '>' {
+            out.push("\\")
+        }
+        out.push(text[i..i+1])
+    }
+    out
+}

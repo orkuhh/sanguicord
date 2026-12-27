@@ -1,0 +1,151 @@
+namespace sanguicord
+
+test "commands support user install contexts channel types float ranges and localizations" {
+    let opt_ch = CommandOption.channel("room", "Channel to target").channel_types([0, 5])
+        .name_localization("pl", "kanal").description_localization("pl", "Kanał docelowy")
+    let opt_num = CommandOption.number("rate", "Multiplier").number_range(0.5, 2.5)
+        .choice(Choice.number("Half", 0.5).name_localization("pl", "Połowa"))
+    let cmd = Command.slash("boost", "Configure boost")
+        .integration_types([.GuildInstall, .UserInstall])
+        .contexts([.Guild, .BotDm, .PrivateChannel])
+        .name_localization("pl", "wzmocnij")
+        .description_localization("pl", "Skonfiguruj wzmocnienie")
+        .option(move opt_ch).option(move opt_num)
+    let json = cmd.json()?
+    let doc = std.json.Cursor.new(json)
+    assert doc.field("integration_types")?.decode<Vec<u64>>()? == [0, 1]
+    assert doc.field("contexts")?.decode<Vec<u64>>()? == [0, 1, 2]
+    assert doc.field("name_localizations")?.field("pl")?.as_str()? == "wzmocnij"
+    assert doc.field("description_localizations")?.field("pl")?.as_str()? == "Skonfiguruj wzmocnienie"
+    let o0 = doc.field("options")?.index(0)?
+    assert o0.field("channel_types")?.decode<Vec<u64>>()? == [0, 5]
+    assert o0.field("name_localizations")?.field("pl")?.as_str()? == "kanal"
+    let o1 = doc.field("options")?.index(1)?
+    assert o1.field("min_value")?.as_f64()? == 0.5 && o1.field("max_value")?.as_f64()? == 2.5
+    assert o1.field("choices")?.index(0)?.field("name_localizations")?.field("pl")?.as_str()? == "Połowa"
+
+    // Reject invalid combinations
+    assert (try Command.slash("x", "Desc").integration_types([.GuildInstall, .GuildInstall]).json()) is .Err(.Duplicate)
+    assert (try Command.slash("x", "Desc").option(CommandOption.text("t", "T").channel_types([0])).json()) is .Err(.InvalidCommand)
+    assert (try Command.slash("x", "Desc").option(CommandOption.integer("n", "N").number_range(0.1, 1.0)).json()) is .Err(.InvalidCommand)
+}
+
+test "client routes dynamic component prefixes with exact and longest-prefix precedence" {
+    let client = Client.new(.{})
+    client.on_button("ticket:special") { move _ => .Log("exact") }
+    client.on_button_prefix("ticket:") { move i =>
+        let suffix = i.strip_prefix("ticket:") ?? ""
+        .Log("generic:$suffix")
+    }
+    client.on_button_prefix("ticket:close:") { move i =>
+        let suffix = i.strip_prefix("ticket:close:") ?? ""
+        .Log("close:$suffix")
+    }
+    client.on_select_prefix("role:") { move i => .Log("select:${i.strip_prefix("role:") ?? ""}") }
+    client.on_modal_prefix("form:") { move i => .Log("modal:${i.strip_prefix("form:") ?? ""}") }
+
+    let exact_ix = Interaction.decode(std.json.Cursor.new(
+        r#"{"id":"1","application_id":"2","token":"tok.ok","user":{"id":"3","username":"u"},"type":3,"data":{"component_type":2,"custom_id":"ticket:special"}}"#))?
+    let close_ix = Interaction.decode(std.json.Cursor.new(
+        r#"{"id":"1","application_id":"2","token":"tok.ok","user":{"id":"3","username":"u"},"type":3,"data":{"component_type":2,"custom_id":"ticket:close:42"}}"#))?
+    let gen_ix = Interaction.decode(std.json.Cursor.new(
+        r#"{"id":"1","application_id":"2","token":"tok.ok","user":{"id":"3","username":"u"},"type":3,"data":{"component_type":2,"custom_id":"ticket:open:7"}}"#))?
+    let sel_ix = Interaction.decode(std.json.Cursor.new(
+        r#"{"id":"1","application_id":"2","token":"tok.ok","user":{"id":"3","username":"u"},"type":3,"data":{"component_type":3,"custom_id":"role:pick","values":["a"]}}"#))?
+    let mod_ix = Interaction.decode(std.json.Cursor.new(
+        r#"{"id":"1","application_id":"2","token":"tok.ok","user":{"id":"3","username":"u"},"type":5,"data":{"custom_id":"form:77","components":[]}}"#))?
+
+    assert client.dispatch(.InteractionCreate(move exact_ix)).prepare()?.logs == ["exact"]
+    assert client.dispatch(.InteractionCreate(move close_ix)).prepare()?.logs == ["close:42"]
+    assert client.dispatch(.InteractionCreate(move gen_ix)).prepare()?.logs == ["generic:open:7"]
+    assert client.dispatch(.InteractionCreate(move sel_ix)).prepare()?.logs == ["select:pick"]
+    assert client.dispatch(.InteractionCreate(move mod_ix)).prepare()?.logs == ["modal:77"]
+}
+
+test "premium buttons custom emojis entity defaults modal descriptions and poll emojis encode cleanly" {
+    let custom = Emoji { id: .Some(EmojiId { value: 555 }), name: .Some("sparkle"), animated: true }
+    let btn = Button.primary("go", "Go").custom_emoji(custom)
+    let prem = Button.premium(SkuId { value: 999 })
+    let ch_menu = SelectMenu.entities("ch", .Channel).channel_types([0, 2]).default_channel(ChannelId { value: 12 })
+    let str_menu = SelectMenu.new("pick").choice_with_emoji("Star", "star", "Bright", true, custom)
+    let body = Message.new().buttons([move btn, move prem]).select(move ch_menu).select(move str_menu).json()?
+    let doc = std.json.Cursor.new(body)
+    let b0 = doc.field("components")?.index(0)?.field("components")?.index(0)?
+    assert b0.field("emoji")?.field("id")?.as_str()? == "555"
+    assert b0.field("emoji")?.field("animated")?.as_bool()?
+    let b1 = doc.field("components")?.index(0)?.field("components")?.index(1)?
+    assert b1.field("style")?.as_u64()? == 6 && b1.field("sku_id")?.as_str()? == "999"
+    let s1 = doc.field("components")?.index(1)?.field("components")?.index(0)?
+    assert s1.field("channel_types")?.decode<Vec<u64>>()? == [0, 2]
+    assert s1.field("default_values")?.index(0)?.field("type")?.as_str()? == "channel"
+    let s2 = doc.field("components")?.index(2)?.field("components")?.index(0)?
+    assert s2.field("options")?.index(0)?.field("emoji")?.field("id")?.as_str()? == "555"
+
+    // Invalid default entity type rejected
+    assert (try Message.new().select(SelectMenu.entities("u", .User).default_role(RoleId { value: 1 })).json()) is .Err(.InvalidComponent)
+
+    let modal = Modal.new("m", "Form")
+        .input(TextInput.short("bio", "Bio")).describe("Shown on your card")
+    let mdoc = std.json.Cursor.new(modal.json()?)
+    assert mdoc.field("components")?.index(0)?.field("description")?.as_str()? == "Shown on your card"
+    assert (try Modal.new("m", "Form").describe("bad").json()) is .Err(.InvalidComponent)
+
+    let poll = Poll.new("Pick one").answer_with_emoji("Spark", custom).answer("Plain")
+    let pdoc = std.json.Cursor.new(poll.json()?)
+    assert pdoc.field("answers")?.index(0)?.field("poll_media")?.field("emoji")?.field("id")?.as_str()? == "555"
+}
+
+test "message forwarding stickers tts attachment retention and mention opt-ins validate properly" {
+    let fwd = Message.forward(ChannelId { value: 10 }, MessageId { value: 20 }, .Some(GuildId { value: 30 }))
+    let fdoc = std.json.Cursor.new(fwd.json()?)
+    assert fdoc.field("message_reference")?.field("type")?.as_u64()? == 1
+    assert fdoc.field("message_reference")?.field("guild_id")?.as_str()? == "30"
+    assert (try Message.forward(ChannelId { value: 10 }, MessageId { value: 20 }, .None).content("bad").json()) is .Err(.InvalidPayload)
+
+    let rich = Message.text("Alert!").tts().sticker(StickerId { value: 77 }).allow_everyone().ignore_missing_reference()
+    let reply_req = rich.reply_to(ChannelId { value: 1 }, MessageId { value: 2 })?
+    let rdoc = std.json.Cursor.new(reply_req.body)
+    assert rdoc.field("tts")?.as_bool()?
+    assert rdoc.field("sticker_ids")?.index(0)?.as_str()? == "77"
+    assert !rdoc.field("message_reference")?.field("fail_if_not_exists")?.as_bool()?
+    assert rdoc.field("allowed_mentions")?.field("parse")?.decode<Vec<str>>()? == ["everyone"]
+
+    // Conflicting allow_all_users + mention_user rejected
+    assert (try Message.text("hi").allow_all_users().mention_user(UserId { value: 1 }).json()) is .Err(.InvalidPayload)
+
+    // Edit retaining an existing attachment alongside a new upload
+    let edit_req = Message.new()
+        .keep_attachment(AttachmentId { value: 9001 })
+        .upload(Upload.new("new.txt", std.bytes.of_str("hi")))
+        .edit(ChannelId { value: 1 }, MessageId { value: 2 })?
+    let edoc = std.json.Cursor.new(edit_req.body)
+    assert edoc.field("attachments")?.index(0)?.field("id")?.as_str()? == "9001"
+    assert edoc.field("attachments")?.index(1)?.field("id")?.as_u64()? == 0
+    assert (try Message.new().keep_attachment(AttachmentId { value: 1 }).json()) is .Err(.InvalidAttachment)
+}
+
+test "extended status helpers and gateway commands serialize correctly" {
+    let s1 = Status.streaming("Live", "https://twitch.tv/sanguicord").json()?
+    let d1 = std.json.Cursor.new(s1).field("activities")?.index(0)?
+    assert d1.field("type")?.as_u64()? == 1 && d1.field("url")?.as_str()? == "https://twitch.tv/sanguicord"
+    let s2 = Status.custom("Building bots in Blood").json()?
+    let d2 = std.json.Cursor.new(s2).field("activities")?.index(0)?
+    assert d2.field("type")?.as_u64()? == 4 && d2.field("state")?.as_str()? == "Building bots in Blood"
+    assert Status.watching("channels").json()?.contains("\"type\":3")
+    assert Status.listening("music").json()?.contains("\"type\":2")
+    assert Status.competing("arena").json()?.contains("\"type\":5")
+
+    let by_ids = GatewayCommand.MembersByIds {
+        guild: GuildId { value: 10 }, user_ids: [UserId { value: 1 }, UserId { value: 2 }],
+        presences: true, nonce: "n1",
+    }.json()?
+    let bd = std.json.Cursor.new(by_ids)
+    assert bd.field("op")?.as_u64()? == 8
+    assert bd.field("d")?.field("presences")?.as_bool()?
+    assert bd.field("d")?.field("user_ids")?.decode<Vec<str>>()? == ["1", "2"]
+
+    let sb = GatewayCommand.SoundboardSounds { guild_ids: [GuildId { value: 10 }] }.json()?
+    let sbd = std.json.Cursor.new(sb)
+    assert sbd.field("op")?.as_u64()? == 31
+    assert sbd.field("d")?.field("guild_ids")?.decode<Vec<str>>()? == ["10"]
+}

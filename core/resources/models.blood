@@ -1,0 +1,257 @@
+namespace sanguicord.channel_types
+
+/// Standard guild text channel (type 0).
+pub const GUILD_TEXT: u64 = 0
+/// Direct message channel between two users (type 1).
+pub const DM: u64 = 1
+/// Guild voice channel (type 2).
+pub const GUILD_VOICE: u64 = 2
+/// Group direct message channel (type 3).
+pub const GROUP_DM: u64 = 3
+/// Organizational channel category (type 4).
+pub const GUILD_CATEGORY: u64 = 4
+/// Guild announcement channel that supports crossposting (type 5).
+pub const GUILD_ANNOUNCEMENT: u64 = 5
+/// Temporary sub-channel inside a guild announcement channel (type 10).
+pub const ANNOUNCEMENT_THREAD: u64 = 10
+/// Temporary public sub-channel inside a text, forum, or media channel (type 11).
+pub const PUBLIC_THREAD: u64 = 11
+/// Invite-only temporary sub-channel inside a text channel (type 12).
+pub const PRIVATE_THREAD: u64 = 12
+/// Guild stage voice channel for hosted events (type 13).
+pub const GUILD_STAGE_VOICE: u64 = 13
+/// Hub directory channel listing servers (type 14).
+pub const GUILD_DIRECTORY: u64 = 14
+/// Guild forum channel containing discussion threads (type 15).
+pub const GUILD_FORUM: u64 = 15
+/// Guild media channel optimized for visual thread posts (type 16).
+pub const GUILD_MEDIA: u64 = 16
+
+namespace sanguicord
+
+/// A guild ban record pairing a user with an optional ban reason.
+pub struct Ban {
+    pub reason: Option<str>,
+    pub user: User,
+}
+
+/// A Discord webhook configured on a channel or application.
+pub struct Webhook {
+    pub id: WebhookId,
+    pub kind: u64,
+    pub guild_id: Option<GuildId>,
+    pub channel_id: Option<ChannelId>,
+    pub name: Option<str>,
+    pub avatar: Option<str>,
+    pub token: Option<str>,
+    pub application_id: Option<ApplicationId>,
+    pub user: Option<User>,
+}
+
+/// Metadata for a Discord application returned by `/applications/@me` or `/oauth2/applications/@me`.
+pub struct Application {
+    pub id: ApplicationId,
+    pub name: str,
+    pub description: str,
+    pub bot_public: bool,
+    pub flags: u64,
+    pub verify_key: str,
+    pub icon: Option<str>,
+    pub owner: Option<User>,
+}
+
+/// A registered global or guild application command returned by Discord REST.
+pub struct RegisteredCommand {
+    pub id: CommandId,
+    pub application_id: ApplicationId,
+    pub guild_id: Option<GuildId>,
+    pub kind: u64,
+    pub name: str,
+    pub description: str,
+    pub default_member_permissions: Option<u64>,
+    pub nsfw: bool,
+    pub version: u64,
+}
+
+/// A single changed key recorded on a Discord audit log entry, storing raw JSON fragments.
+pub struct AuditChange {
+    pub key: str,
+    pub new_value: Option<str>,
+    pub old_value: Option<str>,
+}
+
+/// An audit log entry fetched via REST, including individual property changes.
+pub struct AuditLogEntry {
+    pub id: AuditEntryId,
+    pub user_id: Option<UserId>,
+    pub target_id: Option<str>,
+    pub action_type: u64,
+    pub reason: Option<str>,
+    pub changes: Vec<AuditChange>,
+}
+
+/// A page of guild audit log entries and their referenced Discord objects.
+pub struct AuditLog {
+    pub entries: Vec<AuditLogEntry>,
+    pub users: Vec<User>,
+    pub webhooks: Vec<Webhook>,
+    pub threads: Vec<Channel>,
+    pub auto_moderation_rules: Vec<AutoRule>,
+    pub guild_scheduled_events: Vec<ScheduledEvent>,
+}
+
+/// Active or archived threads returned alongside their bot thread-member records.
+pub struct ActiveThreads {
+    pub threads: Vec<Channel>,
+    pub members: Vec<ThreadMember>,
+    pub has_more: bool,
+}
+
+/// A monetized application SKU returned by Discord's monetization endpoints.
+pub struct Sku {
+    pub id: SkuId,
+    pub kind: u64,
+    pub application_id: ApplicationId,
+    pub name: str,
+    pub slug: str,
+    pub flags: u64,
+}
+
+/// The number of members pruned or estimated for a guild prune operation.
+@derive(Copy, Eq)
+pub struct PruneResult {
+    pub pruned: Option<u64>,
+}
+
+/// The list of users who voted for a given poll answer.
+pub struct PollVoters {
+    pub users: Vec<User>,
+}
+
+/// A Discord voice region descriptor returned by `/voice/regions` or guild regions.
+pub struct VoiceRegion {
+    pub id: str,
+    pub name: str,
+    pub optimal: bool,
+    pub deprecated: bool,
+    pub custom: bool,
+}
+
+/// A selectable choice inside a guild onboarding prompt.
+pub struct OnboardingOption {
+    pub id: Option<str> = .None,
+    pub title: str,
+    pub description: Option<str> = .None,
+    pub channel_ids: Vec<ChannelId> = [],
+    pub role_ids: Vec<RoleId> = [],
+    pub emoji: Option<Emoji> = .None,
+}
+
+/// A question presented to joining members during Discord guild onboarding.
+pub struct OnboardingPrompt {
+    pub id: Option<str> = .None,
+    pub kind: u64 = 0,
+    pub title: str,
+    pub options: Vec<OnboardingOption> = [],
+    pub single_select: bool = false,
+    pub required: bool = false,
+    pub in_onboarding: bool = true,
+}
+
+/// Complete guild onboarding configuration returned by or written to `/guilds/{guild}/onboarding`.
+pub struct GuildOnboarding {
+    pub guild_id: GuildId,
+    pub prompts: Vec<OnboardingPrompt> = [],
+    pub default_channel_ids: Vec<ChannelId> = [],
+    pub enabled: bool = false,
+    pub mode: u64 = 0,
+}
+
+/// A highlighted channel entry in a guild's welcome screen.
+pub struct WelcomeChannel {
+    pub channel_id: ChannelId,
+    pub description: str,
+    pub emoji_id: Option<EmojiId> = .None,
+    pub emoji_name: Option<str> = .None,
+}
+
+/// A guild's welcome screen description and highlighted starter channels.
+pub struct WelcomeScreen {
+    pub description: Option<str> = .None,
+    pub welcome_channels: Vec<WelcomeChannel> = [],
+}
+
+/// Visibility and invite-channel settings for a guild's embeddable widget.
+@derive(Copy, Eq)
+pub struct WidgetSettings {
+    pub enabled: bool,
+    pub channel_id: Option<ChannelId> = .None,
+}
+
+/// A reusable guild template capturing channels, roles, and settings.
+pub struct GuildTemplate {
+    pub code: str,
+    pub name: str,
+    pub description: Option<str> = .None,
+    pub usage_count: u64 = 0,
+    pub creator_id: UserId,
+    pub source_guild_id: GuildId,
+    pub is_dirty: Option<bool> = .None,
+}
+
+/// Channel sort position entry for `PATCH /guilds/{guild}/channels`.
+@derive(Copy, Eq)
+pub struct ChannelPosition {
+    pub id: ChannelId,
+    pub position: Option<i64> = .None,
+    pub lock_permissions: Option<bool> = .None,
+    pub parent_id: Option<ChannelId> = .None,
+}
+
+/// Role hierarchy position entry for `PATCH /guilds/{guild}/roles`.
+@derive(Copy, Eq)
+pub struct RolePosition {
+    pub id: RoleId,
+    pub position: i64,
+}
+
+/// Comparison operator for Discord Linked Roles application role connection metadata.
+@derive(Copy, Eq, Show)
+pub enum MetadataKind {
+    IntegerLessThanOrEqual,
+    IntegerGreaterThanOrEqual,
+    IntegerEqual,
+    IntegerNotEqual,
+    DatetimeLessThanOrEqual,
+    DatetimeGreaterThanOrEqual,
+    BooleanEqual,
+    BooleanNotEqual,
+}
+
+/// Return the numeric Discord API code (1..=8) for a `MetadataKind`.
+pub fn MetadataKind.code(kind: MetadataKind) -> u64 {
+    match kind {
+        .IntegerLessThanOrEqual => 1,
+        .IntegerGreaterThanOrEqual => 2,
+        .IntegerEqual => 3,
+        .IntegerNotEqual => 4,
+        .DatetimeLessThanOrEqual => 5,
+        .DatetimeGreaterThanOrEqual => 6,
+        .BooleanEqual => 7,
+        .BooleanNotEqual => 8,
+    }
+}
+
+/// Definition of a single Linked Roles metadata record registered on a Discord application.
+pub struct RoleConnectionMetadata {
+    pub kind: MetadataKind,
+    pub key: str,
+    pub name: str,
+    pub description: str,
+}
+
+/// Custom vanity invite code and usage count for a guild.
+pub struct VanityUrl {
+    pub code: Option<str> = .None,
+    pub uses: u64 = 0,
+}

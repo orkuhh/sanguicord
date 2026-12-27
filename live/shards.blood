@@ -1,0 +1,175 @@
+namespace sanguicord.live
+
+/// How a multi-shard bot selects which Discord Gateway shards this process should run.
+@derive(Copy, Eq, Show)
+pub enum ShardPlan {
+    Auto,
+    Fixed(u64),
+    Range { start: u64, end: u64, total: u64 },
+}
+
+/// One shard partition and its Identify concurrency bucket and launch wave.
+@derive(Copy, Eq, Show)
+pub struct ShardAssignment {
+    pub index: u64,
+    pub count: u64,
+    pub bucket: u64,
+    pub wave: u64,
+}
+
+/// Compute validated shard assignments and Identify waves from Discord's `/gateway/bot` limits.
+pub fn plan_shards(plan: ShardPlan, recommended: u64, max_concurrency: u64)
+    -> Vec<ShardAssignment> fails { Error } {
+    if recommended == 0 || max_concurrency == 0 { fail .InvalidDiscovery }
+    let start: u64 = 0
+    let end: u64 = recommended
+    let total: u64 = recommended
+    match plan {
+        .Auto => (),
+        .Fixed(count) => {
+            if count == 0 { fail .InvalidShard }
+            if count < recommended { fail .ShardsRequired }
+            end = count
+            total = count
+        },
+        .Range { start: s, end: e, total: t } => {
+            if t == 0 || s >= e || e > t { fail .InvalidShard }
+            if t < recommended { fail .ShardsRequired }
+            start = s
+            end = e
+            total = t
+        },
+    }
+    let out: Vec<ShardAssignment> = []
+    for index in start..end {
+        let offset = index - start
+        out.push(ShardAssignment {
+            index,
+            count: total,
+            bucket: index % max_concurrency,
+            wave: offset / max_concurrency,
+        })
+    }
+    out
+}
+
+@derive(Copy)
+priv struct ShardWork {
+    assignment: ShardAssignment,
+    budget: u64,
+}
+
+priv fn shard_budget(total_remaining: u64, shard_count: u64, ordinal: u64) -> u64 {
+    let base = total_remaining / shard_count
+    let extra = total_remaining % shard_count
+    if ordinal < extra { base + 1 } else { base }
+}
+
+priv fn run_queued_shard(
+    build: |sanguicord.Shard| -> sanguicord.Client from {},
+    workers: std.sync.Channel<ShardWork>,
+    raw_token: str,
+    url: str,
+    config: http.WsDialConfig,
+    origin: str,
+    wave_delay_ms: u64,
+) -> Result<(), Error>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Stdio, std.tasks.Tasks, http.HostLookup, http.Client } {
+    let work = workers.try_recv()
+    let .Ok(item) = work else { return .Ok(()) }
+    let token = Token { raw: raw_token.clone() }
+    defer token.clear()
+    let shard = sanguicord.Shard { index: item.assignment.index, count: item.assignment.count }
+    let local = build(shard)
+    local.gateway.shard = .Some(shard)
+    try {
+        if item.assignment.wave > 0 && wave_delay_ms > 0 {
+            pause(item.assignment.wave * wave_delay_ms)?
+        }
+        run_session(local, token, url, config, origin, item.budget)?
+    }
+}
+
+priv fn spawn_shards(
+    remaining_forks: u64,
+    build: |sanguicord.Shard| -> sanguicord.Client from {},
+    workers: std.sync.Channel<ShardWork>,
+    raw_token: str,
+    url: str,
+    config: http.WsDialConfig,
+    origin: str,
+    wave_delay_ms: u64,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Stdio, std.tasks.Tasks, http.HostLookup, http.Client } fails { Error } {
+    if remaining_forks == 0 {
+        run_queued_shard(build, workers, raw_token, url, config, origin, wave_delay_ms)?
+        return
+    }
+    scope {
+        let stop = std.tasks.scope_token()
+        let task = fork {
+            let res = run_queued_shard(build, workers, raw_token, url, config, origin, wave_delay_ms)
+            if stop.is_cancelled() { Result<(), Error>.Ok(()) } else {
+                if res is .Err(_) { stop.cancel() }
+                res
+            }
+        }
+        let rest = try spawn_shards(
+            remaining_forks - 1, build, workers, raw_token, url, config, origin, wave_delay_ms,
+        )
+        if rest is .Err(_) { stop.cancel() }
+        let mine = std.tasks.Task.join_ok(move task)
+        rest?
+        mine?
+    }
+}
+
+priv fn run_sharded_sessions(build: |sanguicord.Shard| -> sanguicord.Client from {}, token: Token, url: str,
+    config: http.WsDialConfig, origin: str, assignments: Vec<ShardAssignment>,
+    remaining: u64, wave_delay_ms: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Stdio, std.tasks.Tasks, http.HostLookup, http.Client } fails { Error } {
+    if assignments.is_empty() { fail .InvalidShard }
+    if remaining < assignments.len() { fail .NoSessions }
+    let count = assignments.len()
+    let workers = std.sync.Channel.new<ShardWork>(count)
+    defer std.sync.Channel.release(move workers)
+    for i in 0..count {
+        let work = ShardWork {
+            assignment: assignments[i],
+            budget: shard_budget(remaining, count, i),
+        }
+        if workers.try_send(work) is .Err(_) { fail .QueueFull }
+    }
+    spawn_shards(count - 1, build, workers, token.raw, url, config, origin, wave_delay_ms)?
+}
+
+/// Discover Discord Gateway sharding limits and run every shard in the plan concurrently with Identify wave pacing.
+pub fn login_sharded(build: |sanguicord.Shard| -> sanguicord.Client from {}, move token: Token, plan: ShardPlan)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Stdio, std.sys.Dns, std.tasks.Tasks } fails { Error } {
+    defer token.clear()
+    provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
+        let body = discovery_body(token, API_ORIGIN)?
+        let parsed = std.json.decode<Discovery>(body) ?? fail .InvalidDiscovery
+        if parsed.url != "wss://gateway.discord.gg" && parsed.url != "wss://gateway.discord.gg/" {
+            fail .InvalidDiscovery
+        }
+        let assignments = plan_shards(plan, parsed.shards, parsed.session_start_limit.max_concurrency)?
+        let sample = build(sanguicord.Shard { index: assignments[0].index, count: assignments[0].count })
+        let query = gateway_query(sample.gateway.compression)
+        let url = "wss://gateway.discord.gg/$query"
+        run_sharded_sessions(
+            build, token, url, .{}, API_ORIGIN, assignments,
+            parsed.session_start_limit.remaining, 5_200,
+        )?
+    }
+}
+
+/// Convenience entry point for multi-shard bots configured through `DISCORD_TOKEN`.
+pub fn run_sharded(build: |sanguicord.Shard| -> sanguicord.Client from {}, plan: ShardPlan)
+    needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
+        std.sys.TlsRoots, std.sys.Stdio, std.sys.Dns, std.tasks.Tasks } fails { TokenError, Error } {
+    login_sharded(build, Token.from_env()?, plan)?
+}

@@ -1,0 +1,84 @@
+namespace sanguicord
+
+priv fn to_hex(bytes: [u8]) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for b in bytes {
+        let hi = (b >> 4).to_u64()
+        let lo = (b & 15).to_u64()
+        out.push(digits[hi..hi+1])
+        out.push(digits[lo..lo+1])
+    }
+    out
+}
+
+priv fn sign_request(seed: [u8; 32], timestamp: str, body: str) -> SignedHeaders {
+    let pubkey = std.crypto.ed25519_public(seed)
+    let payload = std.bytes.Bytes.new()
+    payload.push_str(timestamp)
+    payload.push_str(body)
+    let sig = std.crypto.ed25519_sign_bytes(seed, payload.view_of())
+    SignedHeaders {
+        public_key_hex: to_hex(pubkey),
+        timestamp: timestamp.clone(),
+        signature_hex: to_hex(sig),
+    }
+}
+
+test "ed25519 interaction signature verification accepts valid headers and rejects tampering" {
+    let seed: [u8; 32] = [7; 32]
+    let body = r#"{"type":1}"#
+    let headers = sign_request(seed, "1700000000", body)
+    assert verify_interaction_signature(headers, body)
+    let bad_body = r#"{"type":2}"#
+    assert !verify_interaction_signature(headers, bad_body)
+    let bad_ts = SignedHeaders {
+        public_key_hex: headers.public_key_hex.clone(),
+        timestamp: "1700000001",
+        signature_hex: headers.signature_hex.clone(),
+    }
+    assert !verify_interaction_signature(bad_ts, body)
+    let bad_key = SignedHeaders {
+        public_key_hex: "zzzz",
+        timestamp: "1700000000",
+        signature_hex: headers.signature_hex.clone(),
+    }
+    assert !verify_interaction_signature(bad_key, body)
+}
+
+test "http interaction handler answers ping routes slash commands and supports multipart replies" {
+    let seed: [u8; 32] = [9; 32]
+    let client = Client.new(.{})
+    client.command(Command.slash("ping", "Ping")) { move i =>
+        .Batch([i.ephemeral("Pong!"), i.follow_up(Message.text("Extra"), .Public)])
+    }
+    client.on_button("download") { move i =>
+        let msg = Message.text("Here").upload(Upload.new("note.txt", std.bytes.of_str("hello")))
+        i.respond(move msg, .Public)
+    }
+    let ctx = client.context()
+
+    // PING -> Pong
+    let ping_body = r#"{"id":"1","application_id":"2","type":1,"token":"t"}"#
+    let ping_h = sign_request(seed, "1700000010", ping_body)
+    assert client.handle_http_interaction(mut ctx, ping_h, ping_body) is .Pong
+
+    // Bad signature -> Unauthorized
+    assert client.handle_http_interaction(mut ctx, ping_h, r#"{"type":1}"#) is .Unauthorized
+
+    // Slash command -> immediate JSON callback + follow-up request
+    let cmd_body = r#"{"id":"19","application_id":"123","token":"tok.valid","user":{"id":"7","username":"Ada"},"type":2,"data":{"type":1,"id":"11","name":"ping"}}"#
+    let cmd_h = sign_request(seed, "1700000011", cmd_body)
+    let res = client.handle_http_interaction(mut ctx, cmd_h, cmd_body)
+    let .Json { body, follow_ups, .. } = move res else { fail std.Malformed { at: 1 } }
+    assert body.contains("\"content\":\"Pong!\"") && body.contains("\"flags\":64")
+    assert follow_ups.len() == 1 && follow_ups[0].path == "/api/v10/webhooks/123/{token}"
+
+    // Button with upload -> Multipart callback
+    let btn_body = r#"{"id":"20","application_id":"123","token":"tok.valid","user":{"id":"7","username":"Ada"},"type":3,"data":{"component_type":2,"custom_id":"download"}}"#
+    let btn_h = sign_request(seed, "1700000012", btn_body)
+    let mres = client.handle_http_interaction(mut ctx, btn_h, btn_body)
+    let .Multipart { content_type, bytes, .. } = move mres else { fail std.Malformed { at: 2 } }
+    assert content_type.starts_with("multipart/form-data; boundary=")
+    assert std.text.from_utf8_slice(bytes)?.contains("filename=\"note.txt\"")
+}

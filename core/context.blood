@@ -44,6 +44,9 @@ pub struct Context {
     pub latency_ms: Option<u64> = .None,
     priv callbacks: Map<u64, sanguicord.rest.Callback>,
     priv next_id: u64 = 0,
+    priv msg_collectors: Vec<MessageCollector> = [],
+    priv int_collectors: Vec<InteractionCollector> = [],
+    priv next_collector: u64 = 0,
 }
 
 pub fn Client.context(client: Client) -> Context {

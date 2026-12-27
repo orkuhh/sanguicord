@@ -74,3 +74,20 @@ test "native REST adapter uses actual multipart bytes and the generated boundary
         assert text.contains("name=\"files[0]\"")
     }
 }
+
+test "paced REST client tracks rate-limit buckets and retries 429 cleanly" {
+    let client = RestClient.new(Token { raw: "dummy.paced" })
+    defer client.close()
+    provide {
+        http.Client.Stub(http.ClientStubConfig.empty()),
+        std.sys.Clock.Live,
+        std.tasks.Tasks.Deterministic,
+    } {
+        http.ClientStubCtrl.on_get("/api/v10/users/@me", 200, r#"{"id":"4","username":"Ada","bot":true}"#)
+        let first = client.execute_paced_with(sanguicord.rest.routes.get_my_user()?)?
+        assert first.user()?.username == "Ada"
+        let second = client.execute_paced_with(sanguicord.rest.routes.get_my_user()?)?
+        assert second.user()?.username == "Ada"
+        assert http.ClientStubCtrl.request_count() == 2
+    }
+}

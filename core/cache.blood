@@ -14,6 +14,19 @@ pub struct CacheConfig {
     pub presences: u64 = 0,
 }
 
+/// Snapshot of current cached entry counts across all eight Discord object stores.
+@derive(Copy, Eq, Show)
+pub struct CacheStats {
+    pub messages: u64,
+    pub channels: u64,
+    pub guilds: u64,
+    pub members: u64,
+    pub roles: u64,
+    pub users: u64,
+    pub voices: u64,
+    pub presences: u64,
+}
+
 @derive(Copy, Eq, Hash)
 pub struct MemberKey { pub guild_id: GuildId, pub user_id: UserId }
 
@@ -102,6 +115,84 @@ pub fn Cache.presence(cache: Cache, guild_id: GuildId, user_id: UserId) -> Optio
 
 pub fn Cache.presence_count(cache: Cache) -> u64 { cache.presences.len() }
 
+/// Return the configured maximum object limits for this cache.
+pub fn Cache.limits(cache: Cache) -> CacheConfig { cache.limits }
+
+/// Return current entry counts across every store in this cache.
+pub fn Cache.stats(cache: Cache) -> CacheStats {
+    CacheStats {
+        messages: cache.messages.len(),
+        channels: cache.channels.len(),
+        guilds: cache.guilds.len(),
+        members: cache.members.len(),
+        roles: cache.roles.len(),
+        users: cache.users.len(),
+        voices: cache.voices.len(),
+        presences: cache.presences.len(),
+    }
+}
+
+/// Return all cached guild summaries in insertion order.
+pub fn Cache.guilds(cache: Cache) -> Vec<Guild> {
+    let out: Vec<Guild> = []
+    cache.guilds.for_each { _, item => out.push(item.clone()) }
+    out
+}
+
+/// Return all cached channels belonging to `guild_id`.
+pub fn Cache.guild_channels(cache: Cache, guild_id: GuildId) -> Vec<Channel> {
+    let out: Vec<Channel> = []
+    cache.channels.for_each { _, item =>
+        if item.guild_id == .Some(guild_id) { out.push(item.clone()) }
+    }
+    out
+}
+
+/// Return all cached roles belonging to `guild_id`.
+pub fn Cache.guild_roles(cache: Cache, guild_id: GuildId) -> Vec<Role> {
+    let out: Vec<Role> = []
+    cache.roles.for_each { _, item =>
+        if item.guild_id == guild_id { out.push(item.clone()) }
+    }
+    out
+}
+
+/// Return all cached members belonging to `guild_id`.
+pub fn Cache.guild_members(cache: Cache, guild_id: GuildId) -> Vec<Member> {
+    let out: Vec<Member> = []
+    cache.members.for_each { _, item =>
+        if item.guild_id == guild_id { out.push(item.clone()) }
+    }
+    out
+}
+
+/// Return all cached messages belonging to `channel_id`.
+pub fn Cache.channel_messages(cache: Cache, channel_id: ChannelId) -> Vec<MessageCreate> {
+    let out: Vec<MessageCreate> = []
+    cache.messages.for_each { _, item =>
+        if item.channel_id == channel_id { out.push(item.clone()) }
+    }
+    out
+}
+
+/// Return all cached voice states belonging to `guild_id`.
+pub fn Cache.guild_voice_states(cache: Cache, guild_id: GuildId) -> Vec<VoiceState> {
+    let out: Vec<VoiceState> = []
+    cache.voices.for_each { _, item =>
+        if item.guild_id == .Some(guild_id) { out.push(item.clone()) }
+    }
+    out
+}
+
+/// Return the user IDs currently connected to a cached voice channel.
+pub fn Cache.voice_channel_members(cache: Cache, channel_id: ChannelId) -> Vec<UserId> {
+    let out: Vec<UserId> = []
+    cache.voices.for_each { _, item =>
+        if item.channel_id == .Some(channel_id) { out.push(item.user_id) }
+    }
+    out
+}
+
 // Keep insertion order across edits and removals. Borrow the value so a
 // disabled cache never allocates a copy of the object.
 priv fn remember<K: std.Copy + std.Eq + std.Hash, V: std.Clone>(
@@ -164,6 +255,13 @@ priv fn remember_guild(mut c: Cache, g: Guild) {
         let summary = Guild {
             id: g.id, name: g.name.clone(), owner_id: g.owner_id, unavailable: g.unavailable,
             member_count: if g.member_count is .None { previous_count } else { g.member_count },
+            icon: g.icon.clone(), banner: g.banner.clone(), description: g.description.clone(),
+            vanity_url_code: g.vanity_url_code.clone(), preferred_locale: g.preferred_locale.clone(),
+            premium_tier: g.premium_tier, premium_subscription_count: g.premium_subscription_count,
+            verification_level: g.verification_level,
+            approximate_member_count: g.approximate_member_count,
+            approximate_presence_count: g.approximate_presence_count,
+            features: g.features.clone(),
         }
         remember(mut c.guilds, c.limits.guilds, g.id, summary)
     }
@@ -193,6 +291,8 @@ priv fn patch_message(mut c: Cache, patch: MessageUpdate) {
     if patch.author is .Some(v) { m.author = v.clone() }
     if patch.attachments is .Some(v) { m.attachments = v.clone() }
     if patch.mentions is .Some(v) { m.mentions = v.clone() }
+    if patch.edited_timestamp is .Some(v) { m.edited_timestamp = .Some(v.clone()) }
+    if patch.flags is .Some(v) { m.flags = v }
     c.messages.insert(m.id, move m)
 }
 

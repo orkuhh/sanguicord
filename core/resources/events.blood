@@ -166,10 +166,20 @@ pub struct VoiceEffect {
     pub sound_volume: Option<f64>,
 }
 
+/// Voice server assignment from `VOICE_SERVER_UPDATE`. The voice handshake token stays private.
 pub struct VoiceServer {
     pub guild_id: GuildId,
     pub endpoint: Option<str>,
+    priv token: Option<str> = .None,
 }
+
+/// Construct a `VoiceServer` assignment carrying a private voice handshake token.
+pub fn VoiceServer.new(guild_id: GuildId, endpoint: Option<str>, token: Option<str>) -> VoiceServer {
+    VoiceServer { guild_id, endpoint: endpoint.clone(), token: token.clone() }
+}
+
+/// Return the raw Discord voice handshake token when present. Keep this token private and never log it.
+pub fn VoiceServer.voice_token(server: VoiceServer) -> Option<str> { server.token.clone() }
 
 pub struct Stage {
     pub id: StageId,

@@ -1,0 +1,304 @@
+namespace sanguicord.voice
+
+/// Discord RTP payload type for 48 kHz Opus audio (`0x78` = 120).
+pub const OPUS_PAYLOAD_TYPE: u8 = 120
+
+/// Standard 20 ms 48 kHz Opus RTP timestamp stride (`960` samples).
+pub const OPUS_FRAME_SAMPLES: u32 = 960
+
+/// Return the 3-byte Opus silence frame (`[0xF8, 0xFF, 0xFE]`) required between utterances.
+pub fn opus_silence() -> Vec<u8> { [0xF8u8, 0xFFu8, 0xFEu8] }
+
+/// External IPv4/IPv6 address and UDP port returned by Discord's 74-byte UDP IP Discovery packet.
+pub struct DiscoveredAddress {
+    pub ssrc: u32,
+    pub ip: str,
+    pub port: u16,
+}
+
+/// Build Discord's 74-byte UDP IP Discovery request packet for `ssrc`.
+pub fn encode_ip_discovery(ssrc: u32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push(0x00u8)
+    out.push(0x01u8)
+    out.push(0x00u8)
+    out.push(0x46u8)
+    out.push(((ssrc >> 24) & 0xFF).to_u8())
+    out.push(((ssrc >> 16) & 0xFF).to_u8())
+    out.push(((ssrc >> 8) & 0xFF).to_u8())
+    out.push((ssrc & 0xFF).to_u8())
+    for _ in 0..66 { out.push(0u8) }
+    out
+}
+
+/// Decode Discord's 74-byte UDP IP Discovery response packet into external IP and port.
+pub fn decode_ip_discovery(packet: [u8]) -> DiscoveredAddress fails { VoiceError } {
+    if packet.len() < 74 { fail .InvalidPacket }
+    let kind = (packet[0].to_u16() << 8) | packet[1].to_u16()
+    let len = (packet[2].to_u16() << 8) | packet[3].to_u16()
+    if kind != 2 || len != 70 { fail .InvalidPacket }
+    let ssrc = (packet[4].to_u32() << 24) | (packet[5].to_u32() << 16) |
+        (packet[6].to_u32() << 8) | packet[7].to_u32()
+    let ip_end: u64 = 8
+    while ip_end < 72 && packet[ip_end] != 0 { ip_end += 1 }
+    if ip_end == 8 { fail .InvalidPacket }
+    let ip_bytes: Vec<u8> = []
+    for i in 8..ip_end { ip_bytes.push(packet[i]) }
+    let ip = std.text.from_utf8(ip_bytes) ?? fail .InvalidPacket
+    let port = (packet[72].to_u16() << 8) | packet[73].to_u16()
+    if port == 0 { fail .InvalidPacket }
+    DiscoveredAddress { ssrc, ip, port }
+}
+
+priv fn read_le_u32(b: [u8], off: u64) -> u32 {
+    b[off].to_u32() | (b[off + 1].to_u32() << 8) |
+        (b[off + 2].to_u32() << 16) | (b[off + 3].to_u32() << 24)
+}
+
+priv fn write_le_u32(mut out: [u8; 32], off: u64, val: u32) {
+    out[off] = (val & 0xFF).to_u8()
+    out[off + 1] = ((val >> 8) & 0xFF).to_u8()
+    out[off + 2] = ((val >> 16) & 0xFF).to_u8()
+    out[off + 3] = ((val >> 24) & 0xFF).to_u8()
+}
+
+priv fn qr(mut s: [u32; 16], a: u64, b: u64, c: u64, d: u64) {
+    s[a] = std.u32.wrapping_add(s[a], s[b]); s[d] = std.u32.rotate_left(s[d] ^ s[a], 16)
+    s[c] = std.u32.wrapping_add(s[c], s[d]); s[b] = std.u32.rotate_left(s[b] ^ s[c], 12)
+    s[a] = std.u32.wrapping_add(s[a], s[b]); s[d] = std.u32.rotate_left(s[d] ^ s[a], 8)
+    s[c] = std.u32.wrapping_add(s[c], s[d]); s[b] = std.u32.rotate_left(s[b] ^ s[c], 7)
+}
+
+/// Compute the 32-byte HChaCha20 subkey (draft-irtf-cfrg-xchacha Section 2.2) from a 32-byte key and 16-byte nonce.
+pub fn hchacha20(key: [u8; 32], nonce16: [u8; 16]) -> [u8; 32] {
+    let s: [u32; 16] = [
+        0x61707865u32, 0x3320646Eu32, 0x79622D32u32, 0x6B206574u32,
+        read_le_u32(key, 0), read_le_u32(key, 4), read_le_u32(key, 8), read_le_u32(key, 12),
+        read_le_u32(key, 16), read_le_u32(key, 20), read_le_u32(key, 24), read_le_u32(key, 28),
+        read_le_u32(nonce16, 0), read_le_u32(nonce16, 4), read_le_u32(nonce16, 8), read_le_u32(nonce16, 12),
+    ]
+    for _ in 0..10 {
+        qr(mut s, 0, 4, 8, 12); qr(mut s, 1, 5, 9, 13); qr(mut s, 2, 6, 10, 14); qr(mut s, 3, 7, 11, 15)
+        qr(mut s, 0, 5, 10, 15); qr(mut s, 1, 6, 11, 12); qr(mut s, 2, 7, 8, 13); qr(mut s, 3, 4, 9, 14)
+    }
+    let out: [u8; 32] = [0u8; 32]
+    write_le_u32(mut out, 0, s[0]); write_le_u32(mut out, 4, s[1])
+    write_le_u32(mut out, 8, s[2]); write_le_u32(mut out, 12, s[3])
+    write_le_u32(mut out, 16, s[12]); write_le_u32(mut out, 20, s[13])
+    write_le_u32(mut out, 24, s[14]); write_le_u32(mut out, 28, s[15])
+    out
+}
+
+priv fn xchacha_subkey_and_nonce(key: [u8; 32], nonce24: [u8; 24]) -> ([u8; 32], [u8; 12]) {
+    let n16: [u8; 16] = [0u8; 16]
+    for i in 0..16 { n16[i] = nonce24[i] }
+    let subkey = hchacha20(key, n16)
+    let n12: [u8; 12] = [0u8; 12]
+    for i in 0..8 { n12[4 + i] = nonce24[16 + i] }
+    (subkey, n12)
+}
+
+/// Decoded RTP v2 header fields for a Discord voice UDP packet.
+@derive(Copy, Eq, Show)
+pub struct RtpHeader {
+    pub payload_type: u8,
+    pub sequence: u16,
+    pub timestamp: u32,
+    pub ssrc: u32,
+    pub has_extension: bool,
+    pub csrc_count: u8,
+}
+
+/// Authenticated and decrypted RTP audio packet returned by `open_rtp_packet`.
+pub struct DecodedRtpPacket {
+    pub header: RtpHeader,
+    pub payload: Vec<u8>,
+    pub nonce: u32,
+}
+
+priv fn encode_rtp_header(h: RtpHeader) -> [u8; 12] {
+    let out: [u8; 12] = [0u8; 12]
+    out[0] = 0x80u8
+    out[1] = h.payload_type & 0x7Fu8
+    out[2] = ((h.sequence >> 8) & 0xFF).to_u8()
+    out[3] = (h.sequence & 0xFF).to_u8()
+    out[4] = ((h.timestamp >> 24) & 0xFF).to_u8()
+    out[5] = ((h.timestamp >> 16) & 0xFF).to_u8()
+    out[6] = ((h.timestamp >> 8) & 0xFF).to_u8()
+    out[7] = (h.timestamp & 0xFF).to_u8()
+    out[8] = ((h.ssrc >> 24) & 0xFF).to_u8()
+    out[9] = ((h.ssrc >> 16) & 0xFF).to_u8()
+    out[10] = ((h.ssrc >> 8) & 0xFF).to_u8()
+    out[11] = (h.ssrc & 0xFF).to_u8()
+    out
+}
+
+/// Encrypt an Opus (or DAVE-encrypted) frame into a Discord Voice v8 AEAD `_rtpsize` UDP packet.
+pub fn seal_rtp_packet(mode: VoiceEncryptionMode, key: [u8; 32], header: RtpHeader,
+    nonce_counter: u32, payload: [u8]) -> Vec<u8> fails { VoiceError } {
+    let aad = encode_rtp_header(header)
+    let n0 = ((nonce_counter >> 24) & 0xFF).to_u8()
+    let n1 = ((nonce_counter >> 16) & 0xFF).to_u8()
+    let n2 = ((nonce_counter >> 8) & 0xFF).to_u8()
+    let n3 = (nonce_counter & 0xFF).to_u8()
+    let sealed = std.bytes.Bytes.new()
+    match mode {
+        .AeadAes256GcmRtpSize => {
+            let nonce12: [u8; 12] = [n0, n1, n2, n3, 0, 0, 0, 0, 0, 0, 0, 0]
+            std.crypto.aes_gcm_seal(key, nonce12, aad, payload, mut sealed) ?? fail .AuthenticationFailed
+        },
+        .AeadXChaCha20Poly1305RtpSize => {
+            let nonce24: [u8; 24] = [0u8; 24]
+            nonce24[0] = n0; nonce24[1] = n1; nonce24[2] = n2; nonce24[3] = n3
+            let (subkey, ietf_nonce) = xchacha_subkey_and_nonce(key, nonce24)
+            std.crypto.chacha20_poly1305_seal(subkey, ietf_nonce, aad, payload, mut sealed)
+                ?? fail .AuthenticationFailed
+        },
+    }
+    let out: Vec<u8> = []
+    for b in aad { out.push(b) }
+    for b in sealed.view_of() { out.push(b) }
+    out.push(n0); out.push(n1); out.push(n2); out.push(n3)
+    out
+}
+
+/// Authenticate and decrypt a Discord Voice v8 AEAD `_rtpsize` UDP packet, stripping RTP extension bytes.
+pub fn open_rtp_packet(mode: VoiceEncryptionMode, key: [u8; 32], packet: [u8])
+    -> DecodedRtpPacket fails { VoiceError } {
+    if packet.len() < 32 { fail .InvalidPacket }
+    if (packet[0] >> 6) != 2 { fail .InvalidPacket }
+    let cc = packet[0] & 0x0Fu8
+    let has_ext = (packet[0] & 0x10u8) != 0
+    let aad_len = 12 + cc.to_u64() * 4 + (if has_ext { 4u64 } else { 0u64 })
+    if packet.len() < aad_len + 20 { fail .InvalidPacket }
+    let header = RtpHeader {
+        payload_type: packet[1] & 0x7Fu8,
+        sequence: (packet[2].to_u16() << 8) | packet[3].to_u16(),
+        timestamp: (packet[4].to_u32() << 24) | (packet[5].to_u32() << 16) |
+            (packet[6].to_u32() << 8) | packet[7].to_u32(),
+        ssrc: (packet[8].to_u32() << 24) | (packet[9].to_u32() << 16) |
+            (packet[10].to_u32() << 8) | packet[11].to_u32(),
+        has_extension: has_ext,
+        csrc_count: cc,
+    }
+    let suffix_off = packet.len() - 4
+    let n0 = packet[suffix_off]
+    let n1 = packet[suffix_off + 1]
+    let n2 = packet[suffix_off + 2]
+    let n3 = packet[suffix_off + 3]
+    let nonce_counter = (n0.to_u32() << 24) | (n1.to_u32() << 16) | (n2.to_u32() << 8) | n3.to_u32()
+    let aad: Vec<u8> = []
+    for i in 0..aad_len { aad.push(packet[i]) }
+    let cipher: Vec<u8> = []
+    for i in aad_len..suffix_off { cipher.push(packet[i]) }
+    let plain = std.bytes.Bytes.new()
+    match mode {
+        .AeadAes256GcmRtpSize => {
+            let nonce12: [u8; 12] = [n0, n1, n2, n3, 0, 0, 0, 0, 0, 0, 0, 0]
+            std.crypto.aes_gcm_open(key, nonce12, aad.view_of(), cipher.view_of(), mut plain)
+                ?? fail .AuthenticationFailed
+        },
+        .AeadXChaCha20Poly1305RtpSize => {
+            let nonce24: [u8; 24] = [0u8; 24]
+            nonce24[0] = n0; nonce24[1] = n1; nonce24[2] = n2; nonce24[3] = n3
+            let (subkey, ietf_nonce) = xchacha_subkey_and_nonce(key, nonce24)
+            std.crypto.chacha20_poly1305_open(subkey, ietf_nonce, aad.view_of(), cipher.view_of(), mut plain)
+                ?? fail .AuthenticationFailed
+        },
+    }
+    let raw = plain.view_of()
+    let start: u64 = 0
+    if has_ext {
+        let ext_words = ((packet[12 + cc.to_u64() * 4 + 2].to_u64() << 8) |
+            packet[12 + cc.to_u64() * 4 + 3].to_u64())
+        start = ext_words * 4
+        if start > raw.len() { fail .InvalidPacket }
+    }
+    let payload: Vec<u8> = []
+    for i in start..raw.len() { payload.push(raw[i]) }
+    DecodedRtpPacket { header, payload, nonce: nonce_counter }
+}
+
+priv fn to_key32(bytes: [u8]) -> [u8; 32] fails { VoiceError } {
+    if bytes.len() != 32 { fail .InvalidPacket }
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32 { out[i] = bytes[i] }
+    out
+}
+
+/// Stateful outbound RTP packetizer that increments sequence, timestamp, and AEAD nonce counters.
+pub struct RtpSender {
+    pub mode: VoiceEncryptionMode,
+    pub ssrc: u32,
+    pub sequence: u16 = 0,
+    pub timestamp: u32 = 0,
+    pub nonce: u32 = 0,
+    priv key: Vec<u8>,
+}
+
+/// Create a new outbound RTP packetizer from a 32-byte transport secret key and assigned SSRC.
+pub fn RtpSender.new(mode: VoiceEncryptionMode, ssrc: u32, key: [u8; 32]) -> RtpSender {
+    let owned: Vec<u8> = []
+    for b in key { owned.push(b) }
+    RtpSender { mode, ssrc, key: move owned }
+}
+
+/// Create an outbound RTP packetizer from a 32-byte key slice (such as `VoiceSessionDescription.secret_key`).
+pub fn RtpSender.from_bytes(mode: VoiceEncryptionMode, ssrc: u32, key: [u8]) -> RtpSender fails { VoiceError } {
+    if key.len() != 32 { fail .InvalidPacket }
+    let owned: Vec<u8> = []
+    for b in key { owned.push(b) }
+    RtpSender { mode, ssrc, key: move owned }
+}
+
+/// Seal the next Opus audio frame and advance RTP sequence, timestamp, and 32-bit AEAD nonce.
+pub fn RtpSender.next_packet(mut sender: RtpSender, payload: [u8], samples: u32)
+    -> Vec<u8> fails { VoiceError } {
+    let header = RtpHeader {
+        payload_type: OPUS_PAYLOAD_TYPE,
+        sequence: sender.sequence,
+        timestamp: sender.timestamp,
+        ssrc: sender.ssrc,
+        has_extension: false,
+        csrc_count: 0,
+    }
+    let key32 = to_key32(sender.key.view_of())?
+    let packet = seal_rtp_packet(sender.mode, key32, header, sender.nonce, payload)?
+    sender.sequence = if sender.sequence == 65535 { 0 } else { sender.sequence + 1 }
+    sender.timestamp = std.u32.wrapping_add(sender.timestamp, samples)
+    sender.nonce = std.u32.wrapping_add(sender.nonce, 1)
+    packet
+}
+
+/// Zeroize the stored 32-byte transport secret key.
+pub fn RtpSender.clear(mut sender: RtpSender) { sender.key.zeroize() }
+
+/// Inbound RTP AEAD packet decryptor owning the session's 32-byte transport secret key.
+pub struct RtpReceiver {
+    pub mode: VoiceEncryptionMode,
+    priv key: Vec<u8>,
+}
+
+/// Create a new inbound RTP packet decryptor from a 32-byte transport secret key.
+pub fn RtpReceiver.new(mode: VoiceEncryptionMode, key: [u8; 32]) -> RtpReceiver {
+    let owned: Vec<u8> = []
+    for b in key { owned.push(b) }
+    RtpReceiver { mode, key: move owned }
+}
+
+/// Create an inbound RTP packet decryptor from a 32-byte key slice.
+pub fn RtpReceiver.from_bytes(mode: VoiceEncryptionMode, key: [u8]) -> RtpReceiver fails { VoiceError } {
+    if key.len() != 32 { fail .InvalidPacket }
+    let owned: Vec<u8> = []
+    for b in key { owned.push(b) }
+    RtpReceiver { mode, key: move owned }
+}
+
+/// Decrypt and authenticate one incoming Discord Voice UDP packet.
+pub fn RtpReceiver.decrypt(receiver: RtpReceiver, packet: [u8]) -> DecodedRtpPacket fails { VoiceError } {
+    let key32 = to_key32(receiver.key.view_of())?
+    open_rtp_packet(receiver.mode, key32, packet)?
+}
+
+/// Zeroize the stored 32-byte transport secret key.
+pub fn RtpReceiver.clear(mut receiver: RtpReceiver) { receiver.key.zeroize() }

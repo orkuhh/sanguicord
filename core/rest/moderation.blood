@@ -1,0 +1,382 @@
+namespace sanguicord
+
+/// Trigger kinds supported by Discord AutoModeration rules.
+@derive(Copy, Eq, Show)
+pub enum AutoModTrigger { Keyword, Spam, KeywordPreset, MentionSpam, MemberProfile }
+
+/// Built-in Discord keyword preset lists for AutoModeration rules.
+@derive(Copy, Eq, Show)
+pub enum KeywordPreset { Profanity, SexualContent, Slurs }
+
+/// Actions executed when an AutoModeration rule matches.
+pub enum AutoModAction {
+    BlockMessage { custom_message: Option<str> },
+    SendAlert { channel_id: ChannelId },
+    Timeout { duration_seconds: u64 },
+    BlockInteraction,
+}
+
+/// Fluent builder for creating or editing Discord AutoModeration rules.
+pub struct AutoModRuleBuilder {
+    priv name: str,
+    priv event_type: u64 = 1,
+    priv trigger: AutoModTrigger,
+    priv keywords: Vec<str> = [],
+    priv regex_patterns: Vec<str> = [],
+    priv allow_list: Vec<str> = [],
+    priv presets: Vec<KeywordPreset> = [],
+    priv mention_limit: Option<u64> = .None,
+    priv mention_raid_protection: bool = false,
+    priv actions: Vec<AutoModAction> = [],
+    priv enabled: bool = true,
+    priv exempt_roles: Vec<RoleId> = [],
+    priv exempt_channels: Vec<ChannelId> = [],
+}
+
+/// Start an AutoModeration rule builder with a display name and trigger kind.
+pub fn AutoModRuleBuilder.new(name: str, trigger: AutoModTrigger) -> AutoModRuleBuilder {
+    let event_type: u64 = if trigger is .MemberProfile { 2 } else { 1 }
+    AutoModRuleBuilder { name: name.clone(), event_type, trigger }
+}
+
+/// Add keyword match strings (up to 1,000, max 60 characters each) for Keyword or MemberProfile rules.
+pub fn AutoModRuleBuilder.keywords(move b: AutoModRuleBuilder, move words: Vec<str>) -> AutoModRuleBuilder {
+    b.keywords = move words
+    b
+}
+
+/// Add Rust-flavor regex patterns (up to 10, max 260 characters each).
+pub fn AutoModRuleBuilder.regex_patterns(move b: AutoModRuleBuilder, move patterns: Vec<str>) -> AutoModRuleBuilder {
+    b.regex_patterns = move patterns
+    b
+}
+
+/// Add terms exempt from triggering Keyword or KeywordPreset rules.
+pub fn AutoModRuleBuilder.allow_list(move b: AutoModRuleBuilder, move allowed: Vec<str>) -> AutoModRuleBuilder {
+    b.allow_list = move allowed
+    b
+}
+
+/// Choose Discord's built-in keyword preset lists for KeywordPreset rules.
+pub fn AutoModRuleBuilder.presets(move b: AutoModRuleBuilder, move presets: Vec<KeywordPreset>) -> AutoModRuleBuilder {
+    b.presets = move presets
+    b
+}
+
+/// Set the maximum unique mentions allowed per message (1 to 50) for MentionSpam rules.
+pub fn AutoModRuleBuilder.mention_limit(move b: AutoModRuleBuilder, limit: u64, raid_protection: bool)
+    -> AutoModRuleBuilder {
+    b.mention_limit = .Some(limit)
+    b.mention_raid_protection = raid_protection
+    b
+}
+
+/// Append an enforcement action executed when this rule matches.
+pub fn AutoModRuleBuilder.action(move b: AutoModRuleBuilder, move action: AutoModAction) -> AutoModRuleBuilder {
+    b.actions.push(move action)
+    b
+}
+
+/// Set whether the AutoModeration rule starts enabled.
+pub fn AutoModRuleBuilder.enabled(move b: AutoModRuleBuilder, value: bool) -> AutoModRuleBuilder {
+    b.enabled = value
+    b
+}
+
+/// Exempt up to 20 roles from triggering this rule.
+pub fn AutoModRuleBuilder.exempt_roles(move b: AutoModRuleBuilder, move roles: Vec<RoleId>) -> AutoModRuleBuilder {
+    b.exempt_roles = move roles
+    b
+}
+
+/// Exempt up to 50 channels from triggering this rule.
+pub fn AutoModRuleBuilder.exempt_channels(move b: AutoModRuleBuilder, move channels: Vec<ChannelId>)
+    -> AutoModRuleBuilder {
+    b.exempt_channels = move channels
+    b
+}
+
+priv fn auto_mod_action_json(action: AutoModAction) -> str fails { sanguicord.rest.BuildError } {
+    let obj = object()
+    match action {
+        .BlockMessage { custom_message } => {
+            obj.put("type", 1u64)
+            if custom_message is .Some(msg) {
+                if !fits(msg, 150) { fail .TooLong }
+                let meta = object()
+                meta.put("custom_message", msg)
+                obj.node("metadata", meta.finish())
+            }
+        },
+        .SendAlert { channel_id } => {
+            obj.put("type", 2u64)
+            let meta = object()
+            meta.put("channel_id", sanguicord.rest.path_id(channel_id.value)?)
+            obj.node("metadata", meta.finish())
+        },
+        .Timeout { duration_seconds } => {
+            if duration_seconds == 0 || duration_seconds > 2_419_200 { fail .InvalidLimit }
+            obj.put("type", 3u64)
+            let meta = object()
+            meta.put("duration_seconds", duration_seconds)
+            obj.node("metadata", meta.finish())
+        },
+        .BlockInteraction => obj.put("type", 4u64),
+    }
+    obj.finish()
+}
+
+/// Validate and serialize this AutoModeration rule to JSON.
+pub fn AutoModRuleBuilder.json(b: AutoModRuleBuilder) -> str fails { sanguicord.rest.BuildError } {
+    if !fits(b.name, 100) || b.actions.is_empty() { fail .InvalidPayload }
+    if b.exempt_roles.len() > 20 || b.exempt_channels.len() > 50 { fail .InvalidLimit }
+    let trigger_type: u64 = match b.trigger {
+        .Keyword => 1, .Spam => 3, .KeywordPreset => 4, .MentionSpam => 5, .MemberProfile => 6,
+    }
+    let meta = object()
+    let has_meta = false
+    if !b.keywords.is_empty() {
+        if b.keywords.len() > 1000 { fail .InvalidLimit }
+        for word in b.keywords { if !fits(word, 60) { fail .InvalidPayload } }
+        meta.put("keyword_filter", b.keywords)
+        has_meta = true
+    }
+    if !b.regex_patterns.is_empty() {
+        if b.regex_patterns.len() > 10 { fail .InvalidLimit }
+        for pat in b.regex_patterns { if !fits(pat, 260) { fail .InvalidPayload } }
+        meta.put("regex_patterns", b.regex_patterns)
+        has_meta = true
+    }
+    if !b.allow_list.is_empty() {
+        if b.allow_list.len() > 1000 { fail .InvalidLimit }
+        meta.put("allow_list", b.allow_list)
+        has_meta = true
+    }
+    if !b.presets.is_empty() {
+        let codes: Vec<u64> = []
+        for preset in b.presets {
+            let code: u64 = match preset { .Profanity => 1, .SexualContent => 2, .Slurs => 3 }
+            codes.push(code)
+        }
+        meta.put("presets", codes)
+        has_meta = true
+    }
+    if b.mention_limit is .Some(lim) {
+        if lim == 0 || lim > 50 { fail .InvalidLimit }
+        meta.put("mention_total_limit", lim)
+        meta.put("mention_raid_protection_enabled", b.mention_raid_protection)
+        has_meta = true
+    }
+    let actions: Vec<str> = []
+    for action in b.actions { actions.push(auto_mod_action_json(action)?) }
+    let obj = object()
+    obj.put("name", b.name)
+    obj.put("event_type", b.event_type)
+    obj.put("trigger_type", trigger_type)
+    if has_meta { obj.node("trigger_metadata", meta.finish()) }
+    obj.array("actions", actions)
+    obj.put("enabled", b.enabled)
+    if !b.exempt_roles.is_empty() {
+        let ids: Vec<str> = []
+        for id in b.exempt_roles { ids.push(sanguicord.rest.path_id(id.value)?) }
+        obj.put("exempt_roles", ids)
+    }
+    if !b.exempt_channels.is_empty() {
+        let ids: Vec<str> = []
+        for id in b.exempt_channels { ids.push(sanguicord.rest.path_id(id.value)?) }
+        obj.put("exempt_channels", ids)
+    }
+    obj.finish()
+}
+
+/// List all AutoModeration rules configured in this guild.
+pub fn GuildId.auto_mod_rules(guild: GuildId) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.list_auto_moderation_rules(guild)?
+}
+
+/// Create a new AutoModeration rule in this guild.
+pub fn GuildId.create_auto_mod_rule(guild: GuildId, rule: AutoModRuleBuilder)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.create_auto_moderation_rule(guild)?.with_body(rule.json()?)?
+}
+
+/// Update an existing AutoModeration rule in this guild.
+pub fn GuildId.edit_auto_mod_rule(guild: GuildId, rule_id: RuleId, rule: AutoModRuleBuilder)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.update_auto_moderation_rule(guild, rule_id)?.with_body(rule.json()?)?
+}
+
+/// Delete an AutoModeration rule from this guild.
+pub fn GuildId.delete_auto_mod_rule(guild: GuildId, rule_id: RuleId)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.delete_auto_moderation_rule(guild, rule_id)?
+}
+
+/// Lifecycle states for a Discord guild scheduled event.
+@derive(Copy, Eq, Show)
+pub enum ScheduledEventStatus { Scheduled, Active, Completed, Canceled }
+
+/// Fluent builder for creating or editing guild scheduled events.
+pub struct ScheduledEventBuilder {
+    priv name: str,
+    priv entity_type: u64,
+    priv channel_id: Option<ChannelId> = .None,
+    priv location: Option<str> = .None,
+    priv start_time: str,
+    priv end_time: Option<str> = .None,
+    priv description: Option<str> = .None,
+    priv status: Option<ScheduledEventStatus> = .None,
+}
+
+/// Create a scheduled event hosted in a guild stage channel.
+pub fn ScheduledEventBuilder.stage(name: str, channel: ChannelId, start_time: str) -> ScheduledEventBuilder {
+    ScheduledEventBuilder {
+        name: name.clone(), entity_type: 1, channel_id: .Some(channel), start_time: start_time.clone(),
+    }
+}
+
+/// Create a scheduled event hosted in a guild voice channel.
+pub fn ScheduledEventBuilder.voice(name: str, channel: ChannelId, start_time: str) -> ScheduledEventBuilder {
+    ScheduledEventBuilder {
+        name: name.clone(), entity_type: 2, channel_id: .Some(channel), start_time: start_time.clone(),
+    }
+}
+
+/// Required metadata for creating an external guild scheduled event.
+pub struct ExternalEvent {
+    pub name: str,
+    pub location: str,
+    pub start_time: str,
+    pub end_time: str,
+}
+
+/// Create an external scheduled event with a location string and required end timestamp.
+pub fn ScheduledEventBuilder.external(spec: ExternalEvent) -> ScheduledEventBuilder {
+    ScheduledEventBuilder {
+        name: spec.name.clone(), entity_type: 3, location: .Some(spec.location.clone()),
+        start_time: spec.start_time.clone(), end_time: .Some(spec.end_time.clone()),
+    }
+}
+
+/// Set an optional description (up to 1,000 UTF-16 units) for the scheduled event.
+pub fn ScheduledEventBuilder.description(move b: ScheduledEventBuilder, text: str) -> ScheduledEventBuilder {
+    b.description = .Some(text.clone())
+    b
+}
+
+/// Set an optional UTC ISO-8601 end timestamp for a stage or voice event.
+pub fn ScheduledEventBuilder.end_time(move b: ScheduledEventBuilder, ts: str) -> ScheduledEventBuilder {
+    b.end_time = .Some(ts.clone())
+    b
+}
+
+/// Transition the event status when editing an existing scheduled event.
+pub fn ScheduledEventBuilder.status(move b: ScheduledEventBuilder, status: ScheduledEventStatus)
+    -> ScheduledEventBuilder {
+    b.status = .Some(status)
+    b
+}
+
+/// Validate and serialize this scheduled event payload to JSON.
+pub fn ScheduledEventBuilder.json(b: ScheduledEventBuilder) -> str fails { sanguicord.rest.BuildError } {
+    if !fits(b.name, 100) || !fits(b.start_time, 40) || !b.start_time.contains("T") { fail .InvalidPayload }
+    let obj = object()
+    obj.put("name", b.name)
+    obj.put("privacy_level", 2u64)
+    obj.put("entity_type", b.entity_type)
+    obj.put("scheduled_start_time", b.start_time)
+    if b.channel_id is .Some(cid) {
+        obj.put("channel_id", sanguicord.rest.path_id(cid.value)?)
+    }
+    if b.location is .Some(loc) {
+        if !fits(loc, 100) { fail .InvalidPayload }
+        let meta = object()
+        meta.put("location", loc)
+        obj.node("entity_metadata", meta.finish())
+    }
+    if b.end_time is .Some(ts) {
+        if !fits(ts, 40) || !ts.contains("T") { fail .InvalidPayload }
+        obj.put("scheduled_end_time", ts)
+    } else if b.entity_type == 3 { fail .InvalidPayload }
+    if b.description is .Some(desc) {
+        if units(desc) > 1000 { fail .TooLong }
+        obj.put("description", desc)
+    }
+    if b.status is .Some(st) {
+        let code: u64 = match st { .Scheduled => 1, .Active => 2, .Completed => 3, .Canceled => 4 }
+        obj.put("status", code)
+    }
+    obj.finish()
+}
+
+/// List scheduled events in this guild, optionally including interested user counts.
+pub fn GuildId.scheduled_events(guild: GuildId, with_user_count: bool)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.list_guild_scheduled_events(guild)?.query("with_user_count", "$with_user_count")?
+}
+
+/// Create a new scheduled event in this guild.
+pub fn GuildId.create_scheduled_event(guild: GuildId, event: ScheduledEventBuilder)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.create_guild_scheduled_event(guild)?.with_body(event.json()?)?
+}
+
+/// Update an existing scheduled event in this guild.
+pub fn GuildId.edit_scheduled_event(guild: GuildId, id: ScheduledEventId, event: ScheduledEventBuilder)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.update_guild_scheduled_event(guild, id)?.with_body(event.json()?)?
+}
+
+/// Delete a scheduled event from this guild.
+pub fn GuildId.delete_scheduled_event(guild: GuildId, id: ScheduledEventId)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.delete_guild_scheduled_event(guild, id)?
+}
+
+/// List users subscribed to a guild scheduled event (limit 1 to 100).
+pub fn GuildId.scheduled_event_users(guild: GuildId, id: ScheduledEventId, limit: u64,
+    before: Option<UserId>, after: Option<UserId>, with_member: bool)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if limit == 0 || limit > 100 { fail .InvalidLimit }
+    let req = sanguicord.rest.routes.list_guild_scheduled_event_users(guild, id)?
+        .query("limit", "$limit")?
+        .query("with_member", "$with_member")?
+    if before is .Some(uid) { req = req.query("before", sanguicord.rest.path_id(uid.value)?)? }
+    if after is .Some(uid) { req = req.query("after", sanguicord.rest.path_id(uid.value)?)? }
+    req
+}
+
+/// Create a live stage instance inside this stage channel.
+pub fn ChannelId.create_stage(channel: ChannelId, topic: str, send_start_notification: bool,
+    scheduled_event: Option<ScheduledEventId>) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if !fits(topic, 120) { fail .InvalidPayload }
+    let obj = object()
+    obj.put("channel_id", sanguicord.rest.path_id(channel.value)?)
+    obj.put("topic", topic)
+    obj.put("privacy_level", 2u64)
+    obj.put("send_start_notification", send_start_notification)
+    if scheduled_event is .Some(eid) {
+        obj.put("guild_scheduled_event_id", sanguicord.rest.path_id(eid.value)?)
+    }
+    sanguicord.rest.routes.create_stage_instance()?.with_body(obj.finish())?
+}
+
+/// Fetch the active stage instance associated with this stage channel.
+pub fn ChannelId.get_stage(channel: ChannelId) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.get_stage_instance(channel)?
+}
+
+/// Update the topic of an active stage instance.
+pub fn ChannelId.edit_stage(channel: ChannelId, topic: str)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if !fits(topic, 120) { fail .InvalidPayload }
+    let obj = object()
+    obj.put("topic", topic)
+    obj.put("privacy_level", 2u64)
+    sanguicord.rest.routes.update_stage_instance(channel)?.with_body(obj.finish())?
+}
+
+/// End and delete the active stage instance on this stage channel.
+pub fn ChannelId.delete_stage(channel: ChannelId) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.delete_stage_instance(channel)?
+}

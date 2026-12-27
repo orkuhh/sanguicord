@@ -1,13 +1,14 @@
 namespace sanguicord
 
 @derive(Copy, Eq)
-pub enum ButtonStyle { Primary, Secondary, Success, Danger, Link }
+pub enum ButtonStyle { Primary, Secondary, Success, Danger, Link, Premium }
 
 pub struct Button {
     priv style: ButtonStyle,
     priv target: str,
     priv label: str,
-    priv emoji: Option<str> = .None,
+    priv emoji: Option<Emoji> = .None,
+    priv sku_id: Option<SkuId> = .None,
     priv disabled: bool = false,
 }
 
@@ -31,8 +32,19 @@ pub fn Button.link(url: str, label: str) -> Button {
     Button { style: .Link, target: url.clone(), label: label.clone() }
 }
 
+/// Create a monetization premium button linked to an application SKU.
+pub fn Button.premium(sku: SkuId) -> Button {
+    Button { style: .Premium, target: "", label: "", sku_id: .Some(sku) }
+}
+
 pub fn Button.emoji(move b: Button, name: str) -> Button {
-    b.emoji = .Some(name.clone())
+    b.emoji = .Some(Emoji { id: .None, name: .Some(name.clone()), animated: false })
+    b
+}
+
+/// Attach a Unicode or custom guild/application emoji to this button.
+pub fn Button.custom_emoji(move b: Button, emoji: Emoji) -> Button {
+    b.emoji = .Some(emoji.clone())
     b
 }
 
@@ -41,21 +53,44 @@ pub fn Button.disabled(move b: Button) -> Button {
     b
 }
 
+priv fn emoji_object_json(e: Emoji) -> str fails { sanguicord.rest.BuildError } {
+    if e.id is .None && e.name is .None { fail .InvalidEmoji }
+    let obj = object()
+    if e.id is .Some(id) {
+        check_id(id.value)?
+        obj.put("id", "${id.value}")
+    }
+    if e.name is .Some(name) {
+        if !fits(name, 64) { fail .InvalidEmoji }
+        obj.put("name", name)
+    }
+    if e.animated { obj.put("animated", true) }
+    obj.finish()
+}
+
 priv fn custom_id(mut ids: Set<str>, value: str) fails { sanguicord.rest.BuildError } {
     if !fits(value, 100) { fail .InvalidComponent }
     if !ids.insert(value.clone()) { fail .Duplicate }
 }
 
 priv fn button_json(button: Button, mut ids: Set<str>) -> str fails { sanguicord.rest.BuildError } {
-    if units(button.label) > 80 || button.label.trim().is_empty() && button.emoji is .None {
-        fail .InvalidComponent
-    }
     let obj = object()
     obj.put("type", 2u64)
     let style: u64 = match button.style {
-        .Primary => 1, .Secondary => 2, .Success => 3, .Danger => 4, .Link => 5,
+        .Primary => 1, .Secondary => 2, .Success => 3, .Danger => 4, .Link => 5, .Premium => 6,
     }
     obj.put("style", style)
+    if button.style is .Premium {
+        let .Some(sku) = button.sku_id else { fail .InvalidComponent }
+        check_id(sku.value)?
+        if !button.label.is_empty() || button.emoji is .Some(_) { fail .InvalidComponent }
+        obj.put("sku_id", "${sku.value}")
+        if button.disabled { obj.put("disabled", true) }
+        return obj.finish()
+    }
+    if units(button.label) > 80 || button.label.trim().is_empty() && button.emoji is .None {
+        fail .InvalidComponent
+    }
     if button.style is .Link {
         if !web_url(button.target) { fail .InvalidUrl }
         obj.put("url", button.target)
@@ -64,11 +99,9 @@ priv fn button_json(button: Button, mut ids: Set<str>) -> str fails { sanguicord
         obj.put("custom_id", button.target)
     }
     if !button.label.is_empty() { obj.put("label", button.label) }
-    if button.emoji is .Some(name) {
-        if !fits(name, 64) { fail .InvalidComponent }
-        let emoji = object()
-        emoji.put("name", name)
-        obj.node("emoji", emoji.finish())
+    if button.emoji is .Some(emoji) {
+        let encoded = emoji_object_json(emoji) catch { _ => fail .InvalidComponent }
+        obj.node("emoji", encoded)
     }
     if button.disabled { obj.put("disabled", true) }
     obj.finish()
@@ -82,11 +115,14 @@ pub struct SelectOption {
     pub value: str,
     pub description: str = "",
     pub selected: bool = false,
+    pub emoji: Option<Emoji> = .None,
 }
 
 pub fn SelectOption.new(label: str, value: str) -> SelectOption {
     SelectOption { label: label.clone(), value: value.clone() }
 }
+
+priv struct SelectDefault { id: u64, kind: str }
 
 pub struct SelectMenu {
     priv kind: SelectKind,
@@ -96,6 +132,8 @@ pub struct SelectMenu {
     priv max: u64 = 1,
     priv disabled: bool = false,
     priv options: Vec<SelectOption> = [],
+    priv channel_types: Vec<u64> = [],
+    priv defaults: Vec<SelectDefault> = [],
 }
 
 pub fn SelectMenu.new(id: str) -> SelectMenu { SelectMenu { kind: .String, id: id.clone() } }
@@ -113,6 +151,40 @@ pub fn SelectMenu.choice(move menu: SelectMenu, label: str, value: str, descript
     menu.options.push(SelectOption {
         label: label.clone(), value: value.clone(), description: description.clone(), selected,
     })
+    menu
+}
+
+/// Add a string select option with an attached Unicode or custom emoji.
+pub fn SelectMenu.choice_with_emoji(move menu: SelectMenu, label: str, value: str, description: str,
+    selected: bool, emoji: Emoji) -> SelectMenu {
+    menu.options.push(SelectOption {
+        label: label.clone(), value: value.clone(), description: description.clone(), selected,
+        emoji: .Some(emoji.clone()),
+    })
+    menu
+}
+
+/// Restrict a channel select menu to specific Discord channel type numbers.
+pub fn SelectMenu.channel_types(move menu: SelectMenu, move types: Vec<u64>) -> SelectMenu {
+    menu.channel_types = move types
+    menu
+}
+
+/// Pre-select a user in a User or Mentionable select menu.
+pub fn SelectMenu.default_user(move menu: SelectMenu, user: UserId) -> SelectMenu {
+    menu.defaults.push(SelectDefault { id: user.value, kind: "user" })
+    menu
+}
+
+/// Pre-select a role in a Role or Mentionable select menu.
+pub fn SelectMenu.default_role(move menu: SelectMenu, role: RoleId) -> SelectMenu {
+    menu.defaults.push(SelectDefault { id: role.value, kind: "role" })
+    menu
+}
+
+/// Pre-select a channel in a Channel select menu.
+pub fn SelectMenu.default_channel(move menu: SelectMenu, channel: ChannelId) -> SelectMenu {
+    menu.defaults.push(SelectDefault { id: channel.value, kind: "channel" })
     menu
 }
 
@@ -145,6 +217,10 @@ priv fn select_options(options_in: Vec<SelectOption>, max: u64) -> Vec<str> fail
         item.put("label", opt.label)
         item.put("value", opt.value)
         if !opt.description.is_empty() { item.put("description", opt.description) }
+        if opt.emoji is .Some(emoji) {
+            let encoded = emoji_object_json(emoji) catch { _ => fail .InvalidComponent }
+            item.node("emoji", encoded)
+        }
         if opt.selected {
             selected += 1
             item.put("default", true)
@@ -153,6 +229,16 @@ priv fn select_options(options_in: Vec<SelectOption>, max: u64) -> Vec<str> fail
     }
     if selected > max { fail .InvalidComponent }
     options
+}
+
+priv fn default_allowed(menu_kind: SelectKind, entry_kind: str) -> bool {
+    match menu_kind {
+        .User => entry_kind == "user",
+        .Role => entry_kind == "role",
+        .Mentionable => entry_kind == "user" || entry_kind == "role",
+        .Channel => entry_kind == "channel",
+        .String => false,
+    }
 }
 
 priv fn menu_json(menu: SelectMenu, mut ids: Set<str>, modal: bool) -> str fails { sanguicord.rest.BuildError } {
@@ -173,6 +259,23 @@ priv fn menu_json(menu: SelectMenu, mut ids: Set<str>, modal: bool) -> str fails
         if menu.disabled { fail .InvalidComponent }
         obj.put("required", menu.min > 0)
     } else if menu.disabled { obj.put("disabled", true) }
+    if !menu.channel_types.is_empty() {
+        if !(menu.kind is .Channel) { fail .InvalidComponent }
+        obj.put("channel_types", menu.channel_types)
+    }
+    if !menu.defaults.is_empty() {
+        if menu.defaults.len() > menu.max { fail .InvalidComponent }
+        let items: Vec<str> = []
+        for entry in menu.defaults {
+            if !default_allowed(menu.kind, entry.kind) { fail .InvalidComponent }
+            check_id(entry.id)?
+            let item = object()
+            item.put("id", "${entry.id}")
+            item.put("type", entry.kind)
+            items.push(item.finish())
+        }
+        obj.array("default_values", items)
+    }
     if menu.kind is .String {
         if menu.options.len() < menu.max || menu.options.len() > 25 { fail .InvalidComponent }
         obj.array("options", select_options(menu.options, menu.max)?)

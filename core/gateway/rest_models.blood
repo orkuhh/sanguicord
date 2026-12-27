@@ -1,0 +1,371 @@
+namespace sanguicord.gateway
+
+/// Decode a guild ban object from a JSON cursor.
+pub fn ban(d: std.json.Cursor) -> sanguicord.Ban fails { Error, std.json.Bad } {
+    sanguicord.Ban {
+        reason: d.opt_str("reason")?,
+        user: user(d.field("user")?)?,
+    }
+}
+
+/// Decode a webhook object from a JSON cursor.
+pub fn webhook(d: std.json.Cursor) -> sanguicord.Webhook fails { Error, std.json.Bad } {
+    sanguicord.Webhook {
+        id: sanguicord.WebhookId { value: id_at(d, "id")? },
+        kind: d.u64_or("type", 1)?,
+        guild_id: optional_guild(d, "guild_id")?,
+        channel_id: optional_channel(d, "channel_id")?,
+        name: d.opt_str("name")?,
+        avatar: d.opt_str("avatar")?,
+        token: d.opt_str("token")?,
+        application_id: optional_application(d, "application_id")?,
+        user: optional_user_data(d, "user")?,
+    }
+}
+
+/// Decode an application object from a JSON cursor.
+pub fn application(d: std.json.Cursor) -> sanguicord.Application fails { Error, std.json.Bad } {
+    sanguicord.Application {
+        id: sanguicord.ApplicationId { value: id_at(d, "id")? },
+        name: d.field("name")?.as_str()?,
+        description: d.str_or("description", "")?,
+        bot_public: d.bool_or("bot_public", false)?,
+        flags: d.u64_or("flags", 0)?,
+        verify_key: d.str_or("verify_key", "")?,
+        icon: d.opt_str("icon")?,
+        owner: optional_user_data(d, "owner")?,
+    }
+}
+
+/// Decode a registered application command from a JSON cursor.
+pub fn registered_command(d: std.json.Cursor) -> sanguicord.RegisteredCommand fails { Error, std.json.Bad } {
+    let perms: Option<u64> = if d.opt_str("default_member_permissions")? is .Some(raw) {
+        .Some(std.num.parse_u64(raw) ?? fail .InvalidPayload)
+    } else { .None }
+    let version: u64 = if d.opt_str("version")? is .Some(raw) {
+        snowflake(raw)?
+    } else { 0 }
+    sanguicord.RegisteredCommand {
+        id: sanguicord.CommandId { value: id_at(d, "id")? },
+        application_id: sanguicord.ApplicationId { value: id_at(d, "application_id")? },
+        guild_id: optional_guild(d, "guild_id")?,
+        kind: d.u64_or("type", 1)?,
+        name: d.field("name")?.as_str()?,
+        description: d.str_or("description", "")?,
+        default_member_permissions: perms,
+        nsfw: d.bool_or("nsfw", false)?,
+        version,
+    }
+}
+
+/// Decode an AutoModeration rule from a JSON cursor.
+pub fn auto_rule(d: std.json.Cursor) -> sanguicord.AutoRule fails { Error, std.json.Bad } {
+    read_auto_rule_event(d)?
+}
+
+/// Decode a guild scheduled event from a JSON cursor.
+pub fn scheduled_event(d: std.json.Cursor) -> sanguicord.ScheduledEvent fails { Error, std.json.Bad } {
+    read_scheduled_event_event(d)?
+}
+
+/// Decode a stage instance from a JSON cursor.
+pub fn stage(d: std.json.Cursor) -> sanguicord.Stage fails { Error, std.json.Bad } {
+    read_stage_event(d)?
+}
+
+/// Decode a soundboard sound from a JSON cursor.
+pub fn sound(d: std.json.Cursor) -> sanguicord.Sound fails { Error, std.json.Bad } {
+    read_sound_event(d)?
+}
+
+/// Decode a sticker object from a JSON cursor.
+pub fn sticker(d: std.json.Cursor) -> sanguicord.Sticker fails { Error, std.json.Bad } {
+    sanguicord.Sticker {
+        id: sanguicord.StickerId { value: id_at(d, "id")? },
+        name: d.field("name")?.as_str()?,
+        description: d.opt_str("description")?,
+    }
+}
+
+/// Decode an emoji object from a JSON cursor.
+pub fn emoji_item(d: std.json.Cursor) -> sanguicord.Emoji fails { Error, std.json.Bad } {
+    emoji(d)?
+}
+
+/// Decode a subscription object from a JSON cursor.
+pub fn subscription(d: std.json.Cursor) -> sanguicord.Subscription fails { Error, std.json.Bad } {
+    read_subscription_event(d)?
+}
+
+/// Decode a monetization SKU object from a JSON cursor.
+pub fn sku(d: std.json.Cursor) -> sanguicord.Sku fails { Error, std.json.Bad } {
+    sanguicord.Sku {
+        id: sanguicord.SkuId { value: id_at(d, "id")? },
+        kind: d.u64_or("type", 0)?,
+        application_id: sanguicord.ApplicationId { value: id_at(d, "application_id")? },
+        name: d.field("name")?.as_str()?,
+        slug: d.str_or("slug", "")?,
+        flags: d.u64_or("flags", 0)?,
+    }
+}
+
+/// Decode a single thread member object, supplying the enclosing guild ID.
+pub fn thread_member(d: std.json.Cursor, guild_id: sanguicord.GuildId) -> sanguicord.ThreadMember
+    fails { Error, std.json.Bad } {
+    sanguicord.ThreadMember {
+        guild_id,
+        id: optional_channel(d, "id")?,
+        user_id: optional_user(d, "user_id")?,
+        join_timestamp: d.opt_str("join_timestamp")?,
+        flags: d.u64_or("flags", 0)?,
+    }
+}
+
+/// Decode an active or archived thread listing response, supplying the enclosing guild ID.
+pub fn active_threads(d: std.json.Cursor, guild_id: sanguicord.GuildId) -> sanguicord.ActiveThreads
+    fails { Error, std.json.Bad } {
+    let threads: Vec<sanguicord.Channel> = []
+    if d.opt_field("threads")? is .Some(list) {
+        let items = list
+        while items.next_elem()? is .Some(item) {
+            threads.push(channel(item, .Some(guild_id))?)
+        }
+    }
+    let members: Vec<sanguicord.ThreadMember> = []
+    if d.opt_field("members")? is .Some(list) {
+        let items = list
+        while items.next_elem()? is .Some(item) {
+            members.push(thread_member(item, guild_id)?)
+        }
+    }
+    sanguicord.ActiveThreads {
+        threads,
+        members,
+        has_more: d.bool_or("has_more", false)?,
+    }
+}
+
+priv fn audit_changes(d: std.json.Cursor) -> Vec<sanguicord.AuditChange> fails { Error, std.json.Bad } {
+    let result: Vec<sanguicord.AuditChange> = []
+    let .Some(list) = d.opt_field("changes")? else { return result }
+    while list.next_elem()? is .Some(item) {
+        let key = item.field("key")?.as_str()?
+        let new_val: Option<str> = if item.opt_field("new_value")? is .Some(v) {
+            .Some(std.text.from_utf8_slice(v.raw()?) ?? fail .InvalidPayload)
+        } else { .None }
+        let old_val: Option<str> = if item.opt_field("old_value")? is .Some(v) {
+            .Some(std.text.from_utf8_slice(v.raw()?) ?? fail .InvalidPayload)
+        } else { .None }
+        result.push(sanguicord.AuditChange { key, new_value: move new_val, old_value: move old_val })
+    }
+    result
+}
+
+/// Decode a guild audit log page from a JSON cursor.
+pub fn audit_log(d: std.json.Cursor, guild_id: sanguicord.GuildId) -> sanguicord.AuditLog
+    fails { Error, std.json.Bad } {
+    let entries: Vec<sanguicord.AuditLogEntry> = []
+    if d.opt_field("audit_log_entries")? is .Some(list) {
+        let items = list
+        while items.next_elem()? is .Some(item) {
+            entries.push(sanguicord.AuditLogEntry {
+                id: sanguicord.AuditEntryId { value: id_at(item, "id")? },
+                user_id: optional_user(item, "user_id")?,
+                target_id: item.opt_str("target_id")?,
+                action_type: item.u64_or("action_type", 0)?,
+                reason: item.opt_str("reason")?,
+                changes: audit_changes(item)?,
+            })
+        }
+    }
+    let users: Vec<sanguicord.User> = []
+    if d.opt_field("users")? is .Some(list) {
+        let items = list
+        while items.next_elem()? is .Some(item) { users.push(user(item)?) }
+    }
+    let webhooks: Vec<sanguicord.Webhook> = []
+    if d.opt_field("webhooks")? is .Some(list) {
+        let items = list
+        while items.next_elem()? is .Some(item) { webhooks.push(webhook(item)?) }
+    }
+    let threads: Vec<sanguicord.Channel> = []
+    if d.opt_field("threads")? is .Some(list) {
+        let items = list
+        while items.next_elem()? is .Some(item) { threads.push(channel(item, .Some(guild_id))?) }
+    }
+    let auto_moderation_rules: Vec<sanguicord.AutoRule> = []
+    if d.opt_field("auto_moderation_rules")? is .Some(list) {
+        let items = list
+        while items.next_elem()? is .Some(item) { auto_moderation_rules.push(read_auto_rule_event(item)?) }
+    }
+    let guild_scheduled_events: Vec<sanguicord.ScheduledEvent> = []
+    if d.opt_field("guild_scheduled_events")? is .Some(list) {
+        let items = list
+        while items.next_elem()? is .Some(item) { guild_scheduled_events.push(read_scheduled_event_event(item)?) }
+    }
+    sanguicord.AuditLog { entries, users, webhooks, threads, auto_moderation_rules, guild_scheduled_events }
+}
+
+/// Decode a guild prune count or result payload from a JSON cursor.
+pub fn prune_result(d: std.json.Cursor) -> sanguicord.PruneResult fails { std.json.Bad } {
+    sanguicord.PruneResult { pruned: d.opt_u64("pruned")? }
+}
+
+/// Decode a poll answer voters response from a JSON cursor.
+pub fn poll_voters(d: std.json.Cursor) -> sanguicord.PollVoters fails { Error, std.json.Bad } {
+    let users: Vec<sanguicord.User> = []
+    if d.opt_field("users")? is .Some(list) {
+        let items = list
+        while items.next_elem()? is .Some(item) { users.push(user(item)?) }
+    }
+    sanguicord.PollVoters { users }
+}
+
+/// Decode a Discord voice region object from a JSON cursor.
+pub fn voice_region(d: std.json.Cursor) -> sanguicord.VoiceRegion fails { std.json.Bad } {
+    sanguicord.VoiceRegion {
+        id: d.field("id")?.as_str()?,
+        name: d.field("name")?.as_str()?,
+        optimal: d.bool_or("optimal", false)?,
+        deprecated: d.bool_or("deprecated", false)?,
+        custom: d.bool_or("custom", false)?,
+    }
+}
+
+priv fn read_snowflake_channels(d: std.json.Cursor, key: str) -> Vec<sanguicord.ChannelId>
+    fails { Error, std.json.Bad } {
+    let out: Vec<sanguicord.ChannelId> = []
+    let .Some(list) = d.opt_field(key)? else { return out }
+    while list.next_elem()? is .Some(item) {
+        out.push(sanguicord.ChannelId { value: snowflake(item.as_str()?)? })
+    }
+    out
+}
+
+priv fn read_snowflake_roles(d: std.json.Cursor, key: str) -> Vec<sanguicord.RoleId>
+    fails { Error, std.json.Bad } {
+    let out: Vec<sanguicord.RoleId> = []
+    let .Some(list) = d.opt_field(key)? else { return out }
+    while list.next_elem()? is .Some(item) {
+        out.push(sanguicord.RoleId { value: snowflake(item.as_str()?)? })
+    }
+    out
+}
+
+/// Decode a guild onboarding configuration from a JSON cursor.
+pub fn guild_onboarding(d: std.json.Cursor) -> sanguicord.GuildOnboarding fails { Error, std.json.Bad } {
+    let prompts: Vec<sanguicord.OnboardingPrompt> = []
+    if d.opt_field("prompts")? is .Some(list) {
+        let items = list
+        while items.next_elem()? is .Some(p) {
+            let options: Vec<sanguicord.OnboardingOption> = []
+            if p.opt_field("options")? is .Some(opt_list) {
+                let opts = opt_list
+                while opts.next_elem()? is .Some(o) {
+                    let em: Option<sanguicord.Emoji> = if o.opt_field("emoji")? is .Some(e) {
+                        .Some(emoji(e)?)
+                    } else { .None }
+                    options.push(sanguicord.OnboardingOption {
+                        id: o.opt_str("id")?,
+                        title: o.field("title")?.as_str()?,
+                        description: o.opt_str("description")?,
+                        channel_ids: read_snowflake_channels(o, "channel_ids")?,
+                        role_ids: read_snowflake_roles(o, "role_ids")?,
+                        emoji: move em,
+                    })
+                }
+            }
+            prompts.push(sanguicord.OnboardingPrompt {
+                id: p.opt_str("id")?,
+                kind: p.u64_or("type", 0)?,
+                title: p.field("title")?.as_str()?,
+                options: move options,
+                single_select: p.bool_or("single_select", false)?,
+                required: p.bool_or("required", false)?,
+                in_onboarding: p.bool_or("in_onboarding", true)?,
+            })
+        }
+    }
+    sanguicord.GuildOnboarding {
+        guild_id: sanguicord.GuildId { value: id_at(d, "guild_id")? },
+        prompts: move prompts,
+        default_channel_ids: read_snowflake_channels(d, "default_channel_ids")?,
+        enabled: d.bool_or("enabled", false)?,
+        mode: d.u64_or("mode", 0)?,
+    }
+}
+
+/// Decode a guild welcome screen object from a JSON cursor.
+pub fn welcome_screen(d: std.json.Cursor) -> sanguicord.WelcomeScreen fails { Error, std.json.Bad } {
+    let channels: Vec<sanguicord.WelcomeChannel> = []
+    if d.opt_field("welcome_channels")? is .Some(list) {
+        let items = list
+        while items.next_elem()? is .Some(c) {
+            let em_id: Option<sanguicord.EmojiId> = if c.opt_str("emoji_id")? is .Some(raw) {
+                .Some(sanguicord.EmojiId { value: snowflake(raw)? })
+            } else { .None }
+            channels.push(sanguicord.WelcomeChannel {
+                channel_id: sanguicord.ChannelId { value: id_at(c, "channel_id")? },
+                description: c.field("description")?.as_str()?,
+                emoji_id: em_id,
+                emoji_name: c.opt_str("emoji_name")?,
+            })
+        }
+    }
+    sanguicord.WelcomeScreen {
+        description: d.opt_str("description")?,
+        welcome_channels: move channels,
+    }
+}
+
+/// Decode a guild widget settings object from a JSON cursor.
+pub fn widget_settings(d: std.json.Cursor) -> sanguicord.WidgetSettings fails { Error, std.json.Bad } {
+    sanguicord.WidgetSettings {
+        enabled: d.bool_or("enabled", false)?,
+        channel_id: optional_channel(d, "channel_id")?,
+    }
+}
+
+/// Decode a guild template object from a JSON cursor.
+pub fn guild_template(d: std.json.Cursor) -> sanguicord.GuildTemplate fails { Error, std.json.Bad } {
+    sanguicord.GuildTemplate {
+        code: d.field("code")?.as_str()?,
+        name: d.field("name")?.as_str()?,
+        description: d.opt_str("description")?,
+        usage_count: d.u64_or("usage_count", 0)?,
+        creator_id: sanguicord.UserId { value: id_at(d, "creator_id")? },
+        source_guild_id: sanguicord.GuildId { value: id_at(d, "source_guild_id")? },
+        is_dirty: d.opt_bool("is_dirty")?,
+    }
+}
+
+/// Decode a single application role connection metadata record from a JSON cursor.
+pub fn role_connection_metadata(d: std.json.Cursor) -> sanguicord.RoleConnectionMetadata
+    fails { Error, std.json.Bad } {
+    let code = d.field("type")?.as_u64()?
+    let kind: sanguicord.MetadataKind = match code {
+        1 => .IntegerLessThanOrEqual,
+        2 => .IntegerGreaterThanOrEqual,
+        3 => .IntegerEqual,
+        4 => .IntegerNotEqual,
+        5 => .DatetimeLessThanOrEqual,
+        6 => .DatetimeGreaterThanOrEqual,
+        7 => .BooleanEqual,
+        8 => .BooleanNotEqual,
+        _ => fail .InvalidPayload,
+    }
+    sanguicord.RoleConnectionMetadata {
+        kind,
+        key: d.field("key")?.as_str()?,
+        name: d.field("name")?.as_str()?,
+        description: d.field("description")?.as_str()?,
+    }
+}
+
+/// Decode a guild vanity URL response from a JSON cursor.
+pub fn vanity_url(d: std.json.Cursor) -> sanguicord.VanityUrl fails { std.json.Bad } {
+    sanguicord.VanityUrl {
+        code: d.opt_str("code")?,
+        uses: d.u64_or("uses", 0)?,
+    }
+}

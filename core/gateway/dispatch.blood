@@ -85,15 +85,38 @@ priv fn voice(d: std.json.Cursor) -> sanguicord.VoiceState fails { Error, std.js
         deaf: d.bool_or("deaf", false)?,
         self_mute: d.bool_or("self_mute", false)?,
         self_deaf: d.bool_or("self_deaf", false)?,
+        session_id: d.opt_str("session_id")?,
+        suppress: d.bool_or("suppress", false)?,
+        self_stream: d.bool_or("self_stream", false)?,
+        self_video: d.bool_or("self_video", false)?,
+        request_to_speak_timestamp: d.opt_str("request_to_speak_timestamp")?,
     }
 }
 
-priv fn invite(d: std.json.Cursor) -> sanguicord.Invite fails { Error, std.json.Bad } {
+/// Decode an invite payload from Gateway dispatch or REST response.
+pub fn invite(d: std.json.Cursor) -> sanguicord.Invite fails { Error, std.json.Bad } {
+    let channel_id = if d.opt_str("channel_id")? is .Some(cid) {
+        sanguicord.ChannelId { value: snowflake(cid)? }
+    } else if d.opt_field("channel")? is .Some(ch) {
+        sanguicord.ChannelId { value: id_at(ch, "id")? }
+    } else { fail .InvalidPayload }
+    let guild_id: Option<sanguicord.GuildId> = if optional_guild(d, "guild_id")? is .Some(gid) {
+        .Some(gid)
+    } else if d.opt_field("guild")? is .Some(g) {
+        optional_guild(g, "id")?
+    } else { .None }
     sanguicord.Invite {
-        guild_id: optional_guild(d, "guild_id")?,
-        channel_id: sanguicord.ChannelId { value: id_at(d, "channel_id")? },
+        guild_id,
+        channel_id,
         code: d.field("code")?.as_str()?,
         inviter: optional_user_data(d, "inviter")?,
+        uses: d.opt_u64("uses")?,
+        max_uses: d.opt_u64("max_uses")?,
+        max_age: d.opt_u64("max_age")?,
+        temporary: d.bool_or("temporary", false)?,
+        expires_at: d.opt_str("expires_at")?,
+        approximate_member_count: d.opt_u64("approximate_member_count")?,
+        approximate_presence_count: d.opt_u64("approximate_presence_count")?,
     }
 }
 

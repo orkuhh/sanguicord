@@ -1,0 +1,112 @@
+namespace sanguicord.live
+
+test "shard planner validates auto fixed range and concurrency wave buckets" {
+    let auto = plan_shards(.Auto, 4, 2)?
+    assert auto.len() == 4
+    assert auto[0] == ShardAssignment { index: 0, count: 4, bucket: 0, wave: 0 }
+    assert auto[1] == ShardAssignment { index: 1, count: 4, bucket: 1, wave: 0 }
+    assert auto[2] == ShardAssignment { index: 2, count: 4, bucket: 0, wave: 1 }
+    assert auto[3] == ShardAssignment { index: 3, count: 4, bucket: 1, wave: 1 }
+
+    let partial = plan_shards(.Range { start: 2, end: 4, total: 4 }, 2, 2)?
+    assert partial.len() == 2
+    assert partial[0].index == 2 && partial[0].wave == 0
+    assert partial[1].index == 3 && partial[1].wave == 0
+
+    assert (try plan_shards(.Fixed(1), 2, 1)) is .Err(.ShardsRequired)
+    assert (try plan_shards(.Fixed(0), 1, 1)) is .Err(.InvalidShard)
+    assert (try plan_shards(.Range { start: 2, end: 2, total: 4 }, 1, 1)) is .Err(.InvalidShard)
+    assert (try plan_shards(.Range { start: 1, end: 5, total: 4 }, 1, 1)) is .Err(.InvalidShard)
+}
+
+test "zstd-stream discovery resume urls and streaming frame decoder work across multiple frames" {
+    let info = discovery_for(INFO, .None, .ZstdStream)?
+    assert info.url == "wss://gateway.discord.gg/?v=10&encoding=json&compress=zstd-stream"
+    assert info.session_start_limit.max_concurrency == 1
+    let resumed = resume_url_for("wss://gateway-us-east1-b.discord.gg", info.url, .ZstdStream)?
+    assert resumed == "wss://gateway-us-east1-b.discord.gg/?v=10&encoding=json&compress=zstd-stream"
+
+    let enc = std.compress.zstd.Encoder.new()
+    let dec = new_frame_decoder(.ZstdStream)
+    let c1: Vec<u8> = []
+    enc.push(std.bytes.of_str(r#"{"op":10,"d":{"heartbeat_interval":41250}}"#).view_of(), mut c1)
+    enc.flush(mut c1)
+    assert decode_binary_frame(mut dec, c1.view_of())? == r#"{"op":10,"d":{"heartbeat_interval":41250}}"#
+
+    let c2: Vec<u8> = []
+    enc.push(std.bytes.of_str(r#"{"op":11}"#).view_of(), mut c2)
+    enc.flush(mut c2)
+    assert decode_binary_frame(mut dec, c2.view_of())? == r#"{"op":11}"#
+
+    let plain_dec = new_frame_decoder(.None)
+    assert (try decode_binary_frame(mut plain_dec, c1.view_of())) is .Err(.UnexpectedBinary)
+}
+
+priv fn sharded_fixture(listener: std.os.Fd, root: Vec<u8>, validity: tls.CertValidity)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
+    let server = fixture_server(root, validity)?
+    defer server.close()
+    let until = http.read_deadline(std.sys.Clock.now(), 12000)
+    let seen_zero = false
+    let seen_one = false
+    for tag in 1u8..3u8 {
+        let ws = accept_tls(listener, server, tag, until)?
+        defer ws.close_before(0)
+        upgrade(mut ws, until)?
+        let pending = std.bytes.Bytes.new()
+        emit(mut ws, r#"{"op":10,"d":{"heartbeat_interval":60000}}"#, until)?
+        let login = next_text(mut ws, mut pending, until)?
+        let parsed = std.json.Cursor.new(login)
+        let d = parsed.field("d") ?? fail .BadIdentify
+        let pair = d.field("shard") ?? fail .BadIdentify
+        let ids = pair.decode<Vec<u64>>() ?? fail .BadIdentify
+        if ids.len() != 2 || ids[1] != 2 { fail .BadIdentify }
+        if ids[0] == 0 { seen_zero = true }
+        else if ids[0] == 1 { seen_one = true }
+        else { fail .BadIdentify }
+        emit(mut ws, r#"{"op":0,"s":1,"t":"READY","d":{"session_id":"sharded","resume_gateway_url":"wss://gateway.discord.gg","user":{"id":"3","username":"Bot","bot":true}}}"#, until)?
+        expect_shutdown(mut ws, mut pending, until)?
+    }
+    if !seen_zero || !seen_one { fail .BadIdentify }
+}
+
+@timeout(ms: 20000)
+test "multi-shard supervisor connects concurrent shards with distinct shard partitions" {
+    provide { Loopback } {
+        provide { http.ClientFetch(http.ClientFetchConfig { allow_private_ips: true }) } {
+            let now = std.sys.Clock.wall().ns
+            let validity = tls.CertValidity {
+                not_before: std.time.Timestamp { ns: now - 86_400_000_000_000 },
+                not_after: std.time.Timestamp { ns: now + 86_400_000_000_000 },
+            }
+            let root = tls.cert_ca_p256(tls.CertAuthority {
+                common_name: "Sanguicord sharded loopback", key: [1; 32], serial: [1; 16], validity,
+            })?
+            std.sys.TlsRoots.Test.set_der([root.clone()])
+            let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{ backlog: 8 })?
+            defer std.sys.Net.close_quiet(move listener)
+            std.sys.Net.set_nonblocking(listener, true)?
+            let port = std.sys.Net.local_port(listener)?
+            let origin = "https://127.0.0.1:$port"
+            let url = "wss://127.0.0.1:$port/?v=10&encoding=json"
+            let token = Token { raw: "loopback.dummy" }
+            defer token.clear()
+            let assignments = plan_shards(.Fixed(2), 2, 1)?
+            scope {
+                let server = fork { try sharded_fixture(listener, root, validity) }
+                let run_res = try run_sharded_sessions(
+                    { _ =>
+                        let c = sanguicord.Client.new(guilds: true)
+                        c.gateway.max_reconnects = 0
+                        c.on_ready { move _ => .Stop }
+                        c
+                    },
+                    token, url, .{ allow_private_ips: true }, origin, assignments, 10, 20,
+                )
+                let srv_res = std.tasks.Task.join_ok(move server)
+                assert srv_res == .Ok(())
+                assert run_res == .Ok(())
+            }
+        }
+    }
+}

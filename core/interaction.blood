@@ -28,6 +28,12 @@ pub struct Interaction {
     pub app_permissions: u64 = 0,
     pub locale: Option<str> = .None,
     pub guild_locale: Option<str> = .None,
+    pub context: Option<u64> = .None,
+    pub authorizing_guild_id: Option<GuildId> = .None,
+    pub authorizing_user_id: Option<UserId> = .None,
+    pub message: Option<MessageCreate> = .None,
+    pub channel: Option<Channel> = .None,
+    pub entitlements: Vec<Entitlement> = [],
     pub resolved: Resolved = Resolved {},
     pub member: Option<Member> = .None,
     pub subcommands: Vec<str>,
@@ -77,6 +83,12 @@ pub fn Interaction.integer(i: Interaction, name: str) -> Option<i64> {
 pub fn Interaction.boolean(i: Interaction, name: str) -> Option<bool> {
     if i.option(name) is .Some(.Boolean(value)) { return .Some(value) }
     .None
+}
+
+/// Return the suffix of a component or modal custom ID after a matching prefix.
+pub fn Interaction.strip_prefix(i: Interaction, prefix: str) -> Option<str> {
+    if !i.name.starts_with(prefix) { return .None }
+    .Some(i.name[prefix.len()..i.name.len()].clone())
 }
 
 priv struct CommandHandler {
@@ -146,6 +158,38 @@ pub fn Client.on_modal(mut client: Client, name: str, handler: fn(move Interacti
     register(mut client, .Modal, name, handler)
 }
 
+priv fn register_prefix(mut client: Client, kind: InteractionKind, prefix: str,
+    handler: fn(move Interaction) -> Action) {
+    if prefix.is_empty() { return }
+    for index in 0..client.prefix_routes.len() {
+        if client.prefix_routes[index].kind == kind && client.prefix_routes[index].name == prefix {
+            client.prefix_routes[index].call = handler
+            return
+        }
+    }
+    client.prefix_routes.push(Route { kind, name: prefix.clone(), call: handler })
+}
+
+/// Route button interactions whose custom ID starts with the given prefix. Exact routes take precedence.
+pub fn Client.on_button_prefix(mut client: Client, prefix: str, handler: fn(move Interaction) -> Action) {
+    register_prefix(mut client, .Button, prefix, handler)
+}
+
+/// Route overflow menu action interactions whose custom ID starts with the given prefix.
+pub fn Client.on_menu_action_prefix(mut client: Client, prefix: str, handler: fn(move Interaction) -> Action) {
+    register_prefix(mut client, .MenuAction, prefix, handler)
+}
+
+/// Route select menu interactions whose custom ID starts with the given prefix.
+pub fn Client.on_select_prefix(mut client: Client, prefix: str, handler: fn(move Interaction) -> Action) {
+    register_prefix(mut client, .Select, prefix, handler)
+}
+
+/// Route submitted modals whose custom ID starts with the given prefix.
+pub fn Client.on_modal_prefix(mut client: Client, prefix: str, handler: fn(move Interaction) -> Action) {
+    register_prefix(mut client, .Modal, prefix, handler)
+}
+
 priv fn route_interaction(client: Client, move interaction: Interaction) -> Action {
     if interaction.kind is .Command {
         for binding in client.commands {
@@ -160,6 +204,19 @@ priv fn route_interaction(client: Client, move interaction: Interaction) -> Acti
             let handler = route.call
             return handler(move interaction)
         }
+    }
+    let best: Option<u64> = .None
+    let best_len: u64 = 0
+    for index in 0..client.prefix_routes.len() {
+        let route = client.prefix_routes[index]
+        if route.kind == interaction.kind && interaction.name.starts_with(route.name) && route.name.len() > best_len {
+            best = .Some(index)
+            best_len = route.name.len()
+        }
+    }
+    if best is .Some(index) {
+        let handler = client.prefix_routes[index].call
+        return handler(move interaction)
     }
     let fallback = client.interaction_create
     fallback(move interaction)

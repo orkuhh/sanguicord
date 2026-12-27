@@ -1,0 +1,107 @@
+namespace sanguicord
+
+/// Ed25519 signature inputs supplied with an inbound Discord HTTP interaction request.
+pub struct SignedHeaders {
+    pub public_key_hex: str,
+    pub timestamp: str,
+    pub signature_hex: str,
+}
+
+/// Outcome of verifying and dispatching a single inbound Discord HTTP interaction.
+pub enum HttpInteractionResult {
+    Unauthorized,
+    BadRequest,
+    Pong,
+    Json { body: str, follow_ups: Vec<sanguicord.rest.Request>, logs: Vec<str> },
+    Multipart { content_type: str, bytes: Vec<u8>, follow_ups: Vec<sanguicord.rest.Request>, logs: Vec<str> },
+    NoResponse { follow_ups: Vec<sanguicord.rest.Request>, logs: Vec<str> },
+}
+
+priv fn hex_nibble(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    if b >= 'a' && b <= 'f' { return .Some(b - 'a' + 10) }
+    if b >= 'A' && b <= 'F' { return .Some(b - 'A' + 10) }
+    .None
+}
+
+priv fn decode_hex_32(hex: str) -> Option<[u8; 32]> {
+    if hex.len() != 64 { return .None }
+    let out: [u8; 32] = [0; 32]
+    for i in 0..32u64 {
+        let hi = hex_nibble(hex.byte(i * 2))?
+        let lo = hex_nibble(hex.byte(i * 2 + 1))?
+        out[i] = (hi << 4) | lo
+    }
+    .Some(out)
+}
+
+priv fn decode_hex_64(hex: str) -> Option<Vec<u8>> {
+    if hex.len() != 128 { return .None }
+    let out: Vec<u8> = Vec.with_capacity(64)
+    for i in 0..64u64 {
+        let hi = hex_nibble(hex.byte(i * 2))?
+        let lo = hex_nibble(hex.byte(i * 2 + 1))?
+        out.push((hi << 4) | lo)
+    }
+    .Some(move out)
+}
+
+priv fn valid_timestamp(ts: str) -> bool {
+    if ts.is_empty() || ts.len() > 64 { return false }
+    for i in 0..ts.len() {
+        let b = ts.byte(i)
+        if b < 32 || b >= 127 { return false }
+    }
+    true
+}
+
+/// Verify Discord's `X-Signature-Ed25519` and `X-Signature-Timestamp` headers against the raw request body.
+pub fn verify_interaction_signature(headers: SignedHeaders, body: [u8]) -> bool {
+    if !valid_timestamp(headers.timestamp) { return false }
+    let .Some(key) = decode_hex_32(headers.public_key_hex) else { return false }
+    let .Some(sig) = decode_hex_64(headers.signature_hex) else { return false }
+    let message = std.bytes.Bytes.with_capacity(headers.timestamp.len() + body.len())
+    message.push_str(headers.timestamp)
+    message.push_bytes(body)
+    std.crypto.ed25519_verify_bytes(key, message.view_of(), sig.view_of()) is .Valid
+}
+
+/// Verify and dispatch one inbound Discord HTTP interaction request through this Client's routes.
+pub fn Client.handle_http_interaction(client: Client, mut ctx: Context, headers: SignedHeaders, body: [u8])
+    -> HttpInteractionResult {
+    if !verify_interaction_signature(headers, body) { return .Unauthorized }
+    let text = std.text.from_utf8_slice(body) ?? return .BadRequest
+    let check = std.json.Cursor.new(text)
+    if (try check.skip_value()) is .Err(_) || !check.at_end() { return .BadRequest }
+    let root = std.json.Cursor.new(text)
+    let kind_field = root.field("type") ?? return .BadRequest
+    let kind = kind_field.as_u64() ?? return .BadRequest
+    if kind == 1 { return .Pong }
+    let decoded: Option<Interaction> = try Interaction.decode(root)
+    let .Some(ix) = move decoded else { return .BadRequest }
+    let expected_callback = "/api/v10/interactions/${ix.id.value}/{token}/callback"
+    let action = client.dispatch_in(mut ctx, .InteractionCreate(move ix))
+    let prepared = action.prepare_in(mut ctx) ?? return .BadRequest
+    let callback: Option<sanguicord.rest.Request> = .None
+    let follow_ups: Vec<sanguicord.rest.Request> = []
+    for req in move prepared.requests {
+        if callback is .None && !req.requires_auth() && req.path == expected_callback {
+            callback = .Some(move req)
+        } else {
+            follow_ups.push(move req)
+        }
+    }
+    let .Some(reply) = move callback else {
+        return .NoResponse { follow_ups, logs: prepared.logs }
+    }
+    if reply.has_files() {
+        let form = reply.multipart() ?? return .BadRequest
+        return .Multipart {
+            content_type: form.content_type,
+            bytes: form.bytes,
+            follow_ups,
+            logs: prepared.logs,
+        }
+    }
+    .Json { body: reply.body, follow_ups, logs: prepared.logs }
+}

@@ -1,8 +1,10 @@
 namespace sanguicord
 
+priv struct PollAnswer { text: str, emoji: Option<Emoji> = .None }
+
 pub struct Poll {
     priv question: str,
-    priv answers: Vec<str> = [],
+    priv answers: Vec<PollAnswer> = [],
     priv hours: u64 = 24,
     priv multiple: bool = false,
 }
@@ -10,7 +12,13 @@ pub struct Poll {
 pub fn Poll.new(question: str) -> Poll { Poll { question: question.clone() } }
 
 pub fn Poll.answer(move poll: Poll, text: str) -> Poll {
-    poll.answers.push(text.clone())
+    poll.answers.push(PollAnswer { text: text.clone() })
+    poll
+}
+
+/// Add a poll answer choice with an attached Unicode or custom emoji.
+pub fn Poll.answer_with_emoji(move poll: Poll, text: str, emoji: Emoji) -> Poll {
+    poll.answers.push(PollAnswer { text: text.clone(), emoji: .Some(emoji.clone()) })
     poll
 }
 
@@ -31,9 +39,13 @@ pub fn Poll.json(poll: Poll) -> str fails { sanguicord.rest.BuildError } {
     question.put("text", poll.question)
     let answers: Vec<str> = []
     for answer in poll.answers {
-        if !fits(answer, 55) { fail .InvalidPoll }
+        if !fits(answer.text, 55) { fail .InvalidPoll }
         let media = object()
-        media.put("text", answer)
+        media.put("text", answer.text)
+        if answer.emoji is .Some(emoji) {
+            let encoded = emoji_object_json(emoji) catch { _ => fail .InvalidPoll }
+            media.node("emoji", encoded)
+        }
         let item = object()
         item.node("poll_media", media.finish())
         answers.push(item.finish())

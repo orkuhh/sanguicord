@@ -89,6 +89,12 @@ priv fn read_thread_members_event(d: std.json.Cursor) -> sanguicord.ThreadMember
     }
 }
 
+/// Decode an entitlement record from Gateway dispatch or REST response.
+pub fn entitlement(d: std.json.Cursor) -> sanguicord.Entitlement
+    fails { Error, std.json.Bad } {
+    read_entitlement_event(d)?
+}
+
 priv fn read_entitlement_event(d: std.json.Cursor) -> sanguicord.Entitlement
     fails { Error, std.json.Bad } {
     sanguicord.Entitlement {
@@ -217,10 +223,11 @@ priv fn read_voice_effect_event(d: std.json.Cursor) -> sanguicord.VoiceEffect
 
 priv fn read_voice_server_event(d: std.json.Cursor) -> sanguicord.VoiceServer
     fails { Error, std.json.Bad } {
-    sanguicord.VoiceServer {
-        guild_id: sanguicord.GuildId { value: id_at(d, "guild_id")? },
-        endpoint: d.opt_str("endpoint")?,
-    }
+    sanguicord.VoiceServer.new(
+        sanguicord.GuildId { value: id_at(d, "guild_id")? },
+        d.opt_str("endpoint")?,
+        d.opt_str("token")?,
+    )
 }
 
 priv fn read_stage_event(d: std.json.Cursor) -> sanguicord.Stage

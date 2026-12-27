@@ -1,5 +1,13 @@
 namespace sanguicord
 
+/// Where an application command can be installed (guilds or individual users).
+@derive(Copy, Eq, Show)
+pub enum IntegrationKind { GuildInstall, UserInstall }
+
+/// Contexts in which an application command may be invoked.
+@derive(Copy, Eq, Show)
+pub enum InteractionContext { Guild, BotDm, PrivateChannel }
+
 @derive(Copy, Eq)
 pub enum CommandScope { Global, Guild(GuildId) }
 
@@ -10,6 +18,10 @@ pub struct Command {
     priv options: Vec<CommandOption> = [],
     priv permissions: Option<u64> = .None,
     priv nsfw: bool = false,
+    priv integration_types: Vec<IntegrationKind> = [],
+    priv contexts: Vec<InteractionContext> = [],
+    priv name_localizations: Vec<(str, str)> = [],
+    priv description_localizations: Vec<(str, str)> = [],
 }
 
 pub fn Command.slash(name: str, description: str) -> Command {
@@ -35,6 +47,45 @@ pub fn Command.nsfw(move cmd: Command) -> Command {
     cmd
 }
 
+/// Set installation contexts (guild install, user install, or both) for this command.
+pub fn Command.integration_types(move cmd: Command, move kinds: Vec<IntegrationKind>) -> Command {
+    cmd.integration_types = move kinds
+    cmd
+}
+
+/// Set interaction contexts (guild, bot DM, private channel) where this command can run.
+pub fn Command.contexts(move cmd: Command, move contexts: Vec<InteractionContext>) -> Command {
+    cmd.contexts = move contexts
+    cmd
+}
+
+/// Add a localized command name for a Discord locale code such as `"pl"` or `"fr"`.
+pub fn Command.name_localization(move cmd: Command, locale: str, value: str) -> Command {
+    cmd.name_localizations.push((locale.clone(), value.clone()))
+    cmd
+}
+
+/// Add a localized command description for a Discord locale code.
+pub fn Command.description_localization(move cmd: Command, locale: str, value: str) -> Command {
+    cmd.description_localizations.push((locale.clone(), value.clone()))
+    cmd
+}
+
+priv fn localizations_json(entries: Vec<(str, str)>, max_len: u64, slash_name: bool)
+    -> str fails { sanguicord.rest.BuildError } {
+    let seen = Set.new<str>()
+    let map = object()
+    for pair in entries {
+        let (locale, value) = pair
+        if !fits(locale, 16) || !seen.insert(locale.clone()) { fail .InvalidCommand }
+        if slash_name {
+            if !command_name(value) { fail .InvalidCommand }
+        } else if !fits(value, max_len) { fail .InvalidCommand }
+        map.put(locale, value)
+    }
+    map.finish()
+}
+
 pub fn Command.json(cmd: Command) -> str fails { sanguicord.rest.BuildError } {
     let obj = object()
     obj.put("type", cmd.kind)
@@ -43,8 +94,34 @@ pub fn Command.json(cmd: Command) -> str fails { sanguicord.rest.BuildError } {
         if !command_name(cmd.name) || !fits(cmd.description, 100) { fail .InvalidCommand }
         obj.put("description", cmd.description)
         if !cmd.options.is_empty() { obj.node("options", options_json(cmd.options, 0)?) }
-    } else if !fits(cmd.name, 32) || !cmd.options.is_empty() {
+        if !cmd.description_localizations.is_empty() {
+            obj.node("description_localizations", localizations_json(cmd.description_localizations, 100, false)?)
+        }
+    } else if !fits(cmd.name, 32) || !cmd.options.is_empty() || !cmd.description_localizations.is_empty() {
         fail .InvalidCommand
+    }
+    if !cmd.name_localizations.is_empty() {
+        obj.node("name_localizations", localizations_json(cmd.name_localizations, 32, cmd.kind == 1)?)
+    }
+    if !cmd.integration_types.is_empty() {
+        let seen = Set.new<u64>()
+        let codes: Vec<u64> = []
+        for kind in cmd.integration_types {
+            let code: u64 = match kind { .GuildInstall => 0, .UserInstall => 1 }
+            if !seen.insert(code) { fail .Duplicate }
+            codes.push(code)
+        }
+        obj.put("integration_types", codes)
+    }
+    if !cmd.contexts.is_empty() {
+        let seen = Set.new<u64>()
+        let codes: Vec<u64> = []
+        for ctx in cmd.contexts {
+            let code: u64 = match ctx { .Guild => 0, .BotDm => 1, .PrivateChannel => 2 }
+            if !seen.insert(code) { fail .Duplicate }
+            codes.push(code)
+        }
+        obj.put("contexts", codes)
     }
     if cmd.permissions is .Some(permissions) { obj.put("default_member_permissions", "$permissions") }
     if cmd.nsfw { obj.put("nsfw", true) }

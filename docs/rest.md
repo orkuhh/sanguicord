@@ -19,7 +19,7 @@ pub fn main() fails { sanguicord.live.TokenError, sanguicord.live.Error } {
 }
 ```
 
-`RestClient` is linear. Call `close` once. It clears the owned token. If you already have a `Token`, transfer it with `RestClient.new(move token)`. The authenticated client can fetch `me`, `user`, `channel`, `guild`, `channels`, `member`, `members`, `roles`, `message` and `history`. It also exposes `open_dm`, `send`, `reply`, `edit`, `delete_message`, `add_reaction` and `register`. See the [complete method signatures](../live/rest_client.blood).
+`RestClient` is linear and tracks per-bucket and global rate limits internally across calls. Call `close` once to release its state and clear the owned token. If you already have a `Token`, transfer it with `RestClient.new(move token)`. The authenticated client exposes typed helpers for `me`, `application`, `user`, `channel`, `create_channel`, `edit_channel`, `delete_channel`, `guild`, `edit_guild`, `channels`, `member`, `members`, `members_all`, `edit_member`, `kick`, `ban`, `unban`, `bans`, `roles`, `create_role`, `edit_role`, `delete_role`, `message`, `history`, `history_all`, `open_dm`, `send`, `reply`, `edit`, `delete_message`, `bulk_delete`, `add_reaction`, `reactions`, `active_threads`, `create_thread`, `forum_post`, `webhooks`, `create_webhook`, `invite`, `audit_logs`, `auto_mod_rules`, `create_auto_mod_rule`, `scheduled_events`, `create_scheduled_event`, `stage`, `emojis`, `stickers`, `soundboard_sounds`, `commands`, `replace_commands`, `delete_command`, `entitlements`, `skus`, `onboarding`, `welcome_screen`, `widget_settings`, `templates`, `voice_regions`, `guild_voice_regions`, `application_emojis`, `role_connection_metadata` and `register`. For OAuth2 user-scoped `Bearer` requests, use [`BearerClient`](../live/oauth2.blood). See the [complete method signatures](../live/rest_client.blood).
 
 ## Construct requests without sending
 
@@ -38,16 +38,20 @@ pub fn audit(guild: sanguicord.GuildId)
 }
 ```
 
-Submit either request with `rest.execute(request)?`. Decode the first response with `response.messages()?`. [Typed readers](../core/rest/response.blood) also handle individual messages, users, channels, guilds, members and roles. List readers for roles, members and channels take the parent guild ID because the wire response can omit it. For another schema, use `response.json<YourType>()?` with `@derive(std.Json)`, or a `std.json.Cursor` over `response.body`. A no-content success has an empty body. Non-UTF-8 responses are available in `response.binary`. The native adapter limits each response to 8 MiB.
+Submit either request with `rest.execute(request)?`. Decode the first response with `response.messages()?`. [Typed readers](../core/rest/response.blood) handle messages, users, channels, guilds, members, roles, bans, webhooks, invites, emojis, application emojis, stickers, soundboard sounds, AutoMod rules, scheduled events, stage instances, audit logs, active/archived threads, thread members, entitlements, subscriptions, SKUs, applications, registered commands, prune results, poll voters, voice regions, guild onboarding, welcome screens, widget settings, guild templates, Linked Roles metadata and vanity URLs. List readers for roles, members, channels, threads and audit logs take the parent guild ID because the wire response can omit it. For another schema, use `response.json<YourType>()?` with `@derive(std.Json)`, or a `std.json.Cursor` over `response.body`. A no-content success has an empty body. Non-UTF-8 responses are available in `response.binary`. The native adapter limits each response to 8 MiB.
 
 | Task | API |
 | --- | --- |
-| Page history, create threads, post to forums, bulk-delete, open DMs | [Channel and message helpers](../core/rest/channels.blood) |
-| Create channels and roles, search members, manage nicknames, timeouts, bans and roles | [Guild and member helpers](../core/rest/guilds.blood) |
-| Compute role and overwrite bits, create an overwrite | [Permissions](../core/permissions.blood) |
-| Register or remove commands, list or replace a scope | [Command methods](../core/interactions/command.blood) |
-| Add mentions, embeds, uploads and layouts | [Message guide](messages.md) |
-| Send a webhook with a token supplied privately | `WebhookId.execute(token, move message, wait)?` |
+| Edit/delete channels, threads, pins, reactions, poll voters, webhooks, DMs | [Channel and message helpers](../core/rest/channels.blood) |
+| Edit guilds, roles and members, bulk ban, prune, audit logs, active threads | [Guild and member helpers](../core/rest/guilds.blood) |
+| Onboarding, welcome screen, widget, templates, channel/role reordering, app emojis, Linked Roles metadata & voice regions | [Guild and application extras](../core/rest/guild_extras.blood) |
+| Manage AutoModeration rules, scheduled events and stage instances | [Moderation and events helpers](../core/rest/moderation.blood) |
+| Manage invites, emojis, stickers, soundboard, SKUs, entitlements and subscriptions | [Resource and monetization helpers](../core/rest/resources.blood) |
+| OAuth2 authorization URLs, PKCE (`S256`), token exchange/refresh/revoke & user `BearerClient` | [OAuth2 core](../core/oauth2.blood) and [Bearer client](../live/oauth2.blood) |
+| Compute role and overwrite bits, create or delete an overwrite | [Permissions](../core/permissions.blood) |
+| Register, list, replace or remove commands (including user-install contexts & locales) | [Command methods](../core/interactions/command.blood) |
+| Add mentions, embeds, uploads, forwarding, stickers and layouts | [Message guide](messages.md) |
+| Send, edit or delete webhook messages with display or thread overrides | `WebhookId.execute` and `WebhookId.execute_with` |
 | Make a lower-level call | [Generated route functions](../core/rest/routes.blood) and [request options](../core/rest/request.blood) |
 
 The generated functions fill the HTTP method and path parameters. They do not execute a call or fill required query fields and bodies. Use `query(key, value)?` for each parameter. Use `with_json(value)` for a typed JSON value or `with_body(json)?` for encoded JSON. Pass unescaped path arguments. The route encodes each segment, so an emoji such as `🥯` or `bagel:22` is encoded exactly once. `with_reason(text)?` percent-encodes an audit reason. Only Discord endpoints that document an audit reason accept it.
@@ -102,12 +106,12 @@ pub fn dm_client() -> sanguicord.Client {
 - Keep credentials out of handlers, logs and source control. The transport fixes the REST origin to `https://discord.com`. It uses a single-hop client. Authenticated requests attach a bot header, while interaction and token-bearing webhook requests omit it. The public `path` contains a literal `{token}` placeholder. Only an HTTP transport should call `wire_path()?`. Its result **can contain a secret**. Request bodies and response bodies may contain private content.
 - The Gateway driver has separate queues for bot-authorized requests and token-bearing callbacks or webhooks. Each worker tracks the route, Discord’s reported bucket ID, and the major channel, guild or webhook. It spaces requests by at least 21 ms. Another eligible bucket can proceed during a route-specific wait. A global limit pauses that worker.
 - A `429` is retried at most three times. The policy uses the longer valid delay from the response header and body, rounded up to milliseconds. Other failures are never automatically replayed. A timed-out POST may have succeeded. Check Discord before retrying.
-- The standalone client waits conservatively after each request. Multiple clients and processes do not share counters. Coordinate throughput yourself if using multiple shards or clients.
+- The standalone `RestClient` tracks per-bucket and global rate limits internally across calls. Separate OS processes still do not share counters. Coordinate throughput yourself if running multiple processes against the same bot token.
 - `Request` and `Response` are available independently of native I/O. See [rate-limit policy](../core/rest/limits.blood), [bucket tracking](../core/rest/buckets.blood), [queue scheduler](../live/worker.blood), and [Discord rate limits](https://docs.discord.com/developers/topics/rate-limits).
 
 ## Schema coverage and regeneration
 
-The routing table comes from [Discord’s v10 preview OpenAPI document](https://github.com/discord/discord-api-spec/blob/860a27080be053cf05dc1a7f810eec5e0631ef43/specs/openapi.json), under the [Discord MIT license](discord-api-spec-license.txt). At this revision 245 operations on 154 distinct paths list `BotToken` among their authentication alternatives. The generator skips five OAuth2-only operations. Some operations also require particular platform access, permissions, scopes or user grants. Path coverage is independent of whether an application can use the endpoint.
+The routing table comes from [Discord’s v10 preview OpenAPI document](https://github.com/discord/discord-api-spec/blob/860a27080be053cf05dc1a7f810eec5e0631ef43/specs/openapi.json), under the [Discord MIT license](discord-api-spec-license.txt). At this revision 245 operations on 154 distinct paths list `BotToken` among their authentication alternatives. OAuth2 authorization, PKCE, form-encoded token exchange/refresh/revoke and user-scoped `BearerClient` endpoints are implemented alongside the table in [`sanguicord.oauth2`](../core/oauth2.blood) and [`sanguicord.live`](../live/oauth2.blood). Some operations also require particular platform access, permissions, scopes or user grants. Path coverage is independent of whether an application can use the endpoint.
 
 Use the [Blood generator](../tools/routes.blood) only when updating or verifying this table. It reads a local schema and writes an ignored candidate. Normal builds use the checked-in source and never download the spec.
 

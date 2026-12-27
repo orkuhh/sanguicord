@@ -1,0 +1,213 @@
+namespace sanguicord.live
+
+priv fn emit_binary_ws(mut ws: http.Socket, payload: [u8], until: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
+    let frame = http.ws_encode_frame(true, 2, payload, .None)
+    ws.write_all(frame.view_of(), until) ?? fail .Write
+}
+
+priv fn next_binary_ws(mut ws: http.Socket, mut pending: std.bytes.Bytes, until: u64) -> Vec<u8>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
+    loop {
+        let decoded = http.ws_decode_frame(pending.view_of(), 8192)
+        match move decoded {
+            .Incomplete => {
+                let count = ws.read(mut pending, 4096, until) ?? fail .Read
+                if count == 0 { fail .Read }
+            },
+            .Frame { frame, consumed } => {
+                if !frame.masked || frame.opcode != 2 { fail .BadFrame }
+                pending.consume(consumed)
+                return move frame.payload
+            },
+            _ => fail .BadFrame,
+        }
+    }
+}
+
+priv fn voice_fixture(listener: std.os.Fd, udp_server: std.os.Fd, udp_port: u16, mode_name: str,
+    root: Vec<u8>, validity: tls.CertValidity)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
+    let server = fixture_server(root, validity)?
+    defer server.close()
+    let until = http.read_deadline(std.sys.Clock.now(), 12000)
+    let ws = accept_tls(listener, server, 7, until)?
+    defer ws.close_before(0)
+    upgrade_path(mut ws, "/?v=8", until)?
+    let pending = std.bytes.Bytes.new()
+    // 1. Send Voice Hello (Op 8)
+    emit(mut ws, r#"{"op":8,"d":{"heartbeat_interval":60000}}"#, until)?
+    // 2. Expect Voice Identify (Op 0)
+    let id_msg = next_text(mut ws, mut pending, until)?
+    let id_cur = std.json.Cursor.new(id_msg)
+    let op_val = (id_cur.field("op") ?? fail .BadIdentify).as_u64() ?? fail .BadIdentify
+    if op_val != 0 { fail .BadIdentify }
+    // 3. Send Voice Ready (Op 2) pointing at our loopback UDP port
+    emit(mut ws,
+        "{\"op\":2,\"d\":{\"ssrc\":4242,\"ip\":\"127.0.0.1\",\"port\":$udp_port,\"modes\":[\"$mode_name\"]}}",
+        until)?
+    // 4. Serve 74-byte UDP IP Discovery on loopback
+    let dgram = std.bytes.Bytes.new()
+    let client_addr: Option<std.sys.SocketAddr> = .None
+    loop {
+        if std.sys.Clock.now() >= until { fail .Timeout }
+        dgram.clear()
+        let got = try std.sys.Net.recv_from(udp_server, mut dgram, 128)
+        match got {
+            .Ok(info) => {
+                if info.len == 74 && dgram.view_of()[1] == 1 {
+                    client_addr = .Some(info.addr)
+                    let port_num: u16 = match info.addr {
+                        .V4 { port, .. } => port,
+                        .V6 { port, .. } => port,
+                    }
+                    let resp: Vec<u8> = [0x00, 0x02, 0x00, 0x46, 0x00, 0x00, 0x10, 0x92]
+                    let ip_s = std.bytes.of_str("127.0.0.1")
+                    for b in ip_s.view_of() { resp.push(b) }
+                    while resp.len() < 72 { resp.push(0u8) }
+                    resp.push(((port_num >> 8) & 0xFF).to_u8())
+                    resp.push((port_num & 0xFF).to_u8())
+                    let _ = std.sys.Net.send_to(udp_server, info.addr, resp.view_of()) ?? fail .Write
+                    break
+                }
+            },
+            .Err(std.sys.IoError { kind: .WouldBlock, .. }) => std.sys.Clock.sleep(std.time.millis(2)),
+            .Err(_) => fail .Read,
+        }
+    }
+    let .Some(peer) = client_addr else { fail .Read }
+    // 5. Expect Select Protocol (Op 1)
+    let sp_msg = next_text(mut ws, mut pending, until)?
+    if !sp_msg.contains(mode_name) || !sp_msg.contains("\"127.0.0.1\"") { fail .BadFrame }
+    // 6. Send Session Description (Op 4) with 32-byte key [7; 32] and DAVE v1
+    emit(mut ws,
+        "{\"op\":4,\"d\":{\"mode\":\"$mode_name\",\"secret_key\":[7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7],\"dave_protocol_version\":1}}",
+        until)?
+    // 7. Expect Speaking (Op 5)
+    let spk = next_text(mut ws, mut pending, until)?
+    if !spk.contains("\"op\":5") || !spk.contains("\"ssrc\":4242") { fail .BadFrame }
+    // 8. Receive encrypted UDP RTP packet from client, verify AEAD decryption, and echo encrypted reply
+    let key: [u8; 32] = [7u8; 32]
+    let mode = sanguicord.voice.VoiceEncryptionMode.from_str(mode_name) ?? fail .BadFrame
+    let recv_dec = sanguicord.voice.RtpReceiver.new(mode, key)
+    let send_enc = sanguicord.voice.RtpSender.new(mode, 9001, key)
+    loop {
+        if std.sys.Clock.now() >= until { fail .Timeout }
+        dgram.clear()
+        let got = try std.sys.Net.recv_from(udp_server, mut dgram, 512)
+        match got {
+            .Ok(info) => {
+                if info.len >= 32 {
+                    let pkt = recv_dec.decrypt(dgram.view_of()) ?? fail .BadReply
+                    if pkt.header.ssrc != 4242 { fail .BadReply }
+                    let reply_pkt = send_enc.next_packet(pkt.payload.view_of(), 960) ?? fail .Write
+                    let _ = std.sys.Net.send_to(udp_server, peer, reply_pkt.view_of()) ?? fail .Write
+                    break
+                }
+            },
+            .Err(std.sys.IoError { kind: .WouldBlock, .. }) => std.sys.Clock.sleep(std.time.millis(2)),
+            .Err(_) => fail .Read,
+        }
+    }
+    recv_dec.clear()
+    send_enc.clear()
+    // 9. Send Voice v8 binary DAVE ExternalSender (seq=3, op=25) and expect MLS KeyPackage (op=26)
+    let ext_bin: Vec<u8> = [0x00, 0x03, 25, 0xDE, 0xAD, 0xBE, 0xEF]
+    emit_binary_ws(mut ws, ext_bin.view_of(), until)?
+    let kp = next_binary_ws(mut ws, mut pending, until)?
+    if kp.len() != 3 || kp[0] != 26 || kp[1] != 0xCA || kp[2] != 0xFE { fail .BadFrame }
+    expect_shutdown(mut ws, mut pending, until)?
+}
+
+priv fn run_voice_loopback_mode(mode_name: str, expected_mode: sanguicord.voice.VoiceEncryptionMode)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.sys.TlsRoots.TestControl, std.tasks.Tasks, http.HostLookup }
+    fails { Error, std.sys.IoError, tls.CertWriteError } {
+    let now = std.sys.Clock.wall().ns
+    let validity = tls.CertValidity {
+        not_before: std.time.Timestamp { ns: now - 86_400_000_000_000 },
+        not_after: std.time.Timestamp { ns: now + 86_400_000_000_000 },
+    }
+    let root = tls.cert_ca_p256(tls.CertAuthority {
+        common_name: "Sanguicord voice loopback", key: [1; 32], serial: [1; 16], validity,
+    })?
+    std.sys.TlsRoots.Test.set_der([root.clone()])
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{ backlog: 4 })?
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true)?
+    let ws_port = std.sys.Net.local_port(listener)?
+    let udp_server = std.sys.Net.socket(.V4, .Datagram)?
+    defer std.sys.Net.close_quiet(move udp_server)
+    std.sys.Net.bind(udp_server, std.sys.SocketAddr.localhost(0))?
+    std.sys.Net.set_nonblocking(udp_server, true)?
+    let udp_port = std.sys.Net.local_port(udp_server)?
+    let url = "wss://127.0.0.1:$ws_port/?v=8"
+    let server_ev = sanguicord.VoiceServer.new(
+        sanguicord.GuildId { value: 12 }, .Some("127.0.0.1"), .Some("voice.loopback.secret"),
+    )
+    let creds = sanguicord.voice.VoiceCredentials.from_server(
+        sanguicord.UserId { value: 34 }, "voice_sess_1", server_ev,
+    ) catch { e => fail Error.Voice(e) }
+    defer creds.clear()
+    let cfg = VoiceConnectConfig {
+        max_dave_version: 1,
+        handshake_timeout_ms: 8_000,
+        ws_config: .{ allow_private_ips: true },
+    }
+    let mode_copy = mode_name.clone()
+    scope {
+        let srv = fork { try voice_fixture(listener, udp_server, udp_port, mode_copy, root, validity) }
+        let client_res = try {
+            let conn = VoiceConnection.connect_with(creds, cfg, .Some(url))?
+            defer conn.close()
+            assert conn.ssrc() == 4242
+            assert conn.mode() == expected_mode
+            assert conn.dave_version() == 1
+            // Attach DAVE E2EE session for end-to-end encrypted Opus echo
+            let secret: [u8; 32] = [0x42u8; 32]
+            let peer_id = sanguicord.UserId { value: 9001 }
+            let dave = sanguicord.voice.DaveSession.new(1, 1, secret)
+            dave.set_peer_secret(peer_id, secret)
+            conn.set_dave(move dave)
+            conn.set_speaking(sanguicord.voice.VoiceSpeakingFlags { microphone: true }, 0)?
+            let opus = std.bytes.of_str("live-opus-voice-frame")
+            conn.send_opus(opus.view_of())?
+            // Wait for echoed AEAD + DAVE packet from loopback UDP peer
+            let deadline = http.read_deadline(std.sys.Clock.now(), 5000)
+            let echoed: Option<Vec<u8>> = .None
+            while std.sys.Clock.now() < deadline {
+                if conn.recv_opus_dave(512, peer_id)? is .Some(pkt) {
+                    assert pkt.header.ssrc == 9001
+                    echoed = .Some(move pkt.payload)
+                    break
+                }
+                std.sys.Clock.sleep(std.time.millis(2))
+            }
+            let .Some(plain) = move echoed else { fail Error.ReadyTimeout }
+            assert std.crypto.ct_eq(plain.view_of(), opus.view_of())
+            // Poll binary Voice v8 DAVE frame and reply with MLS key package
+            let step = conn.poll_gateway(5000)?
+            let .DaveExternalSender { seq, payload } = move step else { fail Error.GatewayRead }
+            assert seq == 3 && payload.len() == 4 && payload[0] == 0xDE
+            assert conn.seq_ack() == .Some(3)
+            conn.send_mls_key_package([0xCAu8, 0xFEu8])?
+        }
+        let srv_res = std.tasks.Task.join_ok(move srv)
+        assert srv_res == .Ok(())
+        assert client_res == .Ok(())
+    }
+}
+
+@timeout(ms: 20000)
+test "live VoiceConnection completes WSS v8 handshake, UDP discovery, AEAD AES-256-GCM, and DAVE echo" {
+    provide { Loopback } {
+        run_voice_loopback_mode("aead_aes256_gcm_rtpsize", .AeadAes256GcmRtpSize)?
+    }
+}
+
+@timeout(ms: 20000)
+test "live VoiceConnection supports AEAD XChaCha20-Poly1305 RTP transport with DAVE E2EE" {
+    provide { Loopback } {
+        run_voice_loopback_mode("aead_xchacha20_poly1305_rtpsize", .AeadXChaCha20Poly1305RtpSize)?
+    }
+}

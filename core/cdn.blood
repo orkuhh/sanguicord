@@ -1,0 +1,166 @@
+namespace sanguicord.cdn
+
+priv const BASE: str = "https://cdn.discordapp.com"
+
+/// Supported image formats on Discord's media CDN.
+@derive(Copy, Eq, Show)
+pub enum ImageFormat { Png, Jpeg, Webp, Gif, Avif }
+
+/// Return the lowercase file extension for an image format.
+pub fn ImageFormat.extension(format: ImageFormat) -> str {
+    match format {
+        .Png => "png",
+        .Jpeg => "jpg",
+        .Webp => "webp",
+        .Gif => "gif",
+        .Avif => "avif",
+    }
+}
+
+priv fn valid_size(size: u64) -> bool {
+    size >= 16 && size <= 4096 && (size & (size - 1)) == 0
+}
+
+priv fn valid_hash(hash: str) -> bool {
+    if hash.is_empty() || hash.len() > 128 { return false }
+    for i in 0..hash.len() {
+        let b = hash.byte(i)
+        if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_' || b == '-') {
+            return false
+        }
+    }
+    true
+}
+
+priv fn sized(path: str, format: ImageFormat, size: Option<u64>) -> str fails { sanguicord.rest.BuildError } {
+    let ext = format.extension()
+    if size is .Some(px) {
+        if !valid_size(px) { fail .InvalidLimit }
+        return "$BASE$path.$ext?size=$px"
+    }
+    "$BASE$path.$ext"
+}
+
+/// Build the CDN URL for a user's custom avatar hash.
+pub fn user_avatar(user: sanguicord.UserId, hash: str, format: ImageFormat, size: Option<u64>)
+    -> str fails { sanguicord.rest.BuildError } {
+    let id = sanguicord.rest.path_id(user.value)?
+    if !valid_hash(hash) { fail .InvalidPath }
+    sized("/avatars/$id/$hash", format, size)?
+}
+
+/// Build the CDN URL for a user's default Discord avatar.
+pub fn default_avatar(user: sanguicord.UserId, discriminator: str) -> str fails { sanguicord.rest.BuildError } {
+    let _ = sanguicord.rest.path_id(user.value)?
+    let index: u64 = if discriminator.is_empty() || discriminator == "0" {
+        (user.value >> 22) % 6
+    } else {
+        let parsed = std.num.parse_u64(discriminator) ?? fail .InvalidPayload
+        parsed % 5
+    }
+    "$BASE/embed/avatars/$index.png"
+}
+
+/// Build the CDN URL for a user's profile banner hash.
+pub fn user_banner(user: sanguicord.UserId, hash: str, format: ImageFormat, size: Option<u64>)
+    -> str fails { sanguicord.rest.BuildError } {
+    let id = sanguicord.rest.path_id(user.value)?
+    if !valid_hash(hash) { fail .InvalidPath }
+    sized("/banners/$id/$hash", format, size)?
+}
+
+/// Build the CDN URL for a guild member's per-server avatar hash.
+pub fn member_avatar(guild: sanguicord.GuildId, user: sanguicord.UserId, hash: str,
+    format: ImageFormat, size: Option<u64>) -> str fails { sanguicord.rest.BuildError } {
+    let gid = sanguicord.rest.path_id(guild.value)?
+    let uid = sanguicord.rest.path_id(user.value)?
+    if !valid_hash(hash) { fail .InvalidPath }
+    sized("/guilds/$gid/users/$uid/avatars/$hash", format, size)?
+}
+
+/// Build the CDN URL for a guild's icon hash.
+pub fn guild_icon(guild: sanguicord.GuildId, hash: str, format: ImageFormat, size: Option<u64>)
+    -> str fails { sanguicord.rest.BuildError } {
+    let id = sanguicord.rest.path_id(guild.value)?
+    if !valid_hash(hash) { fail .InvalidPath }
+    sized("/icons/$id/$hash", format, size)?
+}
+
+/// Build the CDN URL for a guild's banner hash.
+pub fn guild_banner(guild: sanguicord.GuildId, hash: str, format: ImageFormat, size: Option<u64>)
+    -> str fails { sanguicord.rest.BuildError } {
+    let id = sanguicord.rest.path_id(guild.value)?
+    if !valid_hash(hash) { fail .InvalidPath }
+    sized("/banners/$id/$hash", format, size)?
+}
+
+/// Build the CDN URL for a guild's invite splash hash.
+pub fn guild_splash(guild: sanguicord.GuildId, hash: str, format: ImageFormat, size: Option<u64>)
+    -> str fails { sanguicord.rest.BuildError } {
+    let id = sanguicord.rest.path_id(guild.value)?
+    if !valid_hash(hash) { fail .InvalidPath }
+    sized("/splashes/$id/$hash", format, size)?
+}
+
+/// Build the CDN URL for a role's custom icon hash.
+pub fn role_icon(role: sanguicord.RoleId, hash: str, format: ImageFormat, size: Option<u64>)
+    -> str fails { sanguicord.rest.BuildError } {
+    let id = sanguicord.rest.path_id(role.value)?
+    if !valid_hash(hash) { fail .InvalidPath }
+    sized("/role-icons/$id/$hash", format, size)?
+}
+
+/// Build the CDN URL for a custom emoji snowflake.
+pub fn emoji_url(emoji: sanguicord.EmojiId, animated: bool, size: Option<u64>)
+    -> str fails { sanguicord.rest.BuildError } {
+    let id = sanguicord.rest.path_id(emoji.value)?
+    let format: ImageFormat = if animated { .Gif } else { .Png }
+    sized("/emojis/$id", format, size)?
+}
+
+/// Build the CDN URL for a sticker snowflake.
+pub fn sticker_url(sticker: sanguicord.StickerId, format: ImageFormat) -> str fails { sanguicord.rest.BuildError } {
+    let id = sanguicord.rest.path_id(sticker.value)?
+    let ext = format.extension()
+    "$BASE/stickers/$id.$ext"
+}
+
+/// Build the CDN URL for an application's icon hash.
+pub fn application_icon(app: sanguicord.ApplicationId, hash: str, format: ImageFormat, size: Option<u64>)
+    -> str fails { sanguicord.rest.BuildError } {
+    let id = sanguicord.rest.path_id(app.value)?
+    if !valid_hash(hash) { fail .InvalidPath }
+    sized("/app-icons/$id/$hash", format, size)?
+}
+
+/// Build the CDN URL for a guild scheduled event's cover image hash.
+pub fn scheduled_event_cover(event: sanguicord.ScheduledEventId, hash: str, format: ImageFormat, size: Option<u64>)
+    -> str fails { sanguicord.rest.BuildError } {
+    let id = sanguicord.rest.path_id(event.value)?
+    if !valid_hash(hash) { fail .InvalidPath }
+    sized("/guild-events/$id/$hash", format, size)?
+}
+
+namespace sanguicord
+
+/// Build the user's custom avatar URL, falling back to their default Discord avatar.
+pub fn User.avatar_url(user: User, size: Option<u64>) -> str fails { sanguicord.rest.BuildError } {
+    if user.avatar is .Some(hash) {
+        let fmt: sanguicord.cdn.ImageFormat = if hash.starts_with("a_") { .Gif } else { .Png }
+        return sanguicord.cdn.user_avatar(user.id, hash, fmt, size)?
+    }
+    sanguicord.cdn.default_avatar(user.id, user.discriminator)?
+}
+
+/// Build the guild's icon URL if an icon hash is present.
+pub fn Guild.icon_url(guild: Guild, size: Option<u64>) -> Option<str> fails { sanguicord.rest.BuildError } {
+    let .Some(hash) = guild.icon else { return .None }
+    let fmt: sanguicord.cdn.ImageFormat = if hash.starts_with("a_") { .Gif } else { .Png }
+    .Some(sanguicord.cdn.guild_icon(guild.id, hash, fmt, size)?)
+}
+
+/// Build the custom emoji's CDN URL if it has an emoji snowflake ID.
+pub fn Emoji.url(emoji: Emoji, size: Option<u64>) -> Option<str> fails { sanguicord.rest.BuildError } {
+    let .Some(id) = emoji.id else { return .None }
+    .Some(sanguicord.cdn.emoji_url(id, emoji.animated, size)?)
+}

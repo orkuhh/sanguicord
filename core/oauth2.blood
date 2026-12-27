@@ -1,0 +1,447 @@
+namespace sanguicord.oauth2
+
+/// Discord OAuth2 authorization scopes for bots, webhooks, and user grants.
+@derive(Copy, Eq, Show)
+pub enum Scope {
+    Identify,
+    Email,
+    Connections,
+    Guilds,
+    GuildsJoin,
+    GuildsMembersRead,
+    Bot,
+    WebhookIncoming,
+    ApplicationsCommands,
+    ApplicationsCommandsPermissionsUpdate,
+    RoleConnectionsWrite,
+    ActivitiesRead,
+    ActivitiesWrite,
+    Voice,
+    DmChannelsRead,
+    RelationshipsRead,
+    OpenId,
+}
+
+/// Return the official wire string for a Discord OAuth2 scope.
+pub fn Scope.as_str(scope: Scope) -> str {
+    match scope {
+        .Identify => "identify",
+        .Email => "email",
+        .Connections => "connections",
+        .Guilds => "guilds",
+        .GuildsJoin => "guilds.join",
+        .GuildsMembersRead => "guilds.members.read",
+        .Bot => "bot",
+        .WebhookIncoming => "webhook.incoming",
+        .ApplicationsCommands => "applications.commands",
+        .ApplicationsCommandsPermissionsUpdate => "applications.commands.permissions.update",
+        .RoleConnectionsWrite => "role_connections.write",
+        .ActivitiesRead => "activities.read",
+        .ActivitiesWrite => "activities.write",
+        .Voice => "voice",
+        .DmChannelsRead => "dm_channels.read",
+        .RelationshipsRead => "relationships.read",
+        .OpenId => "openid",
+    }
+}
+
+/// How Discord's OAuth2 authorization screen handles previously granted consent.
+@derive(Copy, Eq, Show)
+pub enum Prompt { Consent, None }
+
+/// Compute an RFC 7636 PKCE `S256` code challenge from a 43-to-128-character code verifier.
+pub fn pkce_challenge(verifier: str) -> str fails { sanguicord.rest.BuildError } {
+    if verifier.len() < 43 || verifier.len() > 128 { fail .InvalidPayload }
+    for i in 0..verifier.len() {
+        let b = verifier.byte(i)
+        if !(b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z' || b >= '0' && b <= '9' ||
+            b == '-' || b == '.' || b == '_' || b == '~') { fail .InvalidPayload }
+    }
+    let digest = std.crypto.sha256(std.bytes.of_str(verifier).view_of())
+    base64url_encode(digest)
+}
+
+priv fn base64url_encode(data: [u8]) -> str {
+    let table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    let out = ""
+    let i: u64 = 0
+    while i < data.len() {
+        let b0 = data[i].to_u64()
+        let b1 = if i + 1 < data.len() { data[i + 1].to_u64() } else { 0u64 }
+        let b2 = if i + 2 < data.len() { data[i + 2].to_u64() } else { 0u64 }
+        let c0 = (b0 >> 2) & 63
+        let c1 = ((b0 & 3) << 4) | (b1 >> 4)
+        let c2 = ((b1 & 15) << 2) | (b2 >> 6)
+        let c3 = b2 & 63
+        out.push(table[c0..c0 + 1])
+        out.push(table[c1..c1 + 1])
+        if i + 1 < data.len() { out.push(table[c2..c2 + 1]) }
+        if i + 2 < data.len() { out.push(table[c3..c3 + 1]) }
+        i += 3
+    }
+    out
+}
+
+/// Fluent builder for Discord OAuth2 authorization URLs, supporting bot installs and PKCE user flows.
+pub struct AuthorizeUrl {
+    priv client_id: sanguicord.ApplicationId,
+    priv scopes: Vec<Scope> = [],
+    priv redirect_uri: Option<str> = .None,
+    priv response_type: Option<str> = .None,
+    priv state: Option<str> = .None,
+    priv prompt: Option<Prompt> = .None,
+    priv permissions: Option<u64> = .None,
+    priv guild_id: Option<sanguicord.GuildId> = .None,
+    priv disable_guild_select: bool = false,
+    priv integration_type: Option<sanguicord.IntegrationKind> = .None,
+    priv code_challenge: Option<str> = .None,
+}
+
+/// Start building an OAuth2 authorization URL for `client_id`.
+pub fn AuthorizeUrl.new(client_id: sanguicord.ApplicationId) -> AuthorizeUrl {
+    AuthorizeUrl { client_id }
+}
+
+/// Add a required OAuth2 scope to the authorization URL.
+pub fn AuthorizeUrl.scope(move b: AuthorizeUrl, scope: Scope) -> AuthorizeUrl {
+    if !b.scopes.contains(scope) { b.scopes.push(scope) }
+    b
+}
+
+/// Set the OAuth2 redirect URI registered in the Discord Developer Portal.
+pub fn AuthorizeUrl.redirect_uri(move b: AuthorizeUrl, uri: str) -> AuthorizeUrl {
+    b.redirect_uri = .Some(uri.clone())
+    b
+}
+
+/// Request an authorization code grant (`response_type=code`) for server-side or PKCE token exchange.
+pub fn AuthorizeUrl.code_grant(move b: AuthorizeUrl) -> AuthorizeUrl {
+    b.response_type = .Some("code")
+    b
+}
+
+/// Attach a CSRF protection `state` token to the authorization redirect.
+pub fn AuthorizeUrl.state(move b: AuthorizeUrl, value: str) -> AuthorizeUrl {
+    b.state = .Some(value.clone())
+    b
+}
+
+/// Control whether Discord re-prompts a user who has already authorized the scopes.
+pub fn AuthorizeUrl.prompt(move b: AuthorizeUrl, value: Prompt) -> AuthorizeUrl {
+    b.prompt = .Some(value)
+    b
+}
+
+/// Pre-fill requested bot permission bits when the `bot` scope is included.
+pub fn AuthorizeUrl.permissions(move b: AuthorizeUrl, bits: u64) -> AuthorizeUrl {
+    b.permissions = .Some(bits)
+    b
+}
+
+/// Pre-select a target guild in the Discord authorization screen.
+pub fn AuthorizeUrl.guild(move b: AuthorizeUrl, guild_id: sanguicord.GuildId, lock_selection: bool)
+    -> AuthorizeUrl {
+    b.guild_id = .Some(guild_id)
+    b.disable_guild_select = lock_selection
+    b
+}
+
+/// Select Guild Install (`0`) or User Install (`1`) installation context.
+pub fn AuthorizeUrl.integration_type(move b: AuthorizeUrl, kind: sanguicord.IntegrationKind) -> AuthorizeUrl {
+    b.integration_type = .Some(kind)
+    b
+}
+
+/// Attach a PKCE `S256` code challenge computed via `pkce_challenge(verifier)`.
+pub fn AuthorizeUrl.pkce(move b: AuthorizeUrl, challenge: str) -> AuthorizeUrl {
+    b.code_challenge = .Some(challenge.clone())
+    b
+}
+
+/// Validate parameters and build the complete `https://discord.com/oauth2/authorize?...` URL.
+pub fn AuthorizeUrl.build(b: AuthorizeUrl) -> str fails { sanguicord.rest.BuildError } {
+    let cid = sanguicord.rest.path_id(b.client_id.value)?
+    if b.scopes.is_empty() { fail .Empty }
+    let scope_names: Vec<str> = []
+    for s in b.scopes { scope_names.push(s.as_str()) }
+    let out = "https://discord.com/oauth2/authorize?client_id=$cid&scope=${sanguicord.rest.encode_segment(std.text.join(scope_names, " "))}"
+    if b.response_type is .Some(rt) {
+        out.push("&response_type=${sanguicord.rest.encode_segment(rt)}")
+    }
+    if b.redirect_uri is .Some(uri) {
+        if !(uri.starts_with("https://") || uri.starts_with("http://localhost") || uri.starts_with("http://127.0.0.1")) {
+            fail .InvalidUrl
+        }
+        out.push("&redirect_uri=${sanguicord.rest.encode_segment(uri)}")
+    }
+    if b.state is .Some(st) {
+        if st.is_empty() || st.len() > 512 { fail .InvalidPayload }
+        out.push("&state=${sanguicord.rest.encode_segment(st)}")
+    }
+    if b.prompt is .Some(pr) {
+        let p = match pr { .Consent => "consent", .None => "none" }
+        out.push("&prompt=$p")
+    }
+    if b.permissions is .Some(bits) { out.push("&permissions=$bits") }
+    if b.guild_id is .Some(gid) {
+        let g = sanguicord.rest.path_id(gid.value)?
+        out.push("&guild_id=$g")
+        if b.disable_guild_select { out.push("&disable_guild_select=true") }
+    }
+    if b.integration_type is .Some(kind) {
+        let code: u64 = match kind { .GuildInstall => 0, .UserInstall => 1 }
+        out.push("&integration_type=$code")
+    }
+    if b.code_challenge is .Some(ch) {
+        if ch.len() < 43 || ch.len() > 128 { fail .InvalidPayload }
+        out.push("&code_challenge=${sanguicord.rest.encode_segment(ch)}&code_challenge_method=S256")
+    }
+    out
+}
+
+/// Inputs for exchanging an authorization code for access and refresh tokens.
+pub struct CodeExchange {
+    pub client_id: sanguicord.ApplicationId,
+    pub client_secret: Option<str> = .None,
+    pub code: str,
+    pub redirect_uri: str,
+    pub code_verifier: Option<str> = .None,
+}
+
+/// Inputs for refreshing an OAuth2 access token using a refresh token.
+pub struct TokenRefresh {
+    pub client_id: sanguicord.ApplicationId,
+    pub client_secret: Option<str> = .None,
+    pub refresh_token: str,
+}
+
+/// Inputs for revoking an OAuth2 access or refresh token.
+pub struct TokenRevoke {
+    pub client_id: sanguicord.ApplicationId,
+    pub client_secret: Option<str> = .None,
+    pub token: str,
+    pub token_type_hint: Option<str> = .None,
+}
+
+/// Build a `POST /api/v10/oauth2/token` form request for an authorization code (confidential or public PKCE).
+pub fn exchange_code_request(spec: CodeExchange) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    let cid = sanguicord.rest.path_id(spec.client_id.value)?
+    if spec.code.is_empty() || spec.redirect_uri.is_empty() { fail .InvalidPayload }
+    if spec.client_secret is .None && spec.code_verifier is .None { fail .InvalidToken }
+    let fields: Vec<(str, str)> = [
+        ("client_id", cid),
+        ("grant_type", "authorization_code"),
+        ("code", spec.code.clone()),
+        ("redirect_uri", spec.redirect_uri.clone()),
+    ]
+    if spec.client_secret is .Some(secret) {
+        if secret.is_empty() { fail .InvalidToken }
+        fields.push(("client_secret", secret.clone()))
+    }
+    if spec.code_verifier is .Some(verifier) {
+        let _ = pkce_challenge(verifier)?
+        fields.push(("code_verifier", verifier.clone()))
+    }
+    sanguicord.rest.Request.endpoint(.Post, "/oauth2/token")?.with_form(fields)?
+}
+
+/// Build a `POST /api/v10/oauth2/token` form request to refresh an existing OAuth2 token.
+pub fn refresh_token_request(spec: TokenRefresh) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    let cid = sanguicord.rest.path_id(spec.client_id.value)?
+    if spec.refresh_token.is_empty() { fail .InvalidToken }
+    let fields: Vec<(str, str)> = [
+        ("client_id", cid),
+        ("grant_type", "refresh_token"),
+        ("refresh_token", spec.refresh_token.clone()),
+    ]
+    if spec.client_secret is .Some(secret) {
+        if secret.is_empty() { fail .InvalidToken }
+        fields.push(("client_secret", secret.clone()))
+    }
+    sanguicord.rest.Request.endpoint(.Post, "/oauth2/token")?.with_form(fields)?
+}
+
+/// Build a `POST /api/v10/oauth2/token` form request for a client credentials grant.
+pub fn client_credentials_request(client_id: sanguicord.ApplicationId, client_secret: str, scopes: Vec<Scope>)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    let cid = sanguicord.rest.path_id(client_id.value)?
+    if client_secret.is_empty() { fail .InvalidToken }
+    if scopes.is_empty() { fail .Empty }
+    let names: Vec<str> = []
+    for s in scopes { names.push(s.as_str()) }
+    let fields: Vec<(str, str)> = [
+        ("client_id", cid),
+        ("client_secret", client_secret.clone()),
+        ("grant_type", "client_credentials"),
+        ("scope", std.text.join(names, " ")),
+    ]
+    sanguicord.rest.Request.endpoint(.Post, "/oauth2/token")?.with_form(fields)?
+}
+
+/// Build a `POST /api/v10/oauth2/token/revoke` form request to revoke an access or refresh token.
+pub fn revoke_token_request(spec: TokenRevoke) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    let cid = sanguicord.rest.path_id(spec.client_id.value)?
+    if spec.token.is_empty() { fail .InvalidToken }
+    let fields: Vec<(str, str)> = [
+        ("client_id", cid),
+        ("token", spec.token.clone()),
+    ]
+    if spec.client_secret is .Some(secret) {
+        if secret.is_empty() { fail .InvalidToken }
+        fields.push(("client_secret", secret.clone()))
+    }
+    if spec.token_type_hint is .Some(hint) {
+        if hint != "access_token" && hint != "refresh_token" { fail .InvalidPayload }
+        fields.push(("token_type_hint", hint.clone()))
+    }
+    sanguicord.rest.Request.endpoint(.Post, "/oauth2/token/revoke")?.with_form(fields)?
+}
+
+/// Decoded OAuth2 token response returned by `POST /api/v10/oauth2/token`. Keep access and refresh tokens private.
+pub struct TokenResponse {
+    pub access_token: str,
+    pub token_type: str,
+    pub expires_in: u64,
+    pub refresh_token: Option<str> = .None,
+    pub scope: str,
+}
+
+/// Current OAuth2 authorization context returned by `GET /api/v10/oauth2/@me`.
+pub struct AuthorizationInfo {
+    pub application: sanguicord.Application,
+    pub scopes: Vec<str>,
+    pub expires: str,
+    pub user: Option<sanguicord.User> = .None,
+}
+
+/// Linked third-party account returned by `GET /api/v10/users/@me/connections`.
+pub struct UserConnection {
+    pub id: str,
+    pub name: str,
+    pub kind: str,
+    pub verified: bool,
+    pub visibility: u64,
+}
+
+/// Linked role connection metadata payload sent via `PUT /api/v10/users/@me/applications/{app}/role-connection`.
+pub struct RoleConnection {
+    pub platform_name: Option<str> = .None,
+    pub platform_username: Option<str> = .None,
+    pub metadata: Vec<(str, str)> = [],
+}
+
+/// Serialize a user role connection update into a REST request.
+pub fn update_role_connection_request(app: sanguicord.ApplicationId, conn: RoleConnection)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    let aid = sanguicord.rest.path_id(app.value)?
+    let obj = sanguicord.internal.Object.new()
+    if conn.platform_name is .Some(name) {
+        if name.len() > 50 { fail .TooLong }
+        obj.put("platform_name", name)
+    }
+    if conn.platform_username is .Some(uname) {
+        if uname.len() > 100 { fail .TooLong }
+        obj.put("platform_username", uname)
+    }
+    if !conn.metadata.is_empty() {
+        let meta = sanguicord.internal.Object.new()
+        for pair in conn.metadata {
+            let (k, v) = pair
+            if k.is_empty() || k.len() > 50 || v.len() > 100 { fail .InvalidPayload }
+            meta.put(k, v)
+        }
+        obj.node("metadata", meta.finish())
+    }
+    sanguicord.rest.Request.endpoint(.Put, "/users/@me/applications/$aid/role-connection")?.with_body(obj.finish())?
+}
+
+/// Options for adding an OAuth2 user to a guild via `PUT /guilds/{guild}/members/{user}` (`guilds.join`).
+pub struct GuildJoin {
+    pub access_token: str,
+    pub nick: Option<str> = .None,
+    pub roles: Vec<sanguicord.RoleId> = [],
+    pub mute: bool = false,
+    pub deaf: bool = false,
+}
+
+/// Build a bot-authenticated request adding a user with a `guilds.join` OAuth2 token to a guild.
+pub fn add_guild_member_request(guild: sanguicord.GuildId, user: sanguicord.UserId, join: GuildJoin)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if join.access_token.is_empty() { fail .InvalidToken }
+    let obj = sanguicord.internal.Object.new()
+    obj.put("access_token", join.access_token)
+    if join.nick is .Some(nick) {
+        if nick.trim().is_empty() || nick.len() > 32 { fail .InvalidPayload }
+        obj.put("nick", nick)
+    }
+    if !join.roles.is_empty() {
+        let ids: Vec<str> = []
+        for id in join.roles { ids.push(sanguicord.rest.path_id(id.value)?) }
+        obj.put("roles", ids)
+    }
+    if join.mute { obj.put("mute", true) }
+    if join.deaf { obj.put("deaf", true) }
+    sanguicord.rest.routes.add_guild_member(guild, user)?.with_body(obj.finish())?
+}
+
+/// Decode an OAuth2 token response from a REST response body.
+pub fn decode_token_response(response: sanguicord.rest.Response) -> TokenResponse
+    fails { sanguicord.rest.DecodeError } {
+    if response.body.is_empty() { fail .Empty }
+    let d = std.json.Cursor.new(response.body)
+    let access_token = d.field("access_token") ?? fail .InvalidResponse
+    let token_type = d.field("token_type") ?? fail .InvalidResponse
+    let expires_in = d.field("expires_in") ?? fail .InvalidResponse
+    let scope = d.field("scope") ?? fail .InvalidResponse
+    let refresh = d.opt_str("refresh_token") ?? fail .InvalidResponse
+    TokenResponse {
+        access_token: access_token.as_str() ?? fail .InvalidResponse,
+        token_type: token_type.as_str() ?? fail .InvalidResponse,
+        expires_in: expires_in.as_u64() ?? fail .InvalidResponse,
+        refresh_token: move refresh,
+        scope: scope.as_str() ?? fail .InvalidResponse,
+    }
+}
+
+/// Decode `GET /api/v10/oauth2/@me` authorization info from a REST response.
+pub fn decode_authorization(response: sanguicord.rest.Response) -> AuthorizationInfo
+    fails { sanguicord.rest.DecodeError } {
+    if response.body.is_empty() { fail .Empty }
+    let d = std.json.Cursor.new(response.body)
+    let app_cur = d.field("application") ?? fail .InvalidResponse
+    let application = sanguicord.gateway.application(app_cur) ?? fail .InvalidResponse
+    let scopes_cur = d.field("scopes") ?? fail .InvalidResponse
+    let scopes = scopes_cur.decode<Vec<str>>() ?? fail .InvalidResponse
+    let expires_cur = d.field("expires") ?? fail .InvalidResponse
+    let expires = expires_cur.as_str() ?? fail .InvalidResponse
+    let user_opt = d.opt_field("user") ?? fail .InvalidResponse
+    let user: Option<sanguicord.User> = if user_opt is .Some(uc) {
+        .Some(sanguicord.gateway.user(uc) ?? fail .InvalidResponse)
+    } else { .None }
+    AuthorizationInfo { application, scopes, expires, user }
+}
+
+/// Decode `GET /api/v10/users/@me/connections` from a REST response.
+pub fn decode_connections(response: sanguicord.rest.Response) -> Vec<UserConnection>
+    fails { sanguicord.rest.DecodeError } {
+    if response.body.is_empty() { fail .Empty }
+    let items = std.json.Cursor.new(response.body)
+    let out: Vec<UserConnection> = []
+    loop {
+        let next = items.next_elem() ?? fail .InvalidResponse
+        let .Some(item) = next else { break }
+        let id = item.field("id") ?? fail .InvalidResponse
+        let name = item.field("name") ?? fail .InvalidResponse
+        let kind = item.field("type") ?? fail .InvalidResponse
+        let verified = item.bool_or("verified", false) ?? fail .InvalidResponse
+        let visibility = item.u64_or("visibility", 0) ?? fail .InvalidResponse
+        out.push(UserConnection {
+            id: id.as_str() ?? fail .InvalidResponse,
+            name: name.as_str() ?? fail .InvalidResponse,
+            kind: kind.as_str() ?? fail .InvalidResponse,
+            verified,
+            visibility,
+        })
+    }
+    out
+}

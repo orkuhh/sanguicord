@@ -30,6 +30,8 @@ pub enum Error {
     RandomUnavailable,
     QueueFull,
     Cancelled,
+    Voice(sanguicord.voice.VoiceError),
+    UdpTransport,
 }
 
 priv fn request_error(err: http.ClientError) -> Error {
@@ -96,7 +98,11 @@ priv fn execute(auth: str, move unsigned: http.ClientRequest) -> sanguicord.rest
 }
 
 @derive(Copy, std.Json)
-priv struct StartLimit { remaining: u64 }
+priv struct StartLimit {
+    remaining: u64,
+    reset_after: u64 = 0,
+    max_concurrency: u64 = 1,
+}
 
 @derive(std.Json)
 priv struct Discovery {
@@ -105,19 +111,32 @@ priv struct Discovery {
     session_start_limit: StartLimit,
 }
 
-priv fn discovery(body: str, shard: Option<sanguicord.Shard>) -> Discovery fails { Error } {
+priv fn gateway_query(compression: sanguicord.GatewayCompression) -> str {
+    match compression {
+        .None => "?v=10&encoding=json",
+        .ZstdStream => "?v=10&encoding=json&compress=zstd-stream",
+    }
+}
+
+priv fn discovery_for(body: str, shard: Option<sanguicord.Shard>,
+    compression: sanguicord.GatewayCompression) -> Discovery fails { Error } {
     let response = std.json.decode<Discovery>(body) ?? fail .InvalidDiscovery
     if response.url != "wss://gateway.discord.gg" && response.url != "wss://gateway.discord.gg/" {
         fail .InvalidDiscovery
     }
     if response.session_start_limit.remaining == 0 { fail .NoSessions }
-    if response.shards == 0 { fail .InvalidDiscovery }
+    if response.shards == 0 || response.session_start_limit.max_concurrency == 0 { fail .InvalidDiscovery }
     if shard is .Some(selection) {
         if selection.index >= selection.count { fail .InvalidShard }
         if selection.count < response.shards { fail .ShardsRequired }
     } else if response.shards > 1 { fail .ShardsRequired }
-    response.url = "wss://gateway.discord.gg/?v=10&encoding=json"
+    let query = gateway_query(compression)
+    response.url = "wss://gateway.discord.gg/$query"
     response
+}
+
+priv fn discovery(body: str, shard: Option<sanguicord.Shard>) -> Discovery fails { Error } {
+    discovery_for(body, shard, .None)?
 }
 
 priv fn gateway_url(body: str) -> str fails { Error } { discovery(body, .None)?.url }
@@ -152,6 +171,10 @@ priv fn build_http(origin: str, request: sanguicord.rest.Request) -> http.Client
         let form = request.multipart() catch { e => fail .Build(e) }
         let body = unsigned.with_header("Content-Type", form.content_type) ?? fail .InvalidHeader
         unsigned = body.with_bytes_body(move form.bytes)
+    } else if request.form_body() is .Some(form_data) {
+        defer std.text.zeroize(mut form_data)
+        let body = unsigned.with_header("Content-Type", "application/x-www-form-urlencoded") ?? fail .InvalidHeader
+        unsigned = body.with_bytes_body(std.bytes.of_str(form_data))
     } else if !request.body.is_empty() { unsigned = unsigned.with_json_body(request.body) }
     if request.audit_reason() is .Some(reason) {
         unsigned = unsigned.with_header("X-Audit-Log-Reason", reason) ?? fail .InvalidHeader

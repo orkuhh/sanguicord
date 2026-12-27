@@ -84,12 +84,18 @@ pub fn RoleId.mention(id: RoleId) -> str { "<@&${id.value}>" }
 /// UTC milliseconds since the Unix epoch, using Discord's snowflake epoch.
 pub fn created_at_ms(snowflake: u64) -> u64 { (snowflake >> 22) + 1_420_070_400_000 }
 
+/// A Discord user account.
 pub struct User {
     pub id: UserId,
     pub username: str,
     pub bot: bool,
     pub global_name: Option<str> = .None,
     pub avatar: Option<str> = .None,
+    pub discriminator: str = "0",
+    pub system: bool = false,
+    pub banner: Option<str> = .None,
+    pub accent_color: Option<u64> = .None,
+    pub public_flags: u64 = 0,
 }
 
 pub fn User.display_name(user: User) -> str {
@@ -103,14 +109,22 @@ pub struct Ready {
     pub guild_ids: Vec<GuildId> = [],
 }
 
+/// Metadata for an incoming file attached to a message or modal upload.
 pub struct Attachment {
     pub id: AttachmentId,
     pub filename: str,
     pub url: str,
     pub size: u64,
     pub content_type: Option<str>,
+    pub description: Option<str> = .None,
+    pub width: Option<u64> = .None,
+    pub height: Option<u64> = .None,
+    pub ephemeral: bool = false,
+    pub duration_secs: Option<f64> = .None,
+    pub waveform: Option<str> = .None,
 }
 
+/// An incoming Discord message from Gateway dispatch or REST fetch.
 pub struct MessageCreate {
     pub id: MessageId,
     pub channel_id: ChannelId,
@@ -121,6 +135,15 @@ pub struct MessageCreate {
     pub pinned: bool = false,
     pub webhook_id: Option<WebhookId> = .None,
     pub reference: Option<MessageId> = .None,
+    pub reference_type: Option<u64> = .None,
+    pub reference_channel_id: Option<ChannelId> = .None,
+    pub reference_guild_id: Option<GuildId> = .None,
+    pub timestamp: Option<str> = .None,
+    pub edited_timestamp: Option<str> = .None,
+    pub tts: bool = false,
+    pub mention_everyone: bool = false,
+    pub mention_roles: Vec<RoleId> = [],
+    pub flags: u64 = 0,
     pub mentions: Vec<User> = [],
     pub attachments: Vec<Attachment> = [],
     pub member_roles: Vec<RoleId> = [],
@@ -128,6 +151,8 @@ pub struct MessageCreate {
 
 pub fn MessageCreate.is_dm(m: MessageCreate) -> bool { m.guild_id is .None }
 pub fn MessageCreate.is_bot(m: MessageCreate) -> bool { m.author.bot || m.webhook_id is .Some(_) }
+/// Check whether this message is a Discord forwarded message (reference type 1).
+pub fn MessageCreate.is_forward(m: MessageCreate) -> bool { m.reference_type == .Some(1) }
 
 /// An edit is a patch. An absent field must not overwrite previously cached data.
 pub struct MessageUpdate {
@@ -139,6 +164,8 @@ pub struct MessageUpdate {
     pub pinned: Option<bool>,
     pub attachments: Option<Vec<Attachment>>,
     pub mentions: Option<Vec<User>>,
+    pub edited_timestamp: Option<str> = .None,
+    pub flags: Option<u64> = .None,
 }
 
 @derive(Copy, Eq)
@@ -154,6 +181,7 @@ pub struct MessageDeleteBulk {
     pub guild_id: Option<GuildId>,
 }
 
+/// A Discord channel, DM, category, forum, or thread.
 pub struct Channel {
     pub id: ChannelId,
     pub guild_id: Option<GuildId> = .None,
@@ -164,10 +192,21 @@ pub struct Channel {
     pub nsfw: bool = false,
     pub overwrites: Vec<Overwrite> = [],
     pub position: i64 = 0,
+    pub rate_limit_per_user: u64 = 0,
+    pub bitrate: Option<u64> = .None,
+    pub user_limit: Option<u64> = .None,
+    pub rtc_region: Option<str> = .None,
+    pub last_message_id: Option<MessageId> = .None,
+    pub archived: bool = false,
+    pub locked: bool = false,
+    pub auto_archive_duration: Option<u64> = .None,
+    pub flags: u64 = 0,
+    pub applied_tags: Vec<u64> = [],
 }
 
 pub fn Channel.is_thread(c: Channel) -> bool { c.kind >= 10 && c.kind <= 12 }
 
+/// A guild role with permission bits and display settings.
 pub struct Role {
     pub id: RoleId,
     pub guild_id: GuildId,
@@ -176,11 +215,17 @@ pub struct Role {
     pub color: u64,
     pub position: i64,
     pub managed: bool,
+    pub hoist: bool = false,
+    pub mentionable: bool = false,
+    pub icon: Option<str> = .None,
+    pub unicode_emoji: Option<str> = .None,
+    pub flags: u64 = 0,
 }
 
 @derive(Copy, Eq)
 pub struct RoleDelete { pub guild_id: GuildId, pub role_id: RoleId }
 
+/// A member of a specific Discord guild.
 pub struct Member {
     pub guild_id: GuildId,
     pub user: User,
@@ -188,6 +233,11 @@ pub struct Member {
     pub roles: Vec<RoleId> = [],
     pub joined_at: Option<str> = .None,
     pub communication_disabled_until: Option<str> = .None,
+    pub avatar: Option<str> = .None,
+    pub banner: Option<str> = .None,
+    pub pending: bool = false,
+    pub premium_since: Option<str> = .None,
+    pub flags: u64 = 0,
 }
 
 pub fn Member.display_name(m: Member) -> str {
@@ -197,12 +247,24 @@ pub fn Member.display_name(m: Member) -> str {
 
 pub struct GuildUser { pub guild_id: GuildId, pub user: User }
 
+/// A Discord server (guild), including optional nested snapshots on GuildCreate.
 pub struct Guild {
     pub id: GuildId,
     pub name: str = "",
     pub owner_id: Option<UserId> = .None,
     pub unavailable: bool = false,
     pub member_count: Option<u64> = .None,
+    pub icon: Option<str> = .None,
+    pub banner: Option<str> = .None,
+    pub description: Option<str> = .None,
+    pub vanity_url_code: Option<str> = .None,
+    pub preferred_locale: str = "en-US",
+    pub premium_tier: u64 = 0,
+    pub premium_subscription_count: Option<u64> = .None,
+    pub verification_level: u64 = 0,
+    pub approximate_member_count: Option<u64> = .None,
+    pub approximate_presence_count: Option<u64> = .None,
+    pub features: Vec<str> = [],
     pub channels: Vec<Channel> = [],
     pub roles: Vec<Role> = [],
     pub members: Vec<Member> = [],
@@ -250,7 +312,7 @@ pub struct Presence {
     pub activities: Vec<str>,
 }
 
-@derive(Copy, Eq)
+/// A member's current voice channel connection state.
 pub struct VoiceState {
     pub guild_id: Option<GuildId>,
     pub user_id: UserId,
@@ -259,6 +321,11 @@ pub struct VoiceState {
     pub deaf: bool,
     pub self_mute: bool,
     pub self_deaf: bool,
+    pub session_id: Option<str> = .None,
+    pub suppress: bool = false,
+    pub self_stream: bool = false,
+    pub self_video: bool = false,
+    pub request_to_speak_timestamp: Option<str> = .None,
 }
 
 pub struct Pins {
@@ -267,11 +334,19 @@ pub struct Pins {
     pub last_pin_timestamp: Option<str>,
 }
 
+/// An invite code targeting a Discord channel or guild.
 pub struct Invite {
     pub code: str,
     pub channel_id: ChannelId,
     pub guild_id: Option<GuildId>,
     pub inviter: Option<User>,
+    pub uses: Option<u64> = .None,
+    pub max_uses: Option<u64> = .None,
+    pub max_age: Option<u64> = .None,
+    pub temporary: bool = false,
+    pub expires_at: Option<str> = .None,
+    pub approximate_member_count: Option<u64> = .None,
+    pub approximate_presence_count: Option<u64> = .None,
 }
 
 @derive(Copy, Eq)

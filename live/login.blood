@@ -8,7 +8,7 @@ priv fn connect(url: str, config: http.WsDialConfig) -> http.WsConn
 
 // A resume URL is server-supplied. Keep the token restricted to Discord's
 // Gateway hosts. Do not follow a supplied port, path, userinfo, or query.
-priv fn resume_url(url: str, original: str) -> str fails { Error } {
+priv fn resume_url_for(url: str, original: str, compression: sanguicord.GatewayCompression) -> str fails { Error } {
     if url == "wss://gateway.discord.gg" || url == "wss://gateway.discord.gg/" {
         return original.clone()
     }
@@ -21,7 +21,12 @@ priv fn resume_url(url: str, original: str) -> str fails { Error } {
         let c = base.byte(i)
         if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') { fail .InvalidDiscovery }
     }
-    "$base/?v=10&encoding=json"
+    let query = gateway_query(compression)
+    "$base/$query"
+}
+
+priv fn resume_url(url: str, original: str) -> str fails { Error } {
+    resume_url_for(url, original, .None)?
 }
 
 priv fn recovery(error: Error) -> sanguicord.gateway.Recovery {
@@ -64,7 +69,9 @@ priv fn gateway_worker(client: sanguicord.Client, token: Token, url: str, config
         if !resume && remaining == 0 { fail .NoSessions }
         endpoint = url.clone()
         if resume {
-            if session.ticket() is .Some(ticket) { endpoint = resume_url(ticket.url, url)? }
+            if session.ticket() is .Some(ticket) {
+                endpoint = resume_url_for(ticket.url, url, client.gateway.compression)?
+            }
         }
         let jitter = std.rand.below(1000) ?? fail .RandomUnavailable
         let wait = sanguicord.gateway.retry_delay_ms(attempts, jitter, resume)
@@ -95,7 +102,8 @@ pub fn check_login(intents: sanguicord.Intents, move token: Token) -> sanguicord
             },
         }
         let until = http.read_deadline(std.sys.Clock.now(), 30000)
-        let result = try next_dispatch(mut ws, mut session, token, intents, .{}, until)
+        let decoder = new_frame_decoder(.None)
+        let result = try next_dispatch(mut ws, mut decoder, mut session, token, intents, .{}, until)
         ws.close(http.WsClose.normal(), 1500)
         let event = result?
         let .Ready(ready) = move event else { fail .GatewayRead }
@@ -154,7 +162,7 @@ pub fn login(client: sanguicord.Client, move token: Token)
         std.sys.Stdio, std.sys.Dns, std.tasks.Tasks } fails { Error } {
     defer token.clear()
     provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
-        let info = discovery(discovery_body(token, API_ORIGIN)?, client.gateway.shard)?
+        let info = discovery_for(discovery_body(token, API_ORIGIN)?, client.gateway.shard, client.gateway.compression)?
         run_session(client, token, info.url, .{}, API_ORIGIN, info.session_start_limit.remaining)?
     }
 }

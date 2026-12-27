@@ -1,0 +1,157 @@
+namespace sanguicord
+
+/// Optional query flags when resolving an invite code.
+@derive(Copy, Eq)
+pub struct InviteQuery {
+    pub with_counts: bool = false,
+    pub with_expiration: bool = false,
+}
+
+/// Resolve an invite code with optional member counts and expiration timestamp.
+pub fn Invite.get(code: str, query: InviteQuery)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.invite_resolve(code)?
+        .query("with_counts", "${query.with_counts}")?
+        .query("with_expiration", "${query.with_expiration}")?
+}
+
+/// Revoke and delete an invite by its invite code.
+pub fn Invite.delete(code: str) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.invite_revoke(code)?
+}
+
+/// List all custom emojis configured in this guild.
+pub fn GuildId.emojis(guild: GuildId) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.list_guild_emojis(guild)?
+}
+
+/// Rename a custom guild emoji or update its allowed role list.
+pub fn GuildId.edit_emoji(guild: GuildId, emoji: EmojiId, name: str, roles: Option<Vec<RoleId>>)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if !fits(name, 32) { fail .InvalidEmoji }
+    let obj = object()
+    obj.put("name", name)
+    if roles is .Some(list) {
+        let ids: Vec<str> = []
+        for id in list { ids.push(sanguicord.rest.path_id(id.value)?) }
+        obj.put("roles", ids)
+    }
+    sanguicord.rest.routes.update_guild_emoji(guild, emoji)?.with_body(obj.finish())?
+}
+
+/// Permanently delete a custom emoji from this guild.
+pub fn GuildId.delete_emoji(guild: GuildId, emoji: EmojiId)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.delete_guild_emoji(guild, emoji)?
+}
+
+/// List all custom stickers configured in this guild.
+pub fn GuildId.stickers(guild: GuildId) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.list_guild_stickers(guild)?
+}
+
+/// Permanently delete a custom sticker from this guild.
+pub fn GuildId.delete_sticker(guild: GuildId, sticker: StickerId)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.delete_guild_sticker(guild, sticker)?
+}
+
+/// List all soundboard sounds uploaded to this guild.
+pub fn GuildId.soundboard_sounds(guild: GuildId) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.list_guild_soundboard_sounds(guild)?
+}
+
+/// Play a soundboard sound inside this voice channel, supplying `source_guild` for external sounds.
+pub fn ChannelId.send_soundboard_sound(channel: ChannelId, sound: SoundId, source_guild: Option<GuildId>)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    let obj = object()
+    obj.put("sound_id", sanguicord.rest.path_id(sound.value)?)
+    if source_guild is .Some(gid) {
+        obj.put("source_guild_id", sanguicord.rest.path_id(gid.value)?)
+    }
+    sanguicord.rest.routes.send_soundboard_sound(channel)?.with_body(obj.finish())?
+}
+
+/// Owner target for creating a test monetization entitlement (guild or user).
+@derive(Copy, Eq)
+pub enum EntitlementOwner { Guild(GuildId), User(UserId) }
+
+/// Query filters for listing application monetization entitlements.
+pub struct EntitlementQuery {
+    pub user_id: Option<UserId> = .None,
+    pub guild_id: Option<GuildId> = .None,
+    pub sku_ids: Vec<SkuId> = [],
+    pub before: Option<EntitlementId> = .None,
+    pub after: Option<EntitlementId> = .None,
+    pub limit: u64 = 100,
+    pub exclude_ended: bool = false,
+    pub exclude_deleted: bool = true,
+}
+
+/// List all monetization SKUs configured for this application.
+pub fn ApplicationId.skus(app: ApplicationId) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    let id = sanguicord.rest.path_id(app.value)?
+    sanguicord.rest.Request.endpoint(.Get, "/applications/$id/skus")?
+}
+
+/// List entitlements granted for this application matching the query filters (limit 1 to 100).
+pub fn ApplicationId.entitlements(app: ApplicationId, query: EntitlementQuery)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if query.limit == 0 || query.limit > 100 { fail .InvalidLimit }
+    let req = sanguicord.rest.routes.get_entitlements(app)?
+        .query("limit", "${query.limit}")?
+        .query("exclude_ended", "${query.exclude_ended}")?
+        .query("exclude_deleted", "${query.exclude_deleted}")?
+    if query.user_id is .Some(uid) { req = req.query("user_id", sanguicord.rest.path_id(uid.value)?)? }
+    if query.guild_id is .Some(gid) { req = req.query("guild_id", sanguicord.rest.path_id(gid.value)?)? }
+    if !query.sku_ids.is_empty() {
+        let ids: Vec<str> = []
+        for sid in query.sku_ids { ids.push(sanguicord.rest.path_id(sid.value)?) }
+        req = req.query("sku_ids", std.text.join(ids, ","))?
+    }
+    if query.before is .Some(id) { req = req.query("before", sanguicord.rest.path_id(id.value)?)? }
+    if query.after is .Some(id) { req = req.query("after", sanguicord.rest.path_id(id.value)?)? }
+    req
+}
+
+/// Create a test monetization entitlement for a guild or user without billing.
+pub fn ApplicationId.create_test_entitlement(app: ApplicationId, sku: SkuId, owner: EntitlementOwner)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    let obj = object()
+    obj.put("sku_id", sanguicord.rest.path_id(sku.value)?)
+    match owner {
+        .Guild(gid) => {
+            obj.put("owner_id", sanguicord.rest.path_id(gid.value)?)
+            obj.put("owner_type", 1u64)
+        },
+        .User(uid) => {
+            obj.put("owner_id", sanguicord.rest.path_id(uid.value)?)
+            obj.put("owner_type", 2u64)
+        },
+    }
+    sanguicord.rest.routes.create_entitlement(app)?.with_body(obj.finish())?
+}
+
+/// Delete a previously created test entitlement.
+pub fn ApplicationId.delete_test_entitlement(app: ApplicationId, entitlement: EntitlementId)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.delete_entitlement(app, entitlement)?
+}
+
+/// Mark a one-time consumable entitlement as consumed for its user.
+pub fn ApplicationId.consume_entitlement(app: ApplicationId, entitlement: EntitlementId)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.consume_entitlement(app, entitlement)?
+}
+
+/// List subscriptions for a monetization SKU, optionally filtered by user ID.
+pub fn SkuId.subscriptions(sku: SkuId, user_id: Option<UserId>, limit: u64,
+    before: Option<SubscriptionId>, after: Option<SubscriptionId>)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if limit == 0 || limit > 100 { fail .InvalidLimit }
+    let req = sanguicord.rest.routes.get_sku_subscriptions(sku)?.query("limit", "$limit")?
+    if user_id is .Some(uid) { req = req.query("user_id", sanguicord.rest.path_id(uid.value)?)? }
+    if before is .Some(id) { req = req.query("before", sanguicord.rest.path_id(id.value)?)? }
+    if after is .Some(id) { req = req.query("after", sanguicord.rest.path_id(id.value)?)? }
+    req
+}

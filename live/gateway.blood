@@ -59,7 +59,33 @@ priv fn write_frame(mut ws: http.WsConn, frame: str)
     ws.send_text(frame, deadline) ?? fail .GatewayWrite
 }
 
-priv fn read_frame(mut ws: http.WsConn, deadline: u64) -> Option<str>
+priv const MAX_ZSTD_FRAME_BYTES: u64 = 16_777_216
+
+priv struct FrameDecoder {
+    compression: sanguicord.GatewayCompression,
+    zstd: std.compress.zstd.Decoder,
+}
+
+priv fn new_frame_decoder(compression: sanguicord.GatewayCompression) -> FrameDecoder {
+    let opts = std.compress.zstd.DecodeOptions {
+        max_out: std.u64.MAX,
+        max_window: 8_388_608,
+        reject_large_window: false,
+    }
+    FrameDecoder { compression, zstd: std.compress.zstd.Decoder.with_options(opts) }
+}
+
+priv fn decode_binary_frame(mut d: FrameDecoder, bytes: [u8]) -> str fails { Error } {
+    if d.compression is .None { fail .UnexpectedBinary }
+    let out: Vec<u8> = []
+    let (consumed, produced) = d.zstd.push_bounded(bytes, MAX_ZSTD_FRAME_BYTES + 1, mut out) catch {
+        _ => fail .GatewayRead,
+    }
+    if consumed < bytes.len() || produced > MAX_ZSTD_FRAME_BYTES { fail .GatewayRead }
+    std.text.from_utf8(out) ?? fail .GatewayRead
+}
+
+priv fn read_frame(mut ws: http.WsConn, mut decoder: FrameDecoder, deadline: u64) -> Option<str>
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
     let event = ws.next_event(deadline) catch {
         http.WsConnError.Transport(.Timeout { .. }) => {
@@ -70,7 +96,7 @@ priv fn read_frame(mut ws: http.WsConn, deadline: u64) -> Option<str>
     }
     match move event {
         .Some(.Message(.Text(frame))) => .Some(move frame),
-        .Some(.Message(.Binary(_))) => fail .UnexpectedBinary,
+        .Some(.Message(.Binary(bytes))) => .Some(decode_binary_frame(mut decoder, bytes.view_of())?),
         .Some(.Closed(.Clean(.Status { code, .. }))) => fail .GatewayClosed { code },
         .Some(.Closed(.Clean(.NoStatus))) => fail .GatewayClosed { code: 1005 },
         .Some(.Closed(.Abnormal)) | .None => fail .GatewayClosed { code: 1006 },
@@ -129,7 +155,7 @@ priv fn new_session() -> sanguicord.gateway.Session
     sanguicord.gateway.Session.new(now_ms(), jitter)
 }
 
-priv fn next_dispatch(mut ws: http.WsConn, mut session: sanguicord.gateway.Session,
+priv fn next_dispatch(mut ws: http.WsConn, mut decoder: FrameDecoder, mut session: sanguicord.gateway.Session,
     token: Token, intents: sanguicord.Intents, settings: sanguicord.GatewayConfig, until: u64) -> sanguicord.Event
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
     loop {
@@ -138,7 +164,7 @@ priv fn next_dispatch(mut ws: http.WsConn, mut session: sanguicord.gateway.Sessi
         let due = session.tick(now_ms()) catch { e => fail .Gateway(e) }
         if due is .Some(payload) { write_frame(mut ws, payload)? }
         let deadline = std.num.min(until, session.deadline() * 1_000_000)
-        let .Some(frame) = read_frame(mut ws, deadline)? else { continue }
+        let .Some(frame) = read_frame(mut ws, mut decoder, deadline)? else { continue }
         let step = session.receive(frame, now_ms()) catch { e => fail .Gateway(e) }
         match move step {
             .None => (),
@@ -164,13 +190,14 @@ priv fn listen(client: sanguicord.Client, token: Token, move ws: http.WsConn,
     completed: std.sync.Channel<sanguicord.rest.Completion>, mut pending: u64)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
     fails { Error } {
-    let result = try drive(client, token, mut ws, mut session, mut ctx, queue, callbacks, completed, mut pending)
+    let decoder = new_frame_decoder(client.gateway.compression)
+    let result = try drive(client, token, mut ws, mut decoder, mut session, mut ctx, queue, callbacks, completed, mut pending)
     if result is .Ok(_) { ws.close(http.WsClose.normal(), 1500) }
     else { ws.abort() }
     result?
 }
 
-priv fn drive(client: sanguicord.Client, token: Token, mut ws: http.WsConn,
+priv fn drive(client: sanguicord.Client, token: Token, mut ws: http.WsConn, mut decoder: FrameDecoder,
     mut session: sanguicord.gateway.Session, mut ctx: sanguicord.Context,
     queue: std.sync.Channel<sanguicord.rest.Request>, callbacks: std.sync.Channel<sanguicord.rest.Request>,
     completed: std.sync.Channel<sanguicord.rest.Completion>, mut pending: u64)
@@ -199,7 +226,7 @@ priv fn drive(client: sanguicord.Client, token: Token, mut ws: http.WsConn,
         let until = if !ready { handshake } else if pending > 0 {
             http.read_deadline(std.sys.Clock.now(), 100)
         } else { std.u64.MAX }
-        let event = next_dispatch(mut ws, mut session, token, client.intents, client.gateway, until) catch {
+        let event = next_dispatch(mut ws, mut decoder, mut session, token, client.intents, client.gateway, until) catch {
             Error.ReadyTimeout if ready => continue,
             _ => ?,
         }

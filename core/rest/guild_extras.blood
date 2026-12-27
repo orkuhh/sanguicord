@@ -1,0 +1,258 @@
+namespace sanguicord
+
+/// Fetch the guild's onboarding configuration via `GET /guilds/{guild}/onboarding`.
+pub fn GuildId.onboarding(guild: GuildId) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.get_guilds_onboarding(guild)?
+}
+
+/// Replace the guild's onboarding configuration via `PUT /guilds/{guild}/onboarding`.
+pub fn GuildId.put_onboarding(guild: GuildId, cfg: GuildOnboarding)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if cfg.mode > 1 { fail .InvalidPayload }
+    let prompts_arr: Vec<str> = []
+    for p in cfg.prompts {
+        if p.title.trim().is_empty() || p.title.len() > 100 { fail .InvalidPayload }
+        let opts_arr: Vec<str> = []
+        for o in p.options {
+            if o.title.trim().is_empty() || o.title.len() > 50 { fail .InvalidPayload }
+            let o_obj = sanguicord.internal.Object.new()
+            if o.id is .Some(oid) { o_obj.put("id", oid) }
+            o_obj.put("title", o.title)
+            if o.description is .Some(desc) { o_obj.put("description", desc) }
+            let cids: Vec<str> = []
+            for cid in o.channel_ids { cids.push(sanguicord.rest.path_id(cid.value)?) }
+            o_obj.put("channel_ids", cids)
+            let rids: Vec<str> = []
+            for rid in o.role_ids { rids.push(sanguicord.rest.path_id(rid.value)?) }
+            o_obj.put("role_ids", rids)
+            if o.emoji is .Some(em) {
+                if em.id is .Some(eid) { o_obj.put("emoji_id", sanguicord.rest.path_id(eid.value)?) }
+                if em.name is .Some(ename) { o_obj.put("emoji_name", ename) }
+                if em.animated { o_obj.put("emoji_animated", true) }
+            }
+            opts_arr.push(o_obj.finish())
+        }
+        let p_obj = sanguicord.internal.Object.new()
+        if p.id is .Some(pid) { p_obj.put("id", pid) }
+        p_obj.put("type", p.kind)
+        p_obj.put("title", p.title)
+        p_obj.array("options", opts_arr)
+        p_obj.put("single_select", p.single_select)
+        p_obj.put("required", p.required)
+        p_obj.put("in_onboarding", p.in_onboarding)
+        prompts_arr.push(p_obj.finish())
+    }
+    let defaults: Vec<str> = []
+    for cid in cfg.default_channel_ids { defaults.push(sanguicord.rest.path_id(cid.value)?) }
+    let obj = sanguicord.internal.Object.new()
+    obj.array("prompts", prompts_arr)
+    obj.put("default_channel_ids", defaults)
+    obj.put("enabled", cfg.enabled)
+    obj.put("mode", cfg.mode)
+    sanguicord.rest.routes.put_guilds_onboarding(guild)?.with_body(obj.finish())?
+}
+
+/// Fetch the guild's welcome screen via `GET /guilds/{guild}/welcome-screen`.
+pub fn GuildId.welcome_screen(guild: GuildId) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.get_guild_welcome_screen(guild)?
+}
+
+/// Update the guild's welcome screen via `PATCH /guilds/{guild}/welcome-screen`.
+pub fn GuildId.edit_welcome_screen(guild: GuildId, enabled: Option<bool>, screen: WelcomeScreen)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if screen.welcome_channels.len() > 5 { fail .TooLong }
+    let obj = sanguicord.internal.Object.new()
+    if enabled is .Some(v) { obj.put("enabled", v) }
+    if screen.description is .Some(desc) {
+        if desc.len() > 140 { fail .TooLong }
+        obj.put("description", desc)
+    }
+    if !screen.welcome_channels.is_empty() {
+        let arr: Vec<str> = []
+        for ch in screen.welcome_channels {
+            if ch.description.trim().is_empty() || ch.description.len() > 50 { fail .InvalidPayload }
+            let item = sanguicord.internal.Object.new()
+            item.put("channel_id", sanguicord.rest.path_id(ch.channel_id.value)?)
+            item.put("description", ch.description)
+            if ch.emoji_id is .Some(eid) { item.put("emoji_id", sanguicord.rest.path_id(eid.value)?) }
+            if ch.emoji_name is .Some(ename) { item.put("emoji_name", ename) }
+            arr.push(item.finish())
+        }
+        obj.array("welcome_channels", arr)
+    }
+    sanguicord.rest.routes.update_guild_welcome_screen(guild)?.with_body(obj.finish())?
+}
+
+/// Fetch guild widget settings via `GET /guilds/{guild}/widget`.
+pub fn GuildId.widget_settings(guild: GuildId) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.get_guild_widget_settings(guild)?
+}
+
+/// Update guild widget visibility and invite channel via `PATCH /guilds/{guild}/widget`.
+pub fn GuildId.edit_widget_settings(guild: GuildId, settings: WidgetSettings)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    let obj = sanguicord.internal.Object.new()
+    obj.put("enabled", settings.enabled)
+    if settings.channel_id is .Some(cid) {
+        obj.put("channel_id", sanguicord.rest.path_id(cid.value)?)
+    } else {
+        obj.node("channel_id", "null")
+    }
+    sanguicord.rest.routes.update_guild_widget_settings(guild)?.with_body(obj.finish())?
+}
+
+/// Fetch the guild's public JSON widget summary via `GET /guilds/{guild}/widget.json`.
+pub fn GuildId.widget_json(guild: GuildId) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.get_guild_widget(guild)?
+}
+
+/// Fetch the guild's custom vanity invite URL and use count via `GET /guilds/{guild}/vanity-url`.
+pub fn GuildId.vanity_url(guild: GuildId) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.get_guild_vanity_url(guild)?
+}
+
+/// Fetch a public guild template by code via `GET /guilds/templates/{code}`.
+pub fn GuildTemplate.get(code: str) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.get_guild_template(code)?
+}
+
+/// List all templates configured on this guild via `GET /guilds/{guild}/templates`.
+pub fn GuildId.templates(guild: GuildId) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.list_guild_templates(guild)?
+}
+
+/// Create a reusable guild template via `POST /guilds/{guild}/templates`.
+pub fn GuildId.create_template(guild: GuildId, name: str, description: Option<str>)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if name.trim().is_empty() || name.len() > 100 { fail .InvalidPayload }
+    let obj = sanguicord.internal.Object.new()
+    obj.put("name", name)
+    if description is .Some(desc) {
+        if desc.len() > 120 { fail .TooLong }
+        obj.put("description", desc)
+    }
+    sanguicord.rest.routes.create_guild_template(guild)?.with_body(obj.finish())?
+}
+
+/// Sync a guild template to the guild's current state via `PUT /guilds/{guild}/templates/{code}`.
+pub fn GuildId.sync_template(guild: GuildId, code: str)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.sync_guild_template(guild, code)?
+}
+
+/// Edit a guild template's name or description via `PATCH /guilds/{guild}/templates/{code}`.
+pub fn GuildId.edit_template(guild: GuildId, code: str, name: Option<str>, description: Option<str>)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if name is .None && description is .None { fail .Empty }
+    let obj = sanguicord.internal.Object.new()
+    if name is .Some(n) {
+        if n.trim().is_empty() || n.len() > 100 { fail .InvalidPayload }
+        obj.put("name", n)
+    }
+    if description is .Some(d) {
+        if d.len() > 120 { fail .TooLong }
+        obj.put("description", d)
+    }
+    sanguicord.rest.routes.update_guild_template(guild, code)?.with_body(obj.finish())?
+}
+
+/// Delete a guild template via `DELETE /guilds/{guild}/templates/{code}`.
+pub fn GuildId.delete_template(guild: GuildId, code: str)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.delete_guild_template(guild, code)?
+}
+
+/// Bulk-reorder guild channels and category parents via `PATCH /guilds/{guild}/channels`.
+pub fn GuildId.reorder_channels(guild: GuildId, positions: Vec<ChannelPosition>)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if positions.is_empty() { fail .Empty }
+    let arr: Vec<str> = []
+    for p in positions {
+        let item = sanguicord.internal.Object.new()
+        item.put("id", sanguicord.rest.path_id(p.id.value)?)
+        if p.position is .Some(pos) { item.put("position", pos) }
+        if p.lock_permissions is .Some(lock) { item.put("lock_permissions", lock) }
+        if p.parent_id is .Some(pid) { item.put("parent_id", sanguicord.rest.path_id(pid.value)?) }
+        arr.push(item.finish())
+    }
+    sanguicord.rest.routes.bulk_update_guild_channels(guild)?.with_body("[${std.text.join(arr, ",")}]")?
+}
+
+/// Bulk-reorder guild role hierarchy positions via `PATCH /guilds/{guild}/roles`.
+pub fn GuildId.reorder_roles(guild: GuildId, positions: Vec<RolePosition>)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if positions.is_empty() { fail .Empty }
+    let arr: Vec<str> = []
+    for p in positions {
+        let item = sanguicord.internal.Object.new()
+        item.put("id", sanguicord.rest.path_id(p.id.value)?)
+        item.put("position", p.position)
+        arr.push(item.finish())
+    }
+    sanguicord.rest.routes.bulk_update_guild_roles(guild)?.with_body("[${std.text.join(arr, ",")}]")?
+}
+
+/// List voice regions available to this guild (including VIP regions) via `GET /guilds/{guild}/regions`.
+pub fn GuildId.voice_regions(guild: GuildId) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.list_guild_voice_regions(guild)?
+}
+
+/// List global Discord voice regions via `GET /voice/regions`.
+pub fn VoiceRegion.list() -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.list_voice_regions()?
+}
+
+/// List application-owned emojis via `GET /applications/{app}/emojis`.
+pub fn ApplicationId.emojis(app: ApplicationId) -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.list_application_emojis(app)?
+}
+
+/// Upload a new application-owned emoji (base64 data URI) via `POST /applications/{app}/emojis`.
+pub fn ApplicationId.create_emoji(app: ApplicationId, name: str, image_data_uri: str)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if name.len() < 2 || name.len() > 32 { fail .InvalidEmoji }
+    if !image_data_uri.starts_with("data:image/") { fail .InvalidPayload }
+    let obj = sanguicord.internal.Object.new()
+    obj.put("name", name)
+    obj.put("image", image_data_uri)
+    sanguicord.rest.routes.create_application_emoji(app)?.with_body(obj.finish())?
+}
+
+/// Rename an application-owned emoji via `PATCH /applications/{app}/emojis/{emoji}`.
+pub fn ApplicationId.edit_emoji(app: ApplicationId, emoji_id: EmojiId, name: str)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if name.len() < 2 || name.len() > 32 { fail .InvalidEmoji }
+    let obj = sanguicord.internal.Object.new()
+    obj.put("name", name)
+    sanguicord.rest.routes.update_application_emoji(app, emoji_id)?.with_body(obj.finish())?
+}
+
+/// Delete an application-owned emoji via `DELETE /applications/{app}/emojis/{emoji}`.
+pub fn ApplicationId.delete_emoji(app: ApplicationId, emoji_id: EmojiId)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.delete_application_emoji(app, emoji_id)?
+}
+
+/// Fetch registered Linked Roles metadata records via `GET /applications/{app}/role-connections/metadata`.
+pub fn ApplicationId.role_connection_metadata(app: ApplicationId)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    sanguicord.rest.routes.get_application_role_connections_metadata(app)?
+}
+
+/// Register up to 5 Linked Roles metadata records via `PUT /applications/{app}/role-connections/metadata`.
+pub fn ApplicationId.update_role_connection_metadata(app: ApplicationId, records: Vec<RoleConnectionMetadata>)
+    -> sanguicord.rest.Request fails { sanguicord.rest.BuildError } {
+    if records.len() > 5 { fail .TooLong }
+    let arr: Vec<str> = []
+    for r in records {
+        if r.key.is_empty() || r.key.len() > 50 || r.name.is_empty() || r.name.len() > 100 ||
+            r.description.is_empty() || r.description.len() > 200 { fail .InvalidPayload }
+        let obj = sanguicord.internal.Object.new()
+        obj.put("type", r.kind.code())
+        obj.put("key", r.key)
+        obj.put("name", r.name)
+        obj.put("description", r.description)
+        arr.push(obj.finish())
+    }
+    sanguicord.rest.routes.update_application_role_connections_metadata(app)?.with_body("[${std.text.join(arr, ",")}]")?
+}
