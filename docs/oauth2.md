@@ -50,4 +50,4 @@ pub fn fetch_user_profile(move raw_token: str)
 
 For serverless or Gateway-free bots configured with an Interactions Endpoint URL in the Discord Developer Portal, [`core/interactions/webhook.blood`](../core/interactions/webhook.blood) verifies `X-Signature-Ed25519` and `X-Signature-Timestamp` headers, responds to Discord `PING` (type `1`) with `{"type":1}`, and routes slash commands, buttons, select menus, autocomplete and modals through your existing `Client` handlers.
 
-[`serve_interactions`](../live/interactions_server.blood) runs a native HTTP server that handles incoming interaction POSTs and forwards any deferred follow-ups asynchronously. See the complete opt-in entry point in [webhook_server.blood](../examples/webhook_server.blood).
+[`serve_interactions`](../live/interactions_server.blood) (and [`serve_interactions_until`](../live/interactions_server.blood) for cooperative `Atomic<bool>` shutdown) runs a native HTTP server that handles incoming interaction POSTs and forwards any deferred follow-ups asynchronously. See the complete opt-in entry point in [webhook_server.blood](../examples/webhook_server.blood).

@@ -27,17 +27,16 @@ test "interactions http server verifies ed25519 answers ping and dispatches slas
             let stop = std.sync.Atomic.new<bool>(false)
             scope {
                 let server = fork {
-                    let listeners = [listener.borrow()]
-                    let key = pub_hex.clone()
-                    try http.serve_sharded_until(listeners, stop, 10,
-                        { _ =>
-                            let bot = sanguicord.Client.new(.{})
-                            bot.command(sanguicord.Command.slash("hello", "Greet")) { move i =>
-                                i.ephemeral("Hi ${i.user.username}!")
-                            }
-                            InteractionsHandler.new(move bot, InteractionsServerConfig { public_key_hex: key.clone() })
-                        },
-                        { move h => h.release() },
+                    let bot = sanguicord.Client.new(.{})
+                    bot.command(sanguicord.Command.slash("hello", "Greet")) { move i =>
+                        i.ephemeral("Hi ${i.user.username}!")
+                    }
+                    try serve_interactions_until(
+                        listener,
+                        move bot,
+                        InteractionsServerConfig { public_key_hex: pub_hex.clone() },
+                        stop,
+                        10,
                     )
                 }
                 let check = try {

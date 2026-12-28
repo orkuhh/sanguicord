@@ -14,6 +14,21 @@ export const blood = args => execFileSync('blood', args, {
 })
 export const short = name => name.replace(/^sanguicord\./, '')
 
+function localSig(text, symbol) {
+  const namespaces = [...text.matchAll(/^namespace\s+([\w.]+)/gm)]
+    .map(m => m[1])
+    .sort((a, b) => b.length - a.length)
+  for (const ns of namespaces) {
+    if (symbol.name.startsWith(ns + '.')) {
+      return symbol.sig.replace(
+        new RegExp('^(pub (?:(?:linear|shareable) )?' + symbol.kind + ' )' + ns.replaceAll('.', '\\.') + '\\.'),
+        '$1'
+      )
+    }
+  }
+  return symbol.sig
+}
+
 // The compiler owns names, visibility, argument types, effects and return types.
 // Keep public field declarations, enum variants and source anchors alongside them.
 function definition(text, symbol) {
@@ -88,9 +103,10 @@ export function catalog(files) {
   const map = JSON.parse(blood(['map','--json','--sig','--docs','core/','live/','--limit','10000']))
   if (map.skipped) throw new Error('Blood truncated the symbol index')
   const api = map.sigs.filter(s => s.visibility === 'pub' && s.kind !== 'impl')
-    .map(s => ({
-      name: short(s.name), file:s.file, kind:s.kind, sig:s.sig, ...definition(files[s.file],s)
-    })).sort((a,b) => a.name.localeCompare(b.name, 'en'))
+    .map(s => {
+      const sig = localSig(files[s.file], s)
+      return { name: short(s.name), file: s.file, kind: s.kind, sig, ...definition(files[s.file], {...s, sig}) }
+    }).sort((a,b) => a.name.localeCompare(b.name, 'en'))
   const lookup = new Map(api.map(row => [row.name, row]))
   if (lookup.size !== api.length) throw new Error('Duplicate symbol')
   const events = []

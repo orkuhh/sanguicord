@@ -41,13 +41,13 @@ From the workspace root, run `blood pkg lock`, `blood check` and `blood build my
 
 ## Consume a Git revision
 
-In a separate project, pin both packages to the **same commit** of [Sanguicord](https://github.com/orkuhh/sanguicord). The example below uses [`3e042ad`](https://github.com/orkuhh/sanguicord/commit/3e042ad3eb425516d4d558aa36ee701311767a08) (`v0.2.0`) with Blood 0.0.25. To update, replace both revisions with the full 40-character ID of the new commit. The `path` fields select the two members of the source workspace.
+In a separate project, pin both packages to the **same commit** of [Sanguicord](https://github.com/orkuhh/sanguicord). The example below targets Blood 0.0.26; replace both revisions with the full 40-character ID of the commit you want to consume (shown here with [`3e042ad`](https://github.com/orkuhh/sanguicord/commit/3e042ad3eb425516d4d558aa36ee701311767a08)). The `path` fields select the two members of the source workspace.
 
 ```blood
 Package {
     name: "mybot"
     entry: "mybot.main"
-    toolchain: "0.0.25"
+    toolchain: "0.0.26"
     deps: [
         Dep {
             name: "sanguicord"

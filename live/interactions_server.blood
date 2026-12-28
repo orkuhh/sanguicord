@@ -127,6 +127,31 @@ impl http.Handler for InteractionsHandler {
     }
 }
 
+/// Serve inbound Discord HTTP interactions on an already-bound TCP listener until `stop` becomes true or the enclosing scope is cancelled.
+pub fn serve_interactions_until(listener: std.os.Fd, move client: sanguicord.Client,
+    config: InteractionsServerConfig, stop: std.sync.Atomic<bool>, poll_ms: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Net.set_nonblocking(listener, true)?
+    let max_body = config.max_body
+    let max_conns = config.max_connections
+    let handler = InteractionsHandler.new(move client, config)
+    defer handler.release()
+    let raw = listener.borrow().raw_fd()
+    let sockets = http.SocketTransport { listener: raw }
+    let reactor = http.Reactor.open(http.Config { max_body }, raw, max_conns)?
+    defer reactor.close_sockets(sockets)
+    let date = http.DateCache.new()
+    let ms = std.sys.Clock.now() / 1_000_000
+    let cap_ms = if poll_ms == 0 { 10u64 } else { poll_ms }
+    while !stop.load(.Acquire) && !std.tasks.scope_cancelled() {
+        reactor.wait_capped(ms, cap_ms)?
+        if stop.load(.Acquire) || std.tasks.scope_cancelled() { break }
+        let now = date.now()
+        reactor.dispatch_with_sockets(sockets, mut handler, now)?
+        ms = now.ms
+    }
+}
+
 /// Serve inbound Discord HTTP interactions on an already-bound TCP listener (terminate TLS at your reverse proxy).
 pub fn serve_interactions_on(listener: std.os.Fd, move client: sanguicord.Client,
     config: InteractionsServerConfig)

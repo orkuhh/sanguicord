@@ -6,7 +6,7 @@ Start with a local replay, then connect a test bot when you’re ready. See the 
 
 ## Run locally
 
-The [workspace](../workspace.blood) pins [Blood **0.0.25**](https://github.com/anomalyco/blood/releases/tag/v0.0.25). Follow [Blood’s installation instructions](https://github.com/anomalyco/blood/tree/v0.0.25/tools/install) for your platform. If you already have another version installed, see [how to install a second toolchain](https://github.com/anomalyco/blood/blob/v0.0.25/docs/releasing.md#use-a-release-in-another-repository). On Windows, use the per-version installer path so other workspaces can keep their compiler.
+The [workspace](../workspace.blood) pins [Blood **0.0.26**](https://github.com/anomalyco/blood/releases/tag/v0.0.26). Follow [Blood’s installation instructions](https://github.com/anomalyco/blood/tree/v0.0.26/tools/install) for your platform. If you already have another version installed, see [how to install a second toolchain](https://github.com/anomalyco/blood/blob/v0.0.26/docs/releasing.md#use-a-release-in-another-repository). On Windows, use the per-version installer path so other workspaces can keep their compiler.
 
 Windows x64 needs Clang 16+, `lld-link`, the MSVC C++ Build Tools, and Windows SDK. This checkout was tested with Clang 23.1.7 on Windows and Clang 18 on Ubuntu 24.04. Open a new PowerShell window after installation.
 
@@ -17,7 +17,7 @@ git clone https://github.com/orkuhh/sanguicord.git
 cd sanguicord
 ```
 
-Run `blood --version` from the repository root to confirm that the workspace selects 0.0.25. Fetch the five locked first-party packages, then run the checks and offline example. The `lld-link` check is specific to Windows.
+Run `blood --version` from the repository root to confirm that the workspace selects 0.0.26. Fetch the five locked first-party packages, then run the checks and offline example. The `lld-link` check is specific to Windows.
 
 ```powershell
 blood --version
