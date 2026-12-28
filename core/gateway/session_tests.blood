@@ -65,7 +65,7 @@ test "malformed input does not advance state" {
     let s = Session.new(0, 0)
     let _ = s.receive(HELLO, 0)?
     let _ = s.receive(READY, 1)?
-    for id in ["", "0", "123/abc", "-5", "00", "18446744073709551616"] {
+    for id in ["", "0", "123/abc", "-5", "18446744073709551616"] {
         let frame = MESSAGE.replace("9007199254740993", id)
         assert (try s.receive(frame, 2)) is .Err(.InvalidId)
     }

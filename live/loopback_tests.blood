@@ -277,7 +277,7 @@ priv fn fixture(listener: std.os.Fd, root: Vec<u8>, validity: tls.CertValidity, 
         upgrade_path(mut ws, "/?v=10&encoding=json&compress=zstd-stream", until)?
         let enc = std.compress.zstd.Encoder.new()
         let pending = std.bytes.Bytes.new()
-        emit_zstd(mut ws, mut enc, r#"{"op":10,"d":{"heartbeat_interval":1500}}"#, until)?
+        emit_zstd(mut ws, mut enc, r#"{"op":10,"d":{"heartbeat_interval":500}}"#, until)?
         let login_frame = next_text(mut ws, mut pending, until)?
         if !(check_identify(login_frame) ?? false) { fail .BadIdentify }
         if next_text(mut ws, mut pending, until)? != r#"{"op":1,"d":null}"# { fail .BadHeartbeat }
@@ -293,7 +293,7 @@ priv fn fixture(listener: std.os.Fd, root: Vec<u8>, validity: tls.CertValidity, 
     }
     upgrade_path(mut ws, "/?v=10&encoding=json", until)?
     let pending = std.bytes.Bytes.new()
-    emit(mut ws, r#"{"op":10,"d":{"heartbeat_interval":1500}}"#, until)?
+    emit(mut ws, r#"{"op":10,"d":{"heartbeat_interval":500}}"#, until)?
     let login_frame = next_text(mut ws, mut pending, until)?
     if !(check_identify(login_frame) ?? false) { fail .BadIdentify }
     if scenario is .DisallowedIntent {
@@ -326,7 +326,7 @@ priv fn fixture(listener: std.os.Fd, root: Vec<u8>, validity: tls.CertValidity, 
     if scenario is .Buckets {
         let start = std.sys.Clock.now()
         respond(mut first, "429 Too Many Requests", "X-RateLimit-Bucket: posts\r\n",
-            r#"{"retry_after":0.6,"global":false}"#, until)?
+            r#"{"retry_after":0.25,"global":false}"#, until)?
         emit(mut ws, r#"{"op":0,"s":4,"t":"MESSAGE_CREATE","d":{"id":"99","channel_id":"43","author":{"id":"4","username":"Ada"},"content":"!ping"}}"#, until)?
         let other = accept_tls(listener, server, 4, until)?
         defer other.close_before(0)
@@ -335,7 +335,7 @@ priv fn fixture(listener: std.os.Fd, root: Vec<u8>, validity: tls.CertValidity, 
         let retry = accept_tls(listener, server, 5, until)?
         defer retry.close_before(0)
         if check_post(mut retry, 42, until)? != original { fail .BadReply }
-        if std.sys.Clock.now() - start < 599_000_000 { fail .BadReply }
+        if std.sys.Clock.now() - start < 249_000_000 { fail .BadReply }
         respond(mut retry, "200 OK", "", "{}", until)?
         emit(mut ws, r#"{"op":7,"d":null}"#, until)?
         return

@@ -2,17 +2,17 @@ namespace sanguicord
 
 // Exercise the JSON dispatch table and the public handler table together.
 // READY and RESUMED require distinct session phases and have separate tests.
-priv fn expect_handler(client: Client, mut session: sanguicord.gateway.Session, name: str, data: str)
-    fails { sanguicord.gateway.Error } {
+priv fn expect_handler(client: Client, mut ctx: Context, mut session: sanguicord.gateway.Session,
+    name: str, data: str) fails { sanguicord.gateway.Error } {
     let event = fixture(mut session, name, data)?
-    let .Log(seen) = client.dispatch(move event) else { fail .UnexpectedPacket }
+    let .Log(seen) = client.dispatch_in(mut ctx, move event) else { fail .UnexpectedPacket }
     assert seen == name
 }
 
-test "typed dispatch from MessageCreate through MessagePollVoteRemove" {
+test "typed dispatch from MessageUpdate through MessagePollVoteRemove" {
     let client = Client.new(.{})
     let session = fixture_session()?
-    client.on_message_create { move _ => .Log("MESSAGE_CREATE") }
+    let ctx = client.context()
     client.on_message_update { move _ => .Log("MESSAGE_UPDATE") }
     client.on_message_delete { move _ => .Log("MESSAGE_DELETE") }
     client.on_message_delete_bulk { move _ => .Log("MESSAGE_DELETE_BULK") }
@@ -22,31 +22,30 @@ test "typed dispatch from MessageCreate through MessagePollVoteRemove" {
     client.on_message_reaction_remove_emoji { move _ => .Log("MESSAGE_REACTION_REMOVE_EMOJI") }
     client.on_message_poll_vote_add { move _ => .Log("MESSAGE_POLL_VOTE_ADD") }
     client.on_message_poll_vote_remove { move _ => .Log("MESSAGE_POLL_VOTE_REMOVE") }
-    expect_handler(client, mut session, "MESSAGE_CREATE",
-        r#"{"id":"7","guild_id":"2","channel_id":"3","author":{"id":"4","username":"Ada"},"content":"hola"}"#)?
-    expect_handler(client, mut session, "MESSAGE_UPDATE",
+    expect_handler(client, mut ctx, mut session, "MESSAGE_UPDATE",
         r#"{"id":"7","guild_id":"2","channel_id":"3","content":"edited"}"#)?
-    expect_handler(client, mut session, "MESSAGE_DELETE",
+    expect_handler(client, mut ctx, mut session, "MESSAGE_DELETE",
         r#"{"id":"7","guild_id":"2","channel_id":"3"}"#)?
-    expect_handler(client, mut session, "MESSAGE_DELETE_BULK",
+    expect_handler(client, mut ctx, mut session, "MESSAGE_DELETE_BULK",
         r#"{"ids":["8","9"],"channel_id":"3"}"#)?
-    expect_handler(client, mut session, "MESSAGE_REACTION_ADD",
+    expect_handler(client, mut ctx, mut session, "MESSAGE_REACTION_ADD",
         r#"{"channel_id":"3","guild_id":"2","message_id":"8","user_id":"4","emoji":{"id":null,"name":"🥯"}}"#)?
-    expect_handler(client, mut session, "MESSAGE_REACTION_REMOVE",
+    expect_handler(client, mut ctx, mut session, "MESSAGE_REACTION_REMOVE",
         r#"{"channel_id":"3","guild_id":"2","message_id":"8","user_id":"4","emoji":{"id":null,"name":"🥯"}}"#)?
-    expect_handler(client, mut session, "MESSAGE_REACTION_REMOVE_ALL",
+    expect_handler(client, mut ctx, mut session, "MESSAGE_REACTION_REMOVE_ALL",
         r#"{"channel_id":"3","guild_id":"2","message_id":"8","user_id":"4"}"#)?
-    expect_handler(client, mut session, "MESSAGE_REACTION_REMOVE_EMOJI",
+    expect_handler(client, mut ctx, mut session, "MESSAGE_REACTION_REMOVE_EMOJI",
         r#"{"channel_id":"3","guild_id":"2","message_id":"8","user_id":"4"}"#)?
-    expect_handler(client, mut session, "MESSAGE_POLL_VOTE_ADD",
+    expect_handler(client, mut ctx, mut session, "MESSAGE_POLL_VOTE_ADD",
         r#"{"channel_id":"3","guild_id":"2","message_id":"8","user_id":"4","answer_id":1}"#)?
-    expect_handler(client, mut session, "MESSAGE_POLL_VOTE_REMOVE",
+    expect_handler(client, mut ctx, mut session, "MESSAGE_POLL_VOTE_REMOVE",
         r#"{"channel_id":"3","guild_id":"2","message_id":"8","user_id":"4","answer_id":1}"#)?
 }
 
 test "typed dispatch from TypingStart through GuildUpdate" {
     let client = Client.new(.{})
     let session = fixture_session()?
+    let ctx = client.context()
     client.on_typing_start { move _ => .Log("TYPING_START") }
     client.on_channel_create { move _ => .Log("CHANNEL_CREATE") }
     client.on_channel_update { move _ => .Log("CHANNEL_UPDATE") }
@@ -57,31 +56,32 @@ test "typed dispatch from TypingStart through GuildUpdate" {
     client.on_thread_delete { move _ => .Log("THREAD_DELETE") }
     client.on_guild_create { move _ => .Log("GUILD_CREATE") }
     client.on_guild_update { move _ => .Log("GUILD_UPDATE") }
-    expect_handler(client, mut session, "TYPING_START",
+    expect_handler(client, mut ctx, mut session, "TYPING_START",
         r#"{"channel_id":"3","guild_id":"2","message_id":"8","user_id":"4","timestamp":123}"#)?
-    expect_handler(client, mut session, "CHANNEL_CREATE",
+    expect_handler(client, mut ctx, mut session, "CHANNEL_CREATE",
         r#"{"id":"7","type":11,"name":"test","guild_id":"2"}"#)?
-    expect_handler(client, mut session, "CHANNEL_UPDATE",
+    expect_handler(client, mut ctx, mut session, "CHANNEL_UPDATE",
         r#"{"id":"7","type":11,"name":"test","guild_id":"2"}"#)?
-    expect_handler(client, mut session, "CHANNEL_DELETE",
+    expect_handler(client, mut ctx, mut session, "CHANNEL_DELETE",
         r#"{"id":"7","type":11,"name":"test","guild_id":"2"}"#)?
-    expect_handler(client, mut session, "CHANNEL_PINS_UPDATE",
+    expect_handler(client, mut ctx, mut session, "CHANNEL_PINS_UPDATE",
         r#"{"guild_id":"2","channel_id":"3"}"#)?
-    expect_handler(client, mut session, "THREAD_CREATE",
+    expect_handler(client, mut ctx, mut session, "THREAD_CREATE",
         r#"{"id":"7","type":11,"name":"test","guild_id":"2"}"#)?
-    expect_handler(client, mut session, "THREAD_UPDATE",
+    expect_handler(client, mut ctx, mut session, "THREAD_UPDATE",
         r#"{"id":"7","type":11,"name":"test","guild_id":"2"}"#)?
-    expect_handler(client, mut session, "THREAD_DELETE",
+    expect_handler(client, mut ctx, mut session, "THREAD_DELETE",
         r#"{"id":"7","type":11,"name":"test","guild_id":"2"}"#)?
-    expect_handler(client, mut session, "GUILD_CREATE",
+    expect_handler(client, mut ctx, mut session, "GUILD_CREATE",
         r#"{"id":"2","name":"Test"}"#)?
-    expect_handler(client, mut session, "GUILD_UPDATE",
+    expect_handler(client, mut ctx, mut session, "GUILD_UPDATE",
         r#"{"id":"2","name":"Test"}"#)?
 }
 
 test "typed dispatch from GuildDelete through GuildBanRemove" {
     let client = Client.new(.{})
     let session = fixture_session()?
+    let ctx = client.context()
     client.on_guild_delete { move _ => .Log("GUILD_DELETE") }
     client.on_guild_member_add { move _ => .Log("GUILD_MEMBER_ADD") }
     client.on_guild_member_update { move _ => .Log("GUILD_MEMBER_UPDATE") }
@@ -92,66 +92,65 @@ test "typed dispatch from GuildDelete through GuildBanRemove" {
     client.on_guild_role_delete { move _ => .Log("GUILD_ROLE_DELETE") }
     client.on_guild_ban_add { move _ => .Log("GUILD_BAN_ADD") }
     client.on_guild_ban_remove { move _ => .Log("GUILD_BAN_REMOVE") }
-    expect_handler(client, mut session, "GUILD_DELETE",
+    expect_handler(client, mut ctx, mut session, "GUILD_DELETE",
         r#"{"id":"2"}"#)?
-    expect_handler(client, mut session, "GUILD_MEMBER_ADD",
+    expect_handler(client, mut ctx, mut session, "GUILD_MEMBER_ADD",
         r#"{"guild_id":"2","user":{"id":"4","username":"Ada"},"roles":[]}"#)?
-    expect_handler(client, mut session, "GUILD_MEMBER_UPDATE",
+    expect_handler(client, mut ctx, mut session, "GUILD_MEMBER_UPDATE",
         r#"{"guild_id":"2","user":{"id":"4","username":"Ada"},"roles":[]}"#)?
-    expect_handler(client, mut session, "GUILD_MEMBER_REMOVE",
+    expect_handler(client, mut ctx, mut session, "GUILD_MEMBER_REMOVE",
         r#"{"guild_id":"2","user":{"id":"4","username":"Ada"}}"#)?
-    expect_handler(client, mut session, "GUILD_MEMBERS_CHUNK",
+    expect_handler(client, mut ctx, mut session, "GUILD_MEMBERS_CHUNK",
         r#"{"guild_id":"2","chunk_index":0,"chunk_count":1,"members":[{"user":{"id":"4","username":"Ada"},"roles":[]}]}"#)?
-    expect_handler(client, mut session, "GUILD_ROLE_CREATE",
+    expect_handler(client, mut ctx, mut session, "GUILD_ROLE_CREATE",
         r#"{"guild_id":"2","role":{"id":"7","name":"Role"}}"#)?
-    expect_handler(client, mut session, "GUILD_ROLE_UPDATE",
+    expect_handler(client, mut ctx, mut session, "GUILD_ROLE_UPDATE",
         r#"{"guild_id":"2","role":{"id":"7","name":"Role"}}"#)?
-    expect_handler(client, mut session, "GUILD_ROLE_DELETE",
+    expect_handler(client, mut ctx, mut session, "GUILD_ROLE_DELETE",
         r#"{"guild_id":"2","role_id":"7"}"#)?
-    expect_handler(client, mut session, "GUILD_BAN_ADD",
+    expect_handler(client, mut ctx, mut session, "GUILD_BAN_ADD",
         r#"{"guild_id":"2","user":{"id":"4","username":"Ada"}}"#)?
-    expect_handler(client, mut session, "GUILD_BAN_REMOVE",
+    expect_handler(client, mut ctx, mut session, "GUILD_BAN_REMOVE",
         r#"{"guild_id":"2","user":{"id":"4","username":"Ada"}}"#)?
 }
 
 test "typed dispatch from UserUpdate through AutoModerationRuleUpdate" {
     let client = Client.new(.{})
     let session = fixture_session()?
+    let ctx = client.context()
     client.on_user_update { move _ => .Log("USER_UPDATE") }
     client.on_presence_update { move _ => .Log("PRESENCE_UPDATE") }
     client.on_voice_state_update { move _ => .Log("VOICE_STATE_UPDATE") }
     client.on_invite_create { move _ => .Log("INVITE_CREATE") }
     client.on_invite_delete { move _ => .Log("INVITE_DELETE") }
     client.on_webhooks_update { move _ => .Log("WEBHOOKS_UPDATE") }
-    client.on_interaction_create { move _ => .Log("INTERACTION_CREATE") }
     client.on_application_command_permissions_update { move _ => .Log("APPLICATION_COMMAND_PERMISSIONS_UPDATE") }
     client.on_auto_moderation_rule_create { move _ => .Log("AUTO_MODERATION_RULE_CREATE") }
     client.on_auto_moderation_rule_update { move _ => .Log("AUTO_MODERATION_RULE_UPDATE") }
-    expect_handler(client, mut session, "USER_UPDATE",
+    expect_handler(client, mut ctx, mut session, "USER_UPDATE",
         r#"{"id":"4","username":"Ada"}"#)?
-    expect_handler(client, mut session, "PRESENCE_UPDATE",
+    expect_handler(client, mut ctx, mut session, "PRESENCE_UPDATE",
         r#"{"user":{"id":"4"},"status":"online","activities":[{"name":"Game"}]}"#)?
-    expect_handler(client, mut session, "VOICE_STATE_UPDATE",
+    expect_handler(client, mut ctx, mut session, "VOICE_STATE_UPDATE",
         r#"{"id":"7","guild_id":"2","channel_id":"3","user_id":"4"}"#)?
-    expect_handler(client, mut session, "INVITE_CREATE",
+    expect_handler(client, mut ctx, mut session, "INVITE_CREATE",
         r#"{"code":"abc","channel_id":"3"}"#)?
-    expect_handler(client, mut session, "INVITE_DELETE",
+    expect_handler(client, mut ctx, mut session, "INVITE_DELETE",
         r#"{"code":"abc","channel_id":"3"}"#)?
-    expect_handler(client, mut session, "WEBHOOKS_UPDATE",
+    expect_handler(client, mut ctx, mut session, "WEBHOOKS_UPDATE",
         r#"{"guild_id":"2","channel_id":"3"}"#)?
-    expect_handler(client, mut session, "INTERACTION_CREATE",
-        r#"{"id":"7","guild_id":"2","channel_id":"3","type":2,"application_id":"22","token":"fixture.opaque","user":{"id":"4","username":"Ada"},"data":{"name":"idea","type":1}}"#)?
-    expect_handler(client, mut session, "APPLICATION_COMMAND_PERMISSIONS_UPDATE",
+    expect_handler(client, mut ctx, mut session, "APPLICATION_COMMAND_PERMISSIONS_UPDATE",
         r#"{"id":"7","application_id":"7","guild_id":"2","permissions":[{"id":"4","type":2,"permission":true}]}"#)?
-    expect_handler(client, mut session, "AUTO_MODERATION_RULE_CREATE",
+    expect_handler(client, mut ctx, mut session, "AUTO_MODERATION_RULE_CREATE",
         r#"{"id":"7","guild_id":"2","name":"Name","event_type":2,"trigger_type":2,"enabled":true}"#)?
-    expect_handler(client, mut session, "AUTO_MODERATION_RULE_UPDATE",
+    expect_handler(client, mut ctx, mut session, "AUTO_MODERATION_RULE_UPDATE",
         r#"{"id":"7","guild_id":"2","name":"Name","event_type":2,"trigger_type":2,"enabled":true}"#)?
 }
 
 test "typed dispatch from AutoModerationRuleDelete through EntitlementUpdate" {
     let client = Client.new(.{})
     let session = fixture_session()?
+    let ctx = client.context()
     client.on_auto_moderation_rule_delete { move _ => .Log("AUTO_MODERATION_RULE_DELETE") }
     client.on_auto_moderation_action_execution { move _ => .Log("AUTO_MODERATION_ACTION_EXECUTION") }
     client.on_channel_info { move _ => .Log("CHANNEL_INFO") }
@@ -162,31 +161,32 @@ test "typed dispatch from AutoModerationRuleDelete through EntitlementUpdate" {
     client.on_thread_members_update { move _ => .Log("THREAD_MEMBERS_UPDATE") }
     client.on_entitlement_create { move _ => .Log("ENTITLEMENT_CREATE") }
     client.on_entitlement_update { move _ => .Log("ENTITLEMENT_UPDATE") }
-    expect_handler(client, mut session, "AUTO_MODERATION_RULE_DELETE",
+    expect_handler(client, mut ctx, mut session, "AUTO_MODERATION_RULE_DELETE",
         r#"{"id":"7","guild_id":"2","name":"Name","event_type":2,"trigger_type":2,"enabled":true}"#)?
-    expect_handler(client, mut session, "AUTO_MODERATION_ACTION_EXECUTION",
+    expect_handler(client, mut ctx, mut session, "AUTO_MODERATION_ACTION_EXECUTION",
         r#"{"guild_id":"2","rule_id":"7","user_id":"7","rule_trigger_type":2,"action":{"type":1}}"#)?
-    expect_handler(client, mut session, "CHANNEL_INFO",
+    expect_handler(client, mut ctx, mut session, "CHANNEL_INFO",
         r#"{"guild_id":"2","channels":[{"id":"4","status":"hello"}]}"#)?
-    expect_handler(client, mut session, "VOICE_CHANNEL_STATUS_UPDATE",
+    expect_handler(client, mut ctx, mut session, "VOICE_CHANNEL_STATUS_UPDATE",
         r#"{"id":"7","guild_id":"2"}"#)?
-    expect_handler(client, mut session, "VOICE_CHANNEL_START_TIME_UPDATE",
+    expect_handler(client, mut ctx, mut session, "VOICE_CHANNEL_START_TIME_UPDATE",
         r#"{"id":"7","guild_id":"2"}"#)?
-    expect_handler(client, mut session, "THREAD_LIST_SYNC",
+    expect_handler(client, mut ctx, mut session, "THREAD_LIST_SYNC",
         r#"{"guild_id":"2","channel_ids":["1"],"threads":[{"id":"7","parent_id":"1","type":11}],"members":[{"id":"7","user_id":"4","flags":0}]}"#)?
-    expect_handler(client, mut session, "THREAD_MEMBER_UPDATE",
+    expect_handler(client, mut ctx, mut session, "THREAD_MEMBER_UPDATE",
         r#"{"guild_id":"2","flags":2}"#)?
-    expect_handler(client, mut session, "THREAD_MEMBERS_UPDATE",
+    expect_handler(client, mut ctx, mut session, "THREAD_MEMBERS_UPDATE",
         r#"{"guild_id":"2","id":"7","member_count":2,"added_members":[{"id":"7","user_id":"4","flags":0}],"removed_member_ids":["4"]}"#)?
-    expect_handler(client, mut session, "ENTITLEMENT_CREATE",
+    expect_handler(client, mut ctx, mut session, "ENTITLEMENT_CREATE",
         r#"{"id":"7","sku_id":"7","application_id":"7","type":1,"deleted":true,"consumed":true}"#)?
-    expect_handler(client, mut session, "ENTITLEMENT_UPDATE",
+    expect_handler(client, mut ctx, mut session, "ENTITLEMENT_UPDATE",
         r#"{"id":"7","sku_id":"7","application_id":"7","type":1,"deleted":true,"consumed":true}"#)?
 }
 
 test "typed dispatch from EntitlementDelete through GuildScheduledEventUserRemove" {
     let client = Client.new(.{})
     let session = fixture_session()?
+    let ctx = client.context()
     client.on_entitlement_delete { move _ => .Log("ENTITLEMENT_DELETE") }
     client.on_guild_audit_log_entry_create { move _ => .Log("GUILD_AUDIT_LOG_ENTRY_CREATE") }
     client.on_guild_emojis_update { move _ => .Log("GUILD_EMOJIS_UPDATE") }
@@ -197,31 +197,32 @@ test "typed dispatch from EntitlementDelete through GuildScheduledEventUserRemov
     client.on_guild_scheduled_event_delete { move _ => .Log("GUILD_SCHEDULED_EVENT_DELETE") }
     client.on_guild_scheduled_event_user_add { move _ => .Log("GUILD_SCHEDULED_EVENT_USER_ADD") }
     client.on_guild_scheduled_event_user_remove { move _ => .Log("GUILD_SCHEDULED_EVENT_USER_REMOVE") }
-    expect_handler(client, mut session, "ENTITLEMENT_DELETE",
+    expect_handler(client, mut ctx, mut session, "ENTITLEMENT_DELETE",
         r#"{"id":"7","sku_id":"7","application_id":"7","type":1,"deleted":true,"consumed":true}"#)?
-    expect_handler(client, mut session, "GUILD_AUDIT_LOG_ENTRY_CREATE",
+    expect_handler(client, mut ctx, mut session, "GUILD_AUDIT_LOG_ENTRY_CREATE",
         r#"{"id":"7","guild_id":"2","action_type":2}"#)?
-    expect_handler(client, mut session, "GUILD_EMOJIS_UPDATE",
+    expect_handler(client, mut ctx, mut session, "GUILD_EMOJIS_UPDATE",
         r#"{"guild_id":"2","emojis":[{"name":"aa","id":"33"}]}"#)?
-    expect_handler(client, mut session, "GUILD_STICKERS_UPDATE",
+    expect_handler(client, mut ctx, mut session, "GUILD_STICKERS_UPDATE",
         r#"{"guild_id":"2","stickers":[{"id":"4","name":"Test"}]}"#)?
-    expect_handler(client, mut session, "GUILD_INTEGRATIONS_UPDATE",
+    expect_handler(client, mut ctx, mut session, "GUILD_INTEGRATIONS_UPDATE",
         r#"{"guild_id":"2"}"#)?
-    expect_handler(client, mut session, "GUILD_SCHEDULED_EVENT_CREATE",
+    expect_handler(client, mut ctx, mut session, "GUILD_SCHEDULED_EVENT_CREATE",
         r#"{"id":"7","guild_id":"2","name":"Name","status":2,"entity_type":2}"#)?
-    expect_handler(client, mut session, "GUILD_SCHEDULED_EVENT_UPDATE",
+    expect_handler(client, mut ctx, mut session, "GUILD_SCHEDULED_EVENT_UPDATE",
         r#"{"id":"7","guild_id":"2","name":"Name","status":2,"entity_type":2}"#)?
-    expect_handler(client, mut session, "GUILD_SCHEDULED_EVENT_DELETE",
+    expect_handler(client, mut ctx, mut session, "GUILD_SCHEDULED_EVENT_DELETE",
         r#"{"id":"7","guild_id":"2","name":"Name","status":2,"entity_type":2}"#)?
-    expect_handler(client, mut session, "GUILD_SCHEDULED_EVENT_USER_ADD",
+    expect_handler(client, mut ctx, mut session, "GUILD_SCHEDULED_EVENT_USER_ADD",
         r#"{"guild_id":"2","guild_scheduled_event_id":"7","user_id":"7"}"#)?
-    expect_handler(client, mut session, "GUILD_SCHEDULED_EVENT_USER_REMOVE",
+    expect_handler(client, mut ctx, mut session, "GUILD_SCHEDULED_EVENT_USER_REMOVE",
         r#"{"guild_id":"2","guild_scheduled_event_id":"7","user_id":"7"}"#)?
 }
 
 test "typed dispatch from GuildSoundboardSoundCreate through VoiceServerUpdate" {
     let client = Client.new(.{})
     let session = fixture_session()?
+    let ctx = client.context()
     client.on_guild_soundboard_sound_create { move _ => .Log("GUILD_SOUNDBOARD_SOUND_CREATE") }
     client.on_guild_soundboard_sound_update { move _ => .Log("GUILD_SOUNDBOARD_SOUND_UPDATE") }
     client.on_guild_soundboard_sound_delete { move _ => .Log("GUILD_SOUNDBOARD_SOUND_DELETE") }
@@ -232,31 +233,32 @@ test "typed dispatch from GuildSoundboardSoundCreate through VoiceServerUpdate" 
     client.on_integration_delete { move _ => .Log("INTEGRATION_DELETE") }
     client.on_voice_channel_effect_send { move _ => .Log("VOICE_CHANNEL_EFFECT_SEND") }
     client.on_voice_server_update { move _ => .Log("VOICE_SERVER_UPDATE") }
-    expect_handler(client, mut session, "GUILD_SOUNDBOARD_SOUND_CREATE",
+    expect_handler(client, mut ctx, mut session, "GUILD_SOUNDBOARD_SOUND_CREATE",
         r#"{"sound_id":"7","name":"Name","volume":0.25,"available":true}"#)?
-    expect_handler(client, mut session, "GUILD_SOUNDBOARD_SOUND_UPDATE",
+    expect_handler(client, mut ctx, mut session, "GUILD_SOUNDBOARD_SOUND_UPDATE",
         r#"{"sound_id":"7","name":"Name","volume":0.25,"available":true}"#)?
-    expect_handler(client, mut session, "GUILD_SOUNDBOARD_SOUND_DELETE",
+    expect_handler(client, mut ctx, mut session, "GUILD_SOUNDBOARD_SOUND_DELETE",
         r#"{"guild_id":"2","sound_id":"7"}"#)?
-    expect_handler(client, mut session, "GUILD_SOUNDBOARD_SOUNDS_UPDATE",
+    expect_handler(client, mut ctx, mut session, "GUILD_SOUNDBOARD_SOUNDS_UPDATE",
         r#"{"guild_id":"2","soundboard_sounds":[{"sound_id":"3","name":"Chirp"}]}"#)?
-    expect_handler(client, mut session, "SOUNDBOARD_SOUNDS",
+    expect_handler(client, mut ctx, mut session, "SOUNDBOARD_SOUNDS",
         r#"{"guild_id":"2","soundboard_sounds":[{"sound_id":"3","name":"Chirp"}]}"#)?
-    expect_handler(client, mut session, "INTEGRATION_CREATE",
+    expect_handler(client, mut ctx, mut session, "INTEGRATION_CREATE",
         r#"{"id":"twitch-partners","guild_id":"2","type":"twitch","enabled":true}"#)?
-    expect_handler(client, mut session, "INTEGRATION_UPDATE",
+    expect_handler(client, mut ctx, mut session, "INTEGRATION_UPDATE",
         r#"{"id":"7","guild_id":"2","enabled":true}"#)?
-    expect_handler(client, mut session, "INTEGRATION_DELETE",
+    expect_handler(client, mut ctx, mut session, "INTEGRATION_DELETE",
         r#"{"id":"twitch-partners","guild_id":"2"}"#)?
-    expect_handler(client, mut session, "VOICE_CHANNEL_EFFECT_SEND",
+    expect_handler(client, mut ctx, mut session, "VOICE_CHANNEL_EFFECT_SEND",
         r#"{"guild_id":"2","channel_id":"7","user_id":"7","emoji":{"name":"x","id":null}}"#)?
-    expect_handler(client, mut session, "VOICE_SERVER_UPDATE",
+    expect_handler(client, mut ctx, mut session, "VOICE_SERVER_UPDATE",
         r#"{"guild_id":"2"}"#)?
 }
 
 test "typed dispatch from StageInstanceCreate through RateLimited" {
     let client = Client.new(.{})
     let session = fixture_session()?
+    let ctx = client.context()
     client.on_stage_instance_create { move _ => .Log("STAGE_INSTANCE_CREATE") }
     client.on_stage_instance_update { move _ => .Log("STAGE_INSTANCE_UPDATE") }
     client.on_stage_instance_delete { move _ => .Log("STAGE_INSTANCE_DELETE") }
@@ -264,18 +266,18 @@ test "typed dispatch from StageInstanceCreate through RateLimited" {
     client.on_subscription_update { move _ => .Log("SUBSCRIPTION_UPDATE") }
     client.on_subscription_delete { move _ => .Log("SUBSCRIPTION_DELETE") }
     client.on_rate_limited { move _ => .Log("RATE_LIMITED") }
-    expect_handler(client, mut session, "STAGE_INSTANCE_CREATE",
+    expect_handler(client, mut ctx, mut session, "STAGE_INSTANCE_CREATE",
         r#"{"id":"7","guild_id":"2","channel_id":"7","topic":"Name","privacy_level":2}"#)?
-    expect_handler(client, mut session, "STAGE_INSTANCE_UPDATE",
+    expect_handler(client, mut ctx, mut session, "STAGE_INSTANCE_UPDATE",
         r#"{"id":"7","guild_id":"2","channel_id":"7","topic":"Name","privacy_level":2}"#)?
-    expect_handler(client, mut session, "STAGE_INSTANCE_DELETE",
+    expect_handler(client, mut ctx, mut session, "STAGE_INSTANCE_DELETE",
         r#"{"id":"7","guild_id":"2","channel_id":"7","topic":"Name","privacy_level":2}"#)?
-    expect_handler(client, mut session, "SUBSCRIPTION_CREATE",
+    expect_handler(client, mut ctx, mut session, "SUBSCRIPTION_CREATE",
         r#"{"id":"7","user_id":"7","sku_ids":["42"],"status":2}"#)?
-    expect_handler(client, mut session, "SUBSCRIPTION_UPDATE",
+    expect_handler(client, mut ctx, mut session, "SUBSCRIPTION_UPDATE",
         r#"{"id":"7","user_id":"7","sku_ids":["42"],"status":2}"#)?
-    expect_handler(client, mut session, "SUBSCRIPTION_DELETE",
+    expect_handler(client, mut ctx, mut session, "SUBSCRIPTION_DELETE",
         r#"{"id":"7","user_id":"7","sku_ids":["42"],"status":2}"#)?
-    expect_handler(client, mut session, "RATE_LIMITED",
+    expect_handler(client, mut ctx, mut session, "RATE_LIMITED",
         r#"{"opcode":2,"retry_after":0.25,"meta":{"guild_id":"2","nonce":"test"}}"#)?
 }

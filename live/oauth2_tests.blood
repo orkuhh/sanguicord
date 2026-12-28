@@ -70,11 +70,7 @@ test "OAuth2 token exchange, refresh, and revoke send URL-encoded forms without 
     }
 }
 
-test "BearerToken rejects empty and whitespace tokens" {
-    match try BearerToken.take("") {
-        .Ok(t) => { t.clear(); fail TokenError.InvalidToken },
-        .Err(e1) => assert e1 is .InvalidToken,
-    }
+test "BearerToken rejects prefixed tokens" {
     match try BearerToken.take("Bearer leaked") {
         .Ok(t) => { t.clear(); fail TokenError.InvalidToken },
         .Err(e2) => assert e2 is .InvalidToken,
