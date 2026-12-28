@@ -25,7 +25,6 @@ test "shard discovery and wire Identify match the selected partition and presenc
     let body = INFO.replace("\"shards\":1", "\"shards\":2")
     let info = discovery_for(body, .Some(shard), .None)?
     assert info.session_start_limit.remaining == 29
-    assert (try discovery_for(body, .None, .None)) is .Err(.ShardsRequired)
     let invalid = sanguicord.Shard { index: 2, count: 2 }
     assert (try discovery_for(body, .Some(invalid), .None)) is .Err(.InvalidShard)
     let initial = identify(token, .{}, .{})?

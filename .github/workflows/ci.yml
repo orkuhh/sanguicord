@@ -8,28 +8,60 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 env:
   BLOOD_VERSION: "0.0.26"
   BLOOD_LINUX_SHA256: "48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6"
 
 jobs:
-  sdk:
-    name: Blood SDK & FFI (Ubuntu)
+  sdk-native:
+    name: "Blood SDK: Native, Lint & Demos"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
+      - name: Cache Blood binary ${{ env.BLOOD_VERSION }}
+        id: blood-bin
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/blood
+          key: blood-bin-${{ runner.os }}-${{ env.BLOOD_VERSION }}-${{ env.BLOOD_LINUX_SHA256 }}
+
+      - name: Cache Blood compiler cache
+        id: blood-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/blood
+          key: blood-cache-${{ runner.os }}-native-${{ env.BLOOD_VERSION }}-${{ hashFiles('package.lock') }}
+          restore-keys: |
+            blood-cache-${{ runner.os }}-native-${{ env.BLOOD_VERSION }}-
+
       - name: Install Clang and LLD
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang lld
+          missing=()
+          command -v clang >/dev/null 2>&1 || missing+=(clang)
+          if ! command -v ld.lld >/dev/null 2>&1 || ! command -v wasm-ld >/dev/null 2>&1; then
+            missing+=(lld)
+          fi
+          if [ "${#missing[@]}" -eq 0 ]; then
+            echo "Clang and LLD are already installed."
+          else
+            echo "Installing missing packages: ${missing[*]}"
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends "${missing[@]}"
+          fi
 
       - name: Install Blood ${{ env.BLOOD_VERSION }}
         run: |
-          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz" -o /tmp/blood.tar.gz
-          echo "${BLOOD_LINUX_SHA256}  /tmp/blood.tar.gz" | sha256sum -c -
-          mkdir -p "$HOME/.local/blood"
-          tar -xzf /tmp/blood.tar.gz -C "$HOME/.local/blood"
+          if [ "${{ steps.blood-bin.outputs.cache-hit }}" != "true" ]; then
+            curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz" -o /tmp/blood.tar.gz
+            echo "${BLOOD_LINUX_SHA256}  /tmp/blood.tar.gz" | sha256sum -c -
+            mkdir -p "$HOME/.local/blood"
+            tar -xzf /tmp/blood.tar.gz -C "$HOME/.local/blood"
+          fi
           BLOOD_BIN="$(find "$HOME/.local/blood" -type f -name blood | head -n 1)"
           test -n "$BLOOD_BIN"
           chmod +x "$BLOOD_BIN"
@@ -40,14 +72,12 @@ jobs:
           blood --version
           blood pkg fetch
 
-      - name: Check, test (native, VM, release), lint, and run offline demos
+      - name: Check, test (native), lint, build, and run offline demos
         env:
           BLOOD_NO_VERDICT_CACHE: "1"
         run: |
           blood check
           blood test --engine native
-          blood test core/ examples/ --engine vm
-          blood test --release
           blood lint
           blood build
           blood run
@@ -56,23 +86,193 @@ jobs:
           blood run sanguicord.examples.voice_demo.main
           blood run sanguicord.examples.collectors_demo.main
 
+      - name: Prune Blood cache before save
+        if: steps.blood-cache.outputs.cache-hit != 'true'
+        run: blood cache prune --max-gb 1
+
+  sdk-vm:
+    name: "Blood SDK: VM Tests"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Blood binary ${{ env.BLOOD_VERSION }}
+        id: blood-bin
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/blood
+          key: blood-bin-${{ runner.os }}-${{ env.BLOOD_VERSION }}-${{ env.BLOOD_LINUX_SHA256 }}
+
+      - name: Cache Blood compiler cache
+        id: blood-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/blood
+          key: blood-cache-${{ runner.os }}-vm-${{ env.BLOOD_VERSION }}-${{ hashFiles('package.lock') }}
+          restore-keys: |
+            blood-cache-${{ runner.os }}-vm-${{ env.BLOOD_VERSION }}-
+
+      - name: Install Clang and LLD
+        run: |
+          missing=()
+          command -v clang >/dev/null 2>&1 || missing+=(clang)
+          if ! command -v ld.lld >/dev/null 2>&1 || ! command -v wasm-ld >/dev/null 2>&1; then
+            missing+=(lld)
+          fi
+          if [ "${#missing[@]}" -eq 0 ]; then
+            echo "Clang and LLD are already installed."
+          else
+            echo "Installing missing packages: ${missing[*]}"
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends "${missing[@]}"
+          fi
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        run: |
+          if [ "${{ steps.blood-bin.outputs.cache-hit }}" != "true" ]; then
+            curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz" -o /tmp/blood.tar.gz
+            echo "${BLOOD_LINUX_SHA256}  /tmp/blood.tar.gz" | sha256sum -c -
+            mkdir -p "$HOME/.local/blood"
+            tar -xzf /tmp/blood.tar.gz -C "$HOME/.local/blood"
+          fi
+          BLOOD_BIN="$(find "$HOME/.local/blood" -type f -name blood | head -n 1)"
+          test -n "$BLOOD_BIN"
+          chmod +x "$BLOOD_BIN"
+          dirname "$BLOOD_BIN" >> "$GITHUB_PATH"
+
+      - name: Verify toolchain and fetch locked dependencies
+        run: |
+          blood --version
+          blood pkg fetch
+
+      - name: Test on the VM engine
+        env:
+          BLOOD_NO_VERDICT_CACHE: "1"
+        run: |
+          blood test core/ examples/ --engine vm
+
+      - name: Prune Blood cache before save
+        if: steps.blood-cache.outputs.cache-hit != 'true'
+        run: blood cache prune --max-gb 1
+
+  sdk-release:
+    name: "Blood SDK: Release Tests"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Blood binary ${{ env.BLOOD_VERSION }}
+        id: blood-bin
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/blood
+          key: blood-bin-${{ runner.os }}-${{ env.BLOOD_VERSION }}-${{ env.BLOOD_LINUX_SHA256 }}
+
+      - name: Cache Blood compiler cache
+        id: blood-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/blood
+          key: blood-cache-${{ runner.os }}-release-${{ env.BLOOD_VERSION }}-${{ hashFiles('package.lock') }}
+          restore-keys: |
+            blood-cache-${{ runner.os }}-release-${{ env.BLOOD_VERSION }}-
+
+      - name: Install Clang and LLD
+        run: |
+          missing=()
+          command -v clang >/dev/null 2>&1 || missing+=(clang)
+          if ! command -v ld.lld >/dev/null 2>&1 || ! command -v wasm-ld >/dev/null 2>&1; then
+            missing+=(lld)
+          fi
+          if [ "${#missing[@]}" -eq 0 ]; then
+            echo "Clang and LLD are already installed."
+          else
+            echo "Installing missing packages: ${missing[*]}"
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends "${missing[@]}"
+          fi
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        run: |
+          if [ "${{ steps.blood-bin.outputs.cache-hit }}" != "true" ]; then
+            curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz" -o /tmp/blood.tar.gz
+            echo "${BLOOD_LINUX_SHA256}  /tmp/blood.tar.gz" | sha256sum -c -
+            mkdir -p "$HOME/.local/blood"
+            tar -xzf /tmp/blood.tar.gz -C "$HOME/.local/blood"
+          fi
+          BLOOD_BIN="$(find "$HOME/.local/blood" -type f -name blood | head -n 1)"
+          test -n "$BLOOD_BIN"
+          chmod +x "$BLOOD_BIN"
+          dirname "$BLOOD_BIN" >> "$GITHUB_PATH"
+
+      - name: Verify toolchain and fetch locked dependencies
+        run: |
+          blood --version
+          blood pkg fetch
+
+      - name: Test in release mode
+        env:
+          BLOOD_NO_VERDICT_CACHE: "1"
+        run: |
+          blood test --release
+
+      - name: Prune Blood cache before save
+        if: steps.blood-cache.outputs.cache-hit != 'true'
+        run: blood cache prune --max-gb 1
+
   docs:
     name: Documentation, WASM Playground & Docker
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
+      - name: Cache Blood binary ${{ env.BLOOD_VERSION }}
+        id: blood-bin
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/blood
+          key: blood-bin-${{ runner.os }}-${{ env.BLOOD_VERSION }}-${{ env.BLOOD_LINUX_SHA256 }}
+
+      - name: Cache Blood compiler cache
+        id: blood-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/blood
+          key: blood-cache-${{ runner.os }}-docs-${{ env.BLOOD_VERSION }}-${{ hashFiles('package.lock') }}
+          restore-keys: |
+            blood-cache-${{ runner.os }}-docs-${{ env.BLOOD_VERSION }}-
+
+      - name: Cache docs playground WASM
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/sanguicord-docs-playground.wasm
+            build/sanguicord-docs-playground.wasm.key
+          key: docs-wasm-${{ runner.os }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('**/*.blood', 'package.lock') }}
+
       - name: Install Clang and LLD
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang lld
+          missing=()
+          command -v clang >/dev/null 2>&1 || missing+=(clang)
+          if ! command -v ld.lld >/dev/null 2>&1 || ! command -v wasm-ld >/dev/null 2>&1; then
+            missing+=(lld)
+          fi
+          if [ "${#missing[@]}" -eq 0 ]; then
+            echo "Clang and LLD are already installed."
+          else
+            echo "Installing missing packages: ${missing[*]}"
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends "${missing[@]}"
+          fi
 
       - name: Install Blood ${{ env.BLOOD_VERSION }}
         run: |
-          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz" -o /tmp/blood.tar.gz
-          echo "${BLOOD_LINUX_SHA256}  /tmp/blood.tar.gz" | sha256sum -c -
-          mkdir -p "$HOME/.local/blood"
-          tar -xzf /tmp/blood.tar.gz -C "$HOME/.local/blood"
+          if [ "${{ steps.blood-bin.outputs.cache-hit }}" != "true" ]; then
+            curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz" -o /tmp/blood.tar.gz
+            echo "${BLOOD_LINUX_SHA256}  /tmp/blood.tar.gz" | sha256sum -c -
+            mkdir -p "$HOME/.local/blood"
+            tar -xzf /tmp/blood.tar.gz -C "$HOME/.local/blood"
+          fi
           BLOOD_BIN="$(find "$HOME/.local/blood" -type f -name blood | head -n 1)"
           test -n "$BLOOD_BIN"
           chmod +x "$BLOOD_BIN"
@@ -81,17 +281,39 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: docs/site/package-lock.json
 
-      - name: Build and verify offline and public docs
+      - name: Build offline and public docs
         run: |
-          export DOCS_BROWSER="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
-          test -n "$DOCS_BROWSER"
           blood pkg fetch
           npm --prefix docs/site ci --ignore-scripts
           npm --prefix docs/site run build
           npm --prefix docs/site run build:public
-          npm --prefix docs/site test
-          npm --prefix docs/site run test:public
 
-      - name: Verify docs container build
-        run: docker build -f docs/Dockerfile -t sanguicord-docs:ci .
+      - name: Verify offline docs, public docs, and container build
+        run: |
+          export DOCS_BROWSER="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
+          test -n "$DOCS_BROWSER"
+          logs="$(mktemp -d)"
+          node docs/site/test.mjs >"$logs/offline.log" 2>&1 &
+          p1=$!
+          node docs/site/test.mjs --public >"$logs/public.log" 2>&1 &
+          p2=$!
+          docker build -f docs/Dockerfile -t sanguicord-docs:ci . >"$logs/docker.log" 2>&1 &
+          p3=$!
+          status=0
+          wait "$p1" || { echo "::error::Offline docs test failed"; status=1; }
+          wait "$p2" || { echo "::error::Public docs test failed"; status=1; }
+          wait "$p3" || { echo "::error::Docs container build failed"; status=1; }
+          for log in offline public docker; do
+            echo "::group::$log"
+            cat "$logs/$log.log"
+            echo "::endgroup::"
+          done
+          rm -rf "$logs"
+          exit "$status"
+
+      - name: Prune Blood cache before save
+        if: steps.blood-cache.outputs.cache-hit != 'true'
+        run: blood cache prune --max-gb 1

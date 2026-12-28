@@ -296,7 +296,6 @@ try {
 
   // Render every public API detail page, verify declared public source lines,
   // and validate internal destinations including dynamically generated links.
-  await screen(1366)
   const broken=await p.evaluate(()=>{
     const d=JSON.parse(document.querySelector('#catalog').textContent)
     const points=new Set(d.pages.map(p=>p.id))

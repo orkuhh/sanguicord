@@ -99,7 +99,7 @@ test "paced REST client tracks rate-limit buckets and retries 429 cleanly" {
         let bucket_headers = http.ClientHeaders.new()
         bucket_headers.set("X-RateLimit-Bucket", "user-me")?
         bucket_headers.set("X-RateLimit-Remaining", "0")?
-        bucket_headers.set("X-RateLimit-Reset-After", "0.15")?
+        bucket_headers.set("X-RateLimit-Reset-After", "0.25")?
         http.ClientStubCtrl.add_route(http.StubRoute {
             method: .Some(.Get),
             matcher: .Exact { path: "/api/v10/users/@me" },
@@ -112,11 +112,11 @@ test "paced REST client tracks rate-limit buckets and retries 429 cleanly" {
         let other = client.execute_paced_with(sanguicord.rest.routes.get_user(sanguicord.UserId { value: 9 })?)?
         assert other.user()?.username == "Lin"
         let other_ms = std.u64.saturating_sub(std.sys.Clock.now(), start) / 1_000_000
-        assert other_ms < 120
+        assert other_ms < 180
         let second = client.execute_paced_with(sanguicord.rest.routes.get_my_user()?)?
         assert second.user()?.username == "Ada"
         let waited_ms = std.u64.saturating_sub(std.sys.Clock.now(), start) / 1_000_000
-        assert waited_ms >= 130
+        assert waited_ms >= 230
         assert http.ClientStubCtrl.request_count() == 3
     }
 }

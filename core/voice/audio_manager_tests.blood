@@ -92,11 +92,13 @@ test "WebM EBML lacing overflow payload fails safely and Ogg-Opus enforces CRC32
     bad_crc[bad_crc.len() - 1] ^= 0xFFu8
     assert (try OggOpusReader.from_bytes(bad_crc.view_of())) is .Err(.InvalidPacket)
     // 32 packets of 1,785 bytes each (256 lacing segments) split cleanly across continuation pages
+    let unit: Vec<u8> = []
+    for _ in 0..1785 { unit.push(0u8) }
     let big_frames: Vec<Vec<u8>> = []
     for i in 0..32 {
-        let f: Vec<u8> = []
-        for _ in 0..1785 { f.push(i.to_u8()) }
-        big_frames.push(move f)
+        let frame = unit.clone()
+        frame[0] = i.to_u8()
+        big_frames.push(move frame)
     }
     let big_ogg = encode_ogg_opus(OpusHead { channels: 2 }, big_frames)
     let br = OggOpusReader.from_bytes(big_ogg.view_of())?

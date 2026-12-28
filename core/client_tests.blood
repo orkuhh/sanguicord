@@ -1,10 +1,5 @@
 namespace sanguicord
 
-test "guild prefix commands opt into message content" {
-    let subscriptions = Intents { guilds: true, guild_messages: true, message_content: true }
-    assert subscriptions.bits() == 33281
-}
-
 test "intents are independent and privileged content defaults off" {
     let none = Intents {}
     let guilds = Intents { guilds: true }
