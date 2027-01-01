@@ -5,6 +5,7 @@ All notable changes to Sanguicord are documented in this file.
 ## [Unreleased]
 
 ### Changed
+- Updated the workspace, CI and five locked Blood packages to 0.0.30 (`c28f09053cb2`). Live HTTP and Gateway entry points provide `tls.Unaudited`. Voice and audio playback callers must supply `tls.Tls` for the lifetime of the connection.
 - Upgraded the workspace toolchain pin, CI workflow, docs, and locked first-party Blood dependencies (`html`, `http`, `schedule`, `tls`, `tls.io`) from Blood `0.0.25` to Blood `0.0.26` (`5e39bf1df33b`).
 - Added `sanguicord.live.serve_interactions_until` for graceful `Atomic<bool>` / scope-cancellation shutdown over `http.Reactor`, replacing `http.serve_sharded_until` in loopback HTTP interaction tests after Blood `0.0.26` added a `std.Storable` bound on `serve_sharded_until` handlers.
 

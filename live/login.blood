@@ -1,7 +1,7 @@
 namespace sanguicord.live
 
 priv fn connect(url: str, config: http.WsDialConfig) -> http.WsConn
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
         http.HostLookup } fails { Error } {
     http.WsConn.connect(url, [("User-Agent", USER_AGENT)], .None, config) ?? fail .GatewayConnect
 }
@@ -37,7 +37,7 @@ priv fn recovery(error: Error) -> sanguicord.gateway.Recovery {
 priv fn gateway_worker(client: sanguicord.Client, token: Token, url: str, config: http.WsDialConfig,
     queue: std.sync.Channel<sanguicord.rest.Request>, callbacks: std.sync.Channel<sanguicord.rest.Request>,
     completed: std.sync.Channel<sanguicord.rest.Completion>, budget: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
         std.sys.Stdio, std.tasks.Tasks, http.HostLookup } fails { Error } {
     let ctx = client.context()
     let session = new_session()?
@@ -88,7 +88,7 @@ pub fn check_login(intents: sanguicord.Intents, move token: Token) -> sanguicord
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
         std.sys.Dns, std.tasks.Tasks } fails { Error } {
     defer token.clear()
-    provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
+    provide { tls.Unaudited, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
         let url = discover(token, API_ORIGIN)?
         let ws = connect(url, .{})?
         let session = new_session() catch {
@@ -129,7 +129,7 @@ priv fn run_rest_worker_task(stop: std.tasks.CancelToken, auth: str, origin: str
 
 priv fn run_session(client: sanguicord.Client, token: Token, url: str,
     config: http.WsDialConfig, origin: str, budget: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
         std.sys.Stdio, std.tasks.Tasks, http.HostLookup, http.Client } fails { Error } {
     let capacity = client.gateway.queue_capacity
     if capacity == 0 || capacity > 65536 { fail .InvalidConfig }
@@ -162,7 +162,7 @@ pub fn login(client: sanguicord.Client, move token: Token)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
         std.sys.Stdio, std.sys.Dns, std.tasks.Tasks } fails { Error } {
     defer token.clear()
-    provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
+    provide { tls.Unaudited, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
         let info = discovery_for(discovery_body(token, API_ORIGIN)?, client.gateway.shard, client.gateway.compression)?
         run_session(client, token, info.url, .{}, API_ORIGIN, info.session_start_limit.remaining)?
     }

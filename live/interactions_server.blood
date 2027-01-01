@@ -136,9 +136,9 @@ pub fn serve_interactions_until(listener: std.os.Fd, move client: sanguicord.Cli
     let max_conns = config.max_connections
     let handler = InteractionsHandler.new(move client, config)
     defer handler.release()
-    let raw = listener.borrow().raw_fd()
-    let sockets = http.SocketTransport { listener: raw }
-    let reactor = http.Reactor.open(http.Config { max_body }, raw, max_conns)?
+    let fd = listener.borrow()
+    let sockets = http.SocketTransport { listener: fd }
+    let reactor = http.Reactor.open(http.Config { max_body }, fd.raw_fd(), max_conns)?
     defer reactor.close_sockets(sockets)
     let date = http.DateCache.new()
     let ms = std.sys.Clock.now() / 1_000_000

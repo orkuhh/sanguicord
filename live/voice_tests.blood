@@ -1,21 +1,21 @@
 namespace sanguicord.live
 
 priv fn emit_binary_ws(mut ws: http.Socket, payload: [u8], until: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
     let frame = http.ws_encode_frame(true, 2, payload, .None)
     ws.write_all(frame.view_of(), until) ?? fail .Write
 }
 
 priv fn next_binary_ws(mut ws: http.Socket, mut pending: std.bytes.Bytes, until: u64) -> Vec<u8>
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
     next_ws_payload(mut ws, mut pending, until, 2)?
 }
 
 priv fn voice_fixture(listener: std.os.Fd, udp_server: std.os.Fd, udp_port: u16, mode_name: str,
     root: Vec<u8>, validity: tls.CertValidity)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
     let server = fixture_server(root, validity)?
-    defer server.close()
+    defer tls.Tls.close_server(move server)
     let until = http.read_deadline(std.sys.Clock.now(), 12000)
     let ws = accept_tls(listener, server, 7, until)?
     defer ws.close_before(0)
@@ -97,7 +97,7 @@ priv fn voice_fixture(listener: std.os.Fd, udp_server: std.os.Fd, udp_port: u16,
 }
 
 priv fn run_voice_loopback_mode(mode_name: str, expected_mode: sanguicord.voice.VoiceEncryptionMode)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
         std.sys.TlsRoots.TestControl, std.tasks.Tasks, http.HostLookup }
     fails { Error, std.sys.IoError, tls.CertWriteError } {
     let (root, validity, listener, ws_port) = loopback_ca_and_listener("Sanguicord voice loopback", 4)?

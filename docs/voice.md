@@ -21,6 +21,8 @@ Feed incoming `Ready`, `VoiceStateUpdate` and `VoiceServerUpdate` events into `m
 
 ## Connect over WSS v8 and UDP AEAD
 
+Live voice calls require `tls.Tls`. Add `Dep { name: "tls", source: .Blood, caps: [.Fs] }` to your application and keep the same provider in scope from `VoiceConnection.connect` through playback, resume and `conn.close()`. The loopback tests use `tls.Unaudited`, Blood’s experimental pure-Blood implementation.
+
 [`VoiceConnection.connect`](../live/voice.blood) performs the full Voice Gateway v8 handshake over TLS WebSocket (`?v=8`), runs 74-byte UDP IP Discovery on a native `SockKind.Datagram` socket, selects `aead_aes256_gcm_rtpsize` (or `aead_xchacha20_poly1305_rtpsize`), receives the 32-byte transport secret key, and initializes [`RtpSender` and `RtpReceiver`](../core/voice/rtp.blood).
 
 - Call `conn.poll_gateway(timeout_ms)` periodically to process Voice v8 text/binary frames and send due `seq_ack` heartbeats (Opcode 3).

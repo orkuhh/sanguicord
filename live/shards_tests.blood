@@ -43,9 +43,9 @@ test "zstd-stream discovery resume urls and streaming frame decoder work across 
 }
 
 priv fn sharded_fixture(listener: std.os.Fd, root: Vec<u8>, validity: tls.CertValidity)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
     let server = fixture_server(root, validity)?
-    defer server.close()
+    defer tls.Tls.close_server(move server)
     let until = http.read_deadline(std.sys.Clock.now(), 12000)
     let seen_zero = false
     let seen_one = false

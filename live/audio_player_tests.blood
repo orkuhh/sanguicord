@@ -2,9 +2,9 @@ namespace sanguicord.live
 
 priv fn resume_and_player_fixture(listener: std.os.Fd, udp_server: std.os.Fd, udp_port: u16,
     root: Vec<u8>, validity: tls.CertValidity)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
     let server = fixture_server(root, validity)?
-    defer server.close()
+    defer tls.Tls.close_server(move server)
     let until = http.read_deadline(std.sys.Clock.now(), 12000)
     // Connection 1: full Voice v8 handshake + AudioPlayer Ogg-Opus playback (2 audio + 5 silence)
     let ws1 = accept_tls(listener, server, 11, until)?

@@ -41,13 +41,13 @@ From the workspace root, run `blood pkg lock`, `blood check` and `blood build my
 
 ## Consume a Git revision
 
-In a separate project, pin both packages to the **same commit** of [Sanguicord](https://github.com/orkuhh/sanguicord). The example below targets Blood 0.0.26; replace both revisions with the full 40-character ID of the commit you want to consume (shown here with [`3e042ad`](https://github.com/orkuhh/sanguicord/commit/3e042ad3eb425516d4d558aa36ee701311767a08)). The `path` fields select the two members of the source workspace.
+In a separate project, pin both packages to the **same commit** of [Sanguicord](https://github.com/orkuhh/sanguicord). Replace both example revisions with the full 40-character ID of a commit that supports Blood 0.0.30. The revision shown predates this migration. The `path` fields select the two members of the source workspace.
 
 ```blood
 Package {
     name: "mybot"
     entry: "mybot.main"
-    toolchain: "0.0.26"
+    toolchain: "0.0.30"
     deps: [
         Dep {
             name: "sanguicord"
@@ -61,10 +61,10 @@ Package {
         }
     ]
     grants: [
-        Grant { via: ["sanguicord.live", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-        Grant { via: ["sanguicord.live", "schedule"], caps: [.Clock] }
-        Grant { via: ["sanguicord.live", "tls"], caps: [.Fs] }
-        Grant { via: ["sanguicord.live", "tls.io"], caps: [.Fs, .Net] }
+        Grant { source: .Blood, via: ["sanguicord.live", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Grant { source: .Blood, via: ["sanguicord.live", "schedule"], caps: [.Clock] }
+        Grant { source: .Blood, via: ["sanguicord.live", "tls"], caps: [.Fs] }
+        Grant { source: .Blood, via: ["sanguicord.live", "tls.io"], caps: [.Fs, .Net] }
     ]
 }
 ```

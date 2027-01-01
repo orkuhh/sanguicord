@@ -38,18 +38,18 @@ priv fn loopback_ca_and_listener(common_name: str, backlog: i32)
     (root, validity, move listener, port)
 }
 
-priv fn fixture_server(root: Vec<u8>, validity: tls.CertValidity) -> tls.TlsServer
-    fails { FixtureError } {
+priv fn fixture_server(root: Vec<u8>, validity: tls.CertValidity) -> tls.Server
+    needs { tls.Tls } fails { FixtureError } {
     let leaf = tls.cert_leaf_p256("127.0.0.1", validity, root, [1; 32], [2; 32], [2; 16])
         ?? fail .Certificate
     let key = tls.ServerKey.p256([2; 32]) ?? fail .Certificate
     let identity = tls.ServerIdentity { chain: [leaf], key }
     let config = tls.ServerConfig { identities: [identity], fallback: .Some(0), alpn: ["http/1.1"] }
-    tls.TlsServer.from_config(move config) ?? fail .Certificate
+    tls.Tls.open_server(move config) ?? fail .Certificate
 }
 
-priv fn accept_tls(listener: std.os.Fd, server: tls.TlsServer, tag: u8, until: u64) -> http.Socket
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
+priv fn accept_tls(listener: std.os.Fd, server: tls.Server, tag: u8, until: u64) -> http.Socket
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
     loop {
         if std.sys.Clock.now() >= until { fail .Timeout }
         let fd = std.sys.Net.accept_nonblocking(listener) catch {
@@ -59,7 +59,7 @@ priv fn accept_tls(listener: std.os.Fd, server: tls.TlsServer, tag: u8, until: u
             },
             _ => fail .Accept,
         }
-        let hello = tls.io.Handshake.server_manual(server, move fd, [tag; 32])
+        let hello = tls.io.Handshake.server_manual(server, move fd, [tag; 32]) ?? fail .Handshake
         return http.Socket.handshake(move hello, until) ?? fail .Handshake
     }
 }
@@ -73,13 +73,13 @@ priv struct Incoming {
 }
 
 priv fn line(mut sock: http.Socket, until: u64) -> str
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
     let item = sock.read_line_str(8192, until) ?? fail .Read
     item ?? fail .Read
 }
 
 priv fn headers(mut sock: http.Socket, expected: str, until: u64) -> Incoming
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
     if line(mut sock, until)? != expected { fail .BadRequest }
     let h = Incoming {}
     loop {
@@ -99,13 +99,13 @@ priv fn headers(mut sock: http.Socket, expected: str, until: u64) -> Incoming
 }
 
 priv fn respond(mut sock: http.Socket, status: str, extra: str, body: str, until: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
     let wire = "HTTP/1.1 $status\r\nConnection: close\r\nContent-Type: application/json\r\n${extra}Content-Length: ${body.len()}\r\n\r\n$body"
     sock.write_all(wire, until) ?? fail .Write
 }
 
-priv fn accept_discovery(listener: std.os.Fd, server: tls.TlsServer, until: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
+priv fn accept_discovery(listener: std.os.Fd, server: tls.Server, until: u64)
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
     let sock = accept_tls(listener, server, 1, until)?
     defer sock.close_before(0)
     let h = headers(mut sock, "GET /api/v10/gateway/bot HTTP/1.1", until)?
@@ -114,7 +114,7 @@ priv fn accept_discovery(listener: std.os.Fd, server: tls.TlsServer, until: u64)
 }
 
 priv fn upgrade_path(mut ws: http.Socket, expected_path: str, until: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
     let h = headers(mut ws, "GET $expected_path HTTP/1.1", until)?
     if h.key.is_empty() || !h.authorization.is_empty() { fail .BadUpgrade }
     let accept = http.websocket_accept_key(h.key)
@@ -123,13 +123,13 @@ priv fn upgrade_path(mut ws: http.Socket, expected_path: str, until: u64)
 }
 
 priv fn emit(mut ws: http.Socket, text: str, until: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
     let frame = http.ws_encode_frame(true, 1, text, .None)
     ws.write_all(frame.view_of(), until) ?? fail .Write
 }
 
 priv fn emit_zstd(mut ws: http.Socket, mut enc: std.compress.zstd.Encoder, text: str, until: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
     let chunk: Vec<u8> = []
     enc.push(std.bytes.of_str(text).view_of(), mut chunk)
     enc.flush(mut chunk)
@@ -138,7 +138,7 @@ priv fn emit_zstd(mut ws: http.Socket, mut enc: std.compress.zstd.Encoder, text:
 }
 
 priv fn next_ws_payload(mut ws: http.Socket, mut pending: std.bytes.Bytes, until: u64, opcode: u8) -> Vec<u8>
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
     loop {
         let decoded = http.ws_decode_frame(pending.view_of(), 8192)
         match move decoded {
@@ -157,7 +157,7 @@ priv fn next_ws_payload(mut ws: http.Socket, mut pending: std.bytes.Bytes, until
 }
 
 priv fn next_text(mut ws: http.Socket, mut pending: std.bytes.Bytes, until: u64) -> str
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
     let payload = next_ws_payload(mut ws, mut pending, until, 1)?
     std.text.from_utf8(payload) ?? fail .BadFrame
 }
@@ -171,7 +171,7 @@ priv fn check_identify(frame: str) -> bool fails { std.json.Bad } {
 }
 
 priv fn json_form(mut sock: http.Socket, h: Incoming, until: u64) -> str
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
     if !h.mime.starts_with("application/json") || h.len == 0 || h.len > 4096 { fail .BadReply }
     let body = std.bytes.Bytes.new()
     while body.len() < h.len {
@@ -183,7 +183,7 @@ priv fn json_form(mut sock: http.Socket, h: Incoming, until: u64) -> str
 }
 
 priv fn check_post(mut sock: http.Socket, channel: u64, until: u64) -> str
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
     let h = headers(mut sock, "POST /api/v10/channels/$channel/messages HTTP/1.1", until)?
     if h.authorization != "Bot loopback.dummy" { fail .BadAuthorization }
     let text = json_form(mut sock, h, until)?
@@ -202,7 +202,7 @@ priv fn check_resume(frame: str) -> bool fails { std.json.Bad } {
 }
 
 priv fn callback_request(mut sock: http.Socket, until: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
     let h = headers(mut sock, "POST /api/v10/interactions/88/test.opaque/callback HTTP/1.1", until)?
     if !h.authorization.is_empty() { fail .BadAuthorization }
     let text = json_form(mut sock, h, until)?
@@ -211,8 +211,8 @@ priv fn callback_request(mut sock: http.Socket, until: u64)
     respond(mut sock, "204 No Content", "", "", until)?
 }
 
-priv fn resume_fixture(listener: std.os.Fd, server: tls.TlsServer, mut first: http.Socket, until: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
+priv fn resume_fixture(listener: std.os.Fd, server: tls.Server, mut first: http.Socket, until: u64)
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
     let resumed = accept_tls(listener, server, 5, until)?
     defer resumed.close_before(0)
     upgrade_path(mut resumed, "/?v=10&encoding=json", until)?
@@ -232,8 +232,8 @@ priv fn resume_fixture(listener: std.os.Fd, server: tls.TlsServer, mut first: ht
     emit(mut resumed, r#"{"op":7,"d":null}"#, until)?
 }
 
-priv fn deferred_fixture(listener: std.os.Fd, server: tls.TlsServer, mut ws: http.Socket, until: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
+priv fn deferred_fixture(listener: std.os.Fd, server: tls.Server, mut ws: http.Socket, until: u64)
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
     emit(mut ws, r#"{"op":0,"s":2,"t":"INTERACTION_CREATE","d":{"id":"88","application_id":"18","token":"test.opaque","type":2,"user":{"id":"4","username":"Lin"},"data":{"name":"profile","type":1}}}"#, until)?
     let ack = accept_tls(listener, server, 3, until)?
     defer ack.close_before(0)
@@ -258,7 +258,7 @@ priv fn deferred_fixture(listener: std.os.Fd, server: tls.TlsServer, mut ws: htt
 }
 
 priv fn expect_shutdown(mut ws: http.Socket, mut pending: std.bytes.Bytes, until: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
     let payload = next_ws_payload(mut ws, mut pending, until, 8)?
     if payload.len() < 2 || payload[0] != 3 || payload[1] != 232 { fail .BadFrame }
     let close = http.ws_encode_frame(true, 8, payload, .None)
@@ -266,9 +266,9 @@ priv fn expect_shutdown(mut ws: http.Socket, mut pending: std.bytes.Bytes, until
 }
 
 priv fn fixture(listener: std.os.Fd, root: Vec<u8>, validity: tls.CertValidity, scenario: Scenario)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FixtureError } {
     let server = fixture_server(root, validity)?
-    defer server.close()
+    defer tls.Tls.close_server(move server)
     let until = http.read_deadline(std.sys.Clock.now(), 12000)
     accept_discovery(listener, server, until)?
     let ws = accept_tls(listener, server, 2, until)?
@@ -388,11 +388,11 @@ priv fn fixture(listener: std.os.Fd, root: Vec<u8>, validity: tls.CertValidity, 
 
 priv bundle Loopback = {
     std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
-    std.sys.Stdio.Null, std.sys.TlsRoots.Test, std.tasks.PoolTasks, http.LiteralLookup,
+    std.sys.Stdio.Null, std.sys.TlsRoots.Test, std.tasks.PoolTasks, http.LiteralLookup, tls.Unaudited,
 }
 
 priv fn exercise(scenario: Scenario) -> (Result<(), FixtureError>, Result<(), Error>)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio,
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio,
         std.sys.TlsRoots, std.sys.TlsRoots.TestControl, std.tasks.Tasks, http.HostLookup }
     fails { tls.CertWriteError, std.sys.IoError } {
     provide { http.ClientFetch(http.ClientFetchConfig { allow_private_ips: true }) } {

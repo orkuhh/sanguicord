@@ -72,7 +72,7 @@ pub fn BearerClient.execute(client: BearerClient, request: sanguicord.rest.Reque
     -> sanguicord.rest.Response
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
         std.sys.Dns, std.tasks.Tasks } fails { Error } {
-    provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
+    provide { tls.Unaudited, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
         client.execute_paced_with(request)?
     }
 }
@@ -137,7 +137,7 @@ pub fn exchange_oauth2_code(spec: sanguicord.oauth2.CodeExchange)
     -> sanguicord.oauth2.TokenResponse
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
         std.sys.Dns, std.tasks.Tasks } fails { Error } {
-    provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
+    provide { tls.Unaudited, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
         exchange_oauth2_code_with(spec)?
     }
 }
@@ -157,7 +157,7 @@ pub fn refresh_oauth2_token(spec: sanguicord.oauth2.TokenRefresh)
     -> sanguicord.oauth2.TokenResponse
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
         std.sys.Dns, std.tasks.Tasks } fails { Error } {
-    provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
+    provide { tls.Unaudited, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
         refresh_oauth2_token_with(spec)?
     }
 }
@@ -175,7 +175,7 @@ pub fn revoke_oauth2_token_with(spec: sanguicord.oauth2.TokenRevoke)
 pub fn revoke_oauth2_token(spec: sanguicord.oauth2.TokenRevoke)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
         std.sys.Dns, std.tasks.Tasks } fails { Error } {
-    provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
+    provide { tls.Unaudited, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
         revoke_oauth2_token_with(spec)?
     }
 }

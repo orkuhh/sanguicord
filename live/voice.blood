@@ -98,7 +98,7 @@ priv fn udp_discover(udp: std.os.Fd, remote: std.sys.SocketAddr, ssrc: u32, dead
 
 priv fn read_voice_step(mut ws: http.WsConn, mut session: sanguicord.voice.VoiceSession, deadline: u64)
     -> sanguicord.voice.VoiceStep
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
     match next_ws_message(mut ws, deadline)? {
         .Some(.Text(text)) => session.receive_text(text) catch { e => fail .Voice(e) },
         .Some(.Binary(bytes)) => session.receive_binary(bytes.view_of()) catch { e => fail .Voice(e) },
@@ -110,7 +110,7 @@ priv fn wait_voice_ready(mut ws: http.WsConn, mut session: sanguicord.voice.Voic
     creds: sanguicord.voice.VoiceCredentials, max_dave: u64, deadline: u64,
     mut buffered: std.VecDeque<sanguicord.voice.VoiceStep>)
     -> sanguicord.voice.VoiceReadyInfo
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
     let identified = false
     loop {
         if std.sys.Clock.now() >= deadline { fail .ReadyTimeout }
@@ -134,7 +134,7 @@ priv fn wait_voice_ready(mut ws: http.WsConn, mut session: sanguicord.voice.Voic
 priv fn wait_session_description(mut ws: http.WsConn, mut session: sanguicord.voice.VoiceSession,
     deadline: u64, mut buffered: std.VecDeque<sanguicord.voice.VoiceStep>)
     -> sanguicord.voice.VoiceSessionDescription
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
     loop {
         if std.sys.Clock.now() >= deadline { fail .ReadyTimeout }
         let step = read_voice_step(mut ws, mut session, deadline)?
@@ -149,7 +149,7 @@ priv fn wait_session_description(mut ws: http.WsConn, mut session: sanguicord.vo
 /// Connect to a Discord Voice Gateway v8 endpoint using a caller-provided host lookup layer.
 pub fn VoiceConnection.connect_with(creds: sanguicord.voice.VoiceCredentials, config: VoiceConnectConfig)
     -> VoiceConnection
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
         http.HostLookup } fails { Error } {
     let url = creds.gateway_url() catch { e => fail .Voice(e) }
     let deadline = http.read_deadline(std.sys.Clock.now(), config.handshake_timeout_ms)
@@ -216,7 +216,7 @@ pub fn VoiceConnection.connect_with(creds: sanguicord.voice.VoiceCredentials, co
 /// Connect to Discord's Voice Gateway v8 using system DNS and complete UDP IP discovery and AEAD setup.
 pub fn VoiceConnection.connect(creds: sanguicord.voice.VoiceCredentials, config: VoiceConnectConfig)
     -> VoiceConnection
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
         std.sys.Dns } fails { Error } {
     provide { http.DnsLookup } {
         VoiceConnection.connect_with(creds, config)?
@@ -266,7 +266,7 @@ pub fn VoiceConnection.register_speaker(mut conn: VoiceConnection, ssrc: u32, us
 
 /// Send Voice Gateway Opcode 5 (Speaking) announcing microphone, soundshare, or priority audio.
 pub fn VoiceConnection.set_speaking(mut conn: VoiceConnection, flags: sanguicord.voice.VoiceSpeakingFlags,
-    delay: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    delay: u64) needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
     let payload = sanguicord.voice.speaking_json(flags, delay, conn.ssrc_val)
     write_frame(mut conn.ws, payload)?
 }
@@ -364,7 +364,7 @@ pub fn VoiceConnection.recv_opus_dave(mut conn: VoiceConnection, max_bytes: u64,
 /// Poll the Voice Gateway v8 WebSocket for one JSON or binary event and send due `seq_ack` heartbeats.
 pub fn VoiceConnection.poll_gateway(mut conn: VoiceConnection, timeout_ms: u64)
     -> sanguicord.voice.VoiceStep
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
     let now = now_ms()
     let interval = conn.session.heartbeat_interval_ms()
     let next_hb = std.u64.saturating_add(conn.last_heartbeat_ms, interval)
@@ -398,13 +398,13 @@ pub fn VoiceConnection.poll_gateway(mut conn: VoiceConnection, timeout_ms: u64)
 
 /// Send DAVE Opcode 23 (`dave_protocol_ready_for_transition`) over the Voice Gateway WebSocket.
 pub fn VoiceConnection.send_dave_transition_ready(mut conn: VoiceConnection, transition_id: u16)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
     write_frame(mut conn.ws, sanguicord.voice.dave_transition_ready_json(transition_id))?
 }
 
 /// Send DAVE binary Opcode 26 (`mls_key_package`) over the Voice Gateway WebSocket.
 pub fn VoiceConnection.send_mls_key_package(mut conn: VoiceConnection, key_package: [u8])
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
     let frame = sanguicord.voice.encode_mls_key_package_frame(key_package)
     let deadline = http.read_deadline(std.sys.Clock.now(), 5000)
     conn.ws.send_binary(frame.view_of(), deadline) ?? fail .GatewayWrite
@@ -412,7 +412,7 @@ pub fn VoiceConnection.send_mls_key_package(mut conn: VoiceConnection, key_packa
 
 /// Send DAVE binary Opcode 28 (`mls_commit_welcome`) over the Voice Gateway WebSocket.
 pub fn VoiceConnection.send_mls_commit_welcome(mut conn: VoiceConnection, payload: [u8])
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
     let frame = sanguicord.voice.encode_mls_commit_welcome_frame(payload)
     let deadline = http.read_deadline(std.sys.Clock.now(), 5000)
     conn.ws.send_binary(frame.view_of(), deadline) ?? fail .GatewayWrite
@@ -420,13 +420,13 @@ pub fn VoiceConnection.send_mls_commit_welcome(mut conn: VoiceConnection, payloa
 
 /// Send DAVE Opcode 31 (`mls_invalid_commit_welcome`) to request MLS group recovery from Discord.
 pub fn VoiceConnection.send_dave_invalid_commit(mut conn: VoiceConnection, transition_id: u16)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
     write_frame(mut conn.ws, sanguicord.voice.dave_invalid_commit_welcome_json(transition_id))?
 }
 
 /// Drive a single Voice v8 DAVE/MLS event through an attached `DaveMlsProvider` layer and send any reply frame.
 pub fn VoiceConnection.drive_mls(mut conn: VoiceConnection, step: sanguicord.voice.VoiceStep)
-    needs { sanguicord.voice.DaveMlsProvider, std.sys.Net, std.sys.Poll, std.sys.Clock,
+    needs { tls.Tls, sanguicord.voice.DaveMlsProvider, std.sys.Net, std.sys.Poll, std.sys.Clock,
         std.sys.Random } fails { Error } {
     let executed_transition = false
     let action: sanguicord.voice.DaveMlsAction = match step {
@@ -477,7 +477,7 @@ pub fn VoiceConnection.drive_mls(mut conn: VoiceConnection, step: sanguicord.voi
 priv fn wait_voice_resumed(mut ws: http.WsConn, mut session: sanguicord.voice.VoiceSession,
     creds: sanguicord.voice.VoiceCredentials, deadline: u64,
     mut buffered: std.VecDeque<sanguicord.voice.VoiceStep>)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
     let sent = false
     loop {
         if std.sys.Clock.now() >= deadline { fail .ReadyTimeout }
@@ -501,7 +501,7 @@ priv fn wait_voice_resumed(mut ws: http.WsConn, mut session: sanguicord.voice.Vo
 /// Resume this Voice Gateway v8 WebSocket session with Opcode 7 (`Resume`) while preserving UDP and RTP keys.
 pub fn VoiceConnection.resume_with(move conn: VoiceConnection, creds: sanguicord.voice.VoiceCredentials,
     config: VoiceConnectConfig) -> VoiceConnection
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
         http.HostLookup } fails { Error } {
     let VoiceConnection {
         ws: old_ws, udp, remote_udp, session, sender, receiver, dave_active, dave,
@@ -540,7 +540,7 @@ pub fn VoiceConnection.resume_with(move conn: VoiceConnection, creds: sanguicord
 /// Resume a dropped Voice Gateway v8 WebSocket against Discord using system DNS.
 pub fn VoiceConnection.resume(move conn: VoiceConnection, creds: sanguicord.voice.VoiceCredentials,
     config: VoiceConnectConfig) -> VoiceConnection
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
         std.sys.Dns } fails { Error } {
     provide { http.DnsLookup } {
         conn.resume_with(creds, config)?
@@ -549,7 +549,7 @@ pub fn VoiceConnection.resume(move conn: VoiceConnection, creds: sanguicord.voic
 
 /// Zeroize all RTP and DAVE keys and close both the UDP audio socket and Voice Gateway WebSocket.
 pub fn VoiceConnection.close(move conn: VoiceConnection)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
     let VoiceConnection {
         ws, udp, session: _, sender, receiver, dave_active: _, dave,
         pending_steps: _, ssrc_users: _, remote_udp: _, last_heartbeat_ms: _, awaiting_ack: _,

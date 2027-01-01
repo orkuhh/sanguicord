@@ -53,7 +53,7 @@ priv fn identify(token: Token, intents: sanguicord.Intents, settings: sanguicord
 }
 
 priv fn write_frame(mut ws: http.WsConn, frame: str)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
     if frame.len() > 4096 { fail .Build(.TooLong) }
     let deadline = http.read_deadline(std.sys.Clock.now(), 5000)
     ws.send_text(frame, deadline) ?? fail .GatewayWrite
@@ -86,7 +86,7 @@ priv fn decode_binary_frame(mut d: FrameDecoder, bytes: [u8]) -> str fails { Err
 }
 
 priv fn next_ws_message(mut ws: http.WsConn, deadline: u64) -> Option<http.WsMessage>
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
     let event = ws.next_event(deadline) catch {
         http.WsConnError.Transport(.Timeout { .. }) => {
             if ws.phase() is .Open { return .None }
@@ -105,7 +105,7 @@ priv fn next_ws_message(mut ws: http.WsConn, deadline: u64) -> Option<http.WsMes
 }
 
 priv fn read_frame(mut ws: http.WsConn, mut decoder: FrameDecoder, deadline: u64) -> Option<str>
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
     match next_ws_message(mut ws, deadline)? {
         .Some(.Text(frame)) => .Some(move frame),
         .Some(.Binary(bytes)) => .Some(decode_binary_frame(mut decoder, bytes.view_of())?),
@@ -134,7 +134,7 @@ priv fn resume_frame(token: Token, session: sanguicord.gateway.Session) -> str f
 priv fn apply_action(move action: sanguicord.Action, mut ctx: sanguicord.Context, mut ws: http.WsConn,
     mut session: sanguicord.gateway.Session, queue: std.sync.Channel<sanguicord.rest.Request>,
     callbacks: std.sync.Channel<sanguicord.rest.Request>, mut pending: u64) -> bool
-    needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    needs { tls.Tls, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
     let batch = action.prepare_in(mut ctx) catch { e => fail .Build(e) }
     for line in batch.logs { std.sys.Stdio.eprintln(line) }
     if batch.stop { return true }
@@ -189,7 +189,7 @@ priv fn new_session() -> sanguicord.gateway.Session
 
 priv fn next_dispatch(mut ws: http.WsConn, mut decoder: FrameDecoder, mut session: sanguicord.gateway.Session,
     token: Token, intents: sanguicord.Intents, settings: sanguicord.GatewayConfig, until: u64) -> sanguicord.Event
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
     loop {
         if std.tasks.scope_cancelled() { fail .Cancelled }
         if std.sys.Clock.now() >= until { fail .ReadyTimeout }
@@ -220,7 +220,7 @@ priv fn listen(client: sanguicord.Client, token: Token, move ws: http.WsConn,
     mut session: sanguicord.gateway.Session, mut ctx: sanguicord.Context,
     queue: std.sync.Channel<sanguicord.rest.Request>, callbacks: std.sync.Channel<sanguicord.rest.Request>,
     completed: std.sync.Channel<sanguicord.rest.Completion>, mut pending: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
     fails { Error } {
     let decoder = new_frame_decoder(client.gateway.compression)
     let result = try drive(client, token, mut ws, mut decoder, mut session, mut ctx, queue, callbacks, completed, mut pending)
@@ -233,7 +233,7 @@ priv fn drive(client: sanguicord.Client, token: Token, mut ws: http.WsConn, mut 
     mut session: sanguicord.gateway.Session, mut ctx: sanguicord.Context,
     queue: std.sync.Channel<sanguicord.rest.Request>, callbacks: std.sync.Channel<sanguicord.rest.Request>,
     completed: std.sync.Channel<sanguicord.rest.Completion>, mut pending: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
     fails { Error } {
     let handshake = http.read_deadline(std.sys.Clock.now(), 30000)
     while true {

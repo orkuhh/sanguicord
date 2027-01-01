@@ -69,7 +69,7 @@ priv fn run_queued_shard(
     origin: str,
     wave_delay_ms: u64,
 ) -> Result<(), Error>
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
         std.sys.Stdio, std.tasks.Tasks, http.HostLookup, http.Client } {
     let token = Token { raw: raw_token.clone() }
     defer token.clear()
@@ -95,7 +95,7 @@ priv fn spawn_shards(
     config: http.WsDialConfig,
     origin: str,
     wave_delay_ms: u64,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+) needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
         std.sys.Stdio, std.tasks.Tasks, http.HostLookup, http.Client } fails { Error } {
     let count = assignments.len()
     let ordinal = count - 1 - remaining_forks
@@ -136,7 +136,7 @@ priv fn spawn_shards(
 priv fn run_sharded_sessions(build: |sanguicord.Shard| -> sanguicord.Client from {}, token: Token, url: str,
     config: http.WsDialConfig, origin: str, assignments: Vec<ShardAssignment>,
     remaining: u64, wave_delay_ms: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
         std.sys.Stdio, std.tasks.Tasks, http.HostLookup, http.Client } fails { Error } {
     if assignments.is_empty() { fail .InvalidShard }
     if remaining < assignments.len() { fail .NoSessions }
@@ -148,7 +148,7 @@ pub fn login_sharded(build: |sanguicord.Shard| -> sanguicord.Client from {}, mov
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
         std.sys.Stdio, std.sys.Dns, std.tasks.Tasks } fails { Error } {
     defer token.clear()
-    provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
+    provide { tls.Unaudited, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
         let body = discovery_body(token, API_ORIGIN)?
         let parsed = std.json.decode<Discovery>(body) ?? fail .InvalidDiscovery
         if parsed.url != "wss://gateway.discord.gg" && parsed.url != "wss://gateway.discord.gg/" {
